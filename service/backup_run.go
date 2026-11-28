@@ -186,7 +186,10 @@ func copyPlan(ctx context.Context, manifest *BackupManifest, copier BackupCopier
 		if err != nil {
 			return fmt.Errorf("copying %s: %w", operation.Source, err)
 		}
-		manifest.Bytes += sourceBytes(operation)
+		bytes, files := sourceContent(operation)
+		manifest.Bytes += bytes
+		// see BackupOperation.Empty: the restore must not look for it
+		manifest.Operations[i].Empty = operation.Directory && files == 0
 	}
 
 	publishBackupProgress(ctx, len(manifest.Operations), len(manifest.Operations)+1, ManifestFileName)
@@ -194,33 +197,34 @@ func copyPlan(ctx context.Context, manifest *BackupManifest, copier BackupCopier
 	return writeManifest(ctx, *manifest, copier, destinationName, root)
 }
 
-// sourceBytes is the size of what an operation read, measured on this host: a
-// file's size, or the regular files under a folder added up. Measured here
-// rather than asked of the engine, so rclone and restic answer alike; a file
-// that cannot be read counts for nothing, the copy itself has said what failed.
-func sourceBytes(operation BackupOperation) int64 {
+// sourceContent is what an operation read, measured on this host: the size of a
+// file, or of the regular files under a folder added up, and how many files that
+// was. Measured here rather than asked of the engine, so rclone and restic answer
+// alike; a file that cannot be read counts for nothing, the copy itself has said
+// what failed. A link or a socket is not a file: the copy does not take it.
+func sourceContent(operation BackupOperation) (total int64, files int) {
 	if !operation.Directory {
 		info, err := os.Stat(operation.Source)
 		if err != nil || !info.Mode().IsRegular() {
-			return 0
+			return 0, 0
 		}
 
-		return info.Size()
+		return info.Size(), 1
 	}
 
-	var total int64
 	_ = filepath.WalkDir(operation.Source, func(_ string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return nil
 		}
 		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() {
 			total += info.Size()
+			files++
 		}
 
 		return nil
 	})
 
-	return total
+	return total, files
 }
 
 // writeManifest puts the manifest at the root of the backup.
