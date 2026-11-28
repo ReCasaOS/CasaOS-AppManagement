@@ -332,6 +332,49 @@ func TestAFailedRestoreStartsTheAppAgainAndIsWrittenDown(t *testing.T) {
 	}
 }
 
+// Nothing of a folder that held no file is at the destination, and the manifest
+// says so: the restore makes the folder, asks the engine for nothing, and the
+// parts after it come back. An app with a folder it has not written to yet is
+// an ordinary app.
+func TestARestoreMakesAFolderThatWasEmptyWithoutAskingTheEngine(t *testing.T) {
+	logInTempDir(t)
+	made := makeRestoredFolderRecorded(t)
+
+	app, dir := appWithOneBindAndOneVolume(t)
+	docker := &fakeBackupDocker{mountpoints: demoMountpoints()}
+	restorer, manifest := backupOf(t, app)
+	root := RootFor("demo", restoreStamp)
+	for i, operation := range manifest.Operations {
+		if operation.Kind == BackupKindBind && operation.Directory {
+			manifest.Operations[i].Empty = true
+			// the engine has nothing there, and says so when it is asked
+			restorer.failOn = path.Join(root, operation.Destination)
+		}
+	}
+	if restorer.failOn == "" {
+		t.Fatal("the demo app has a bind folder")
+	}
+	raw, _ := stdjson.Marshal(manifest)
+	restorer.files[path.Join(root, ManifestFileName)] = raw
+
+	report, err := RestoreBackup(context.Background(), app, docker, restorer, noInstall, RestoreOptions{
+		Destination: "offsite", App: "demo", Stamp: restoreStamp, Containers: running("c1"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(*made) != 1 || (*made)[0] != dir+"/config" {
+		t.Fatalf("the empty folder is made, at this box's path, and only it: %v", *made)
+	}
+	if len(restorer.restored) != 1 || restorer.restored[0].host != demoVolumePath {
+		t.Fatalf("the engine is asked for the volume alone: %+v", restorer.restored)
+	}
+	if len(report.Restored) != 2 || len(report.Missing) != 0 {
+		t.Fatalf("both parts are back and nothing is missing: %+v", report)
+	}
+}
+
 // withABindAheadOfTheConfig is the app after it gained a mount since its backup,
 // declared before the config folder: the new mount is binds/1 now, and the
 // config folder, binds/1 in the backup, is binds/2.

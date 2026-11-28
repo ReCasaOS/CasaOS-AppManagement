@@ -242,9 +242,14 @@ func restoreBackup(ctx context.Context, installed *ComposeApp, docker backupDock
 		publishBackupProgress(ctx, i, len(local.Operations), operation.Destination)
 
 		remote := path.Join(root, operation.Destination)
-		if operation.Directory {
+		switch {
+		case operation.Directory && held.Directory && held.Empty:
+			// nothing of it is at the destination (BackupOperation.Empty): the folder is
+			// made, the engine is asked for nothing, and what the app has put there stays
+			err = makeRestoredFolder(operation.Source)
+		case operation.Directory:
 			err = restorer.RestoreDirectory(ctx, opts.Destination, remote, operation.Source)
-		} else {
+		default:
 			err = restorer.RestoreFile(ctx, opts.Destination, remote, operation.Source)
 		}
 		if err != nil {
