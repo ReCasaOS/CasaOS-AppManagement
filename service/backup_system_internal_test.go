@@ -498,6 +498,80 @@ func TestABoxRestoreFollowsTheManifestAndReportsWhatItRefused(t *testing.T) {
 	}
 }
 
+// makeRestoredFolderRecorded keeps the restore from making folders on the machine
+// that runs the tests, and says which ones it asked for.
+func makeRestoredFolderRecorded(t *testing.T) *[]string {
+	t.Helper()
+
+	made := []string{}
+	was := makeRestoredFolder
+	makeRestoredFolder = func(p string) error {
+		made = append(made, p)
+
+		return nil
+	}
+	t.Cleanup(func() { makeRestoredFolder = was })
+
+	return &made
+}
+
+// Nothing of a folder that held no file is at the destination, and the manifest
+// says so: the restore makes the folder, asks the engine for nothing, and goes on
+// with the parts after it. Every box has such a folder, the one of an account
+// that has neither a picture nor a file.
+func TestABoxRestoreMakesAFolderThatWasEmptyWithoutAskingTheEngine(t *testing.T) {
+	logInTempDir(t)
+	atTheDefaultDataRoot(t)
+	made := makeRestoredFolderRecorded(t)
+
+	var manifest BackupManifest
+	if err := stdjson.Unmarshal(manifestOf("/var/lib/casaos/1", "/var/lib/casaos/fleet"), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Operations[0].Empty = true
+	raw, _ := stdjson.Marshal(manifest)
+	root := RootFor(SystemBackupName, restoreStamp)
+	// the engine has nothing at binds/1, and says so when it is asked
+	restorer := &fakeRestorer{files: map[string][]byte{path.Join(root, ManifestFileName): raw}, failOn: path.Join(root, "binds/1")}
+
+	report, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, SystemRestoreOptions{Destination: "offsite", Stamp: restoreStamp})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(*made) != 1 || (*made)[0] != "/var/lib/casaos/1" {
+		t.Fatalf("the empty folder is made, and only it: %v", *made)
+	}
+	if len(restorer.restored) != 1 || restorer.restored[0].host != "/var/lib/casaos/fleet" {
+		t.Fatalf("the engine is asked for the other part alone: %+v", restorer.restored)
+	}
+	if len(report.Restored) != 2 || len(report.Missing) != 0 {
+		t.Fatalf("both parts are back and nothing is missing: %+v", report)
+	}
+}
+
+// A folder the manifest does not mark and the engine cannot find is a copy that
+// lost a part: the restore fails and names it, as before, and makes nothing up.
+func TestABoxRestoreStillFailsOnAFolderTheCopyLost(t *testing.T) {
+	logInTempDir(t)
+	atTheDefaultDataRoot(t)
+	made := makeRestoredFolderRecorded(t)
+
+	root := RootFor(SystemBackupName, restoreStamp)
+	restorer := &fakeRestorer{
+		files:  map[string][]byte{path.Join(root, ManifestFileName): manifestOf("/var/lib/casaos/fleet")},
+		failOn: path.Join(root, "binds/1"),
+	}
+
+	_, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, SystemRestoreOptions{Destination: "offsite", Stamp: restoreStamp})
+	if err == nil || !strings.Contains(err.Error(), "/var/lib/casaos/fleet") {
+		t.Fatalf("the restore fails and says which part: %v", err)
+	}
+	if len(*made) != 0 {
+		t.Fatalf("no folder is made in place of a lost part: %v", *made)
+	}
+}
+
 func TestTheGatewayIsRestartedLastWhenItsFilesCameBack(t *testing.T) {
 	atTheDefaultDataRoot(t)
 

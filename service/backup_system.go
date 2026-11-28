@@ -164,6 +164,10 @@ var tightenRestored = func(p string) error {
 	return first
 }
 
+// makeRestoredFolder makes a folder the backup holds nothing of, when the box
+// does not have it. A variable so a test makes none on the machine it runs on.
+var makeRestoredFolder = func(p string) error { return os.MkdirAll(p, 0o755) }
+
 func pathExists(p string) bool {
 	_, err := os.Stat(p)
 
@@ -338,9 +342,14 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			// this box's path, not the one the manifest's Source names
 			operation.Source = operation.Target
 			remote := path.Join(root, operation.Destination)
-			if operation.Directory {
+			switch {
+			case operation.Directory && operation.Empty:
+				// nothing of it is at the destination (BackupOperation.Empty): the folder is
+				// made, the engine is asked for nothing, and what the box has put there stays
+				err = makeRestoredFolder(operation.Source)
+			case operation.Directory:
 				err = restorer.RestoreDirectory(ctx, opts.Destination, remote, operation.Source)
-			} else {
+			default:
 				err = restorer.RestoreFile(ctx, opts.Destination, remote, operation.Source)
 			}
 			// the copy brings private keys back, maybe with default modes: tightened at

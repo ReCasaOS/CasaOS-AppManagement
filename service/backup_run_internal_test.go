@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	stdjson "encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -321,5 +322,45 @@ func TestARunAddsUpTheBytesItRead(t *testing.T) {
 
 	if manifest.Bytes != 17 {
 		t.Fatalf("3 + 5 + 9 bytes, got %d", manifest.Bytes)
+	}
+}
+
+// A copy keeps files, and a folder only to put one in it: of a folder that holds
+// no file, nothing is at the destination. The manifest says which ones, so the
+// restore does not look for them. A file of no bytes is still a file.
+func TestARunMarksTheFoldersThatHeldNoFile(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"empty", "only-folders/inside", "zero"} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(sub)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"zero/nothing.txt", "settings.env"} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	slash := filepath.ToSlash(dir)
+
+	manifest := BackupManifest{Operations: []BackupOperation{
+		{Source: slash + "/empty", Destination: "binds/1", Directory: true},
+		{Source: slash + "/only-folders", Destination: "binds/2", Directory: true},
+		{Source: slash + "/zero", Destination: "binds/3", Directory: true},
+		{Source: slash + "/settings.env", Destination: "binds/4/settings.env"},
+	}}
+	if err := copyPlan(context.Background(), &manifest, &fakeCopier{}, "offsite", "demo/2026-09-12T20-20-29Z"); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, want := range []bool{true, true, false, false} {
+		if manifest.Operations[i].Empty != want {
+			t.Fatalf("%s: marked empty %v, want %v", manifest.Operations[i].Source, manifest.Operations[i].Empty, want)
+		}
+	}
+	// and it is in what the destination is given, under a name an older reader ignores
+	marked, _ := stdjson.Marshal(manifest.Operations[0])
+	plain, _ := stdjson.Marshal(manifest.Operations[2])
+	if !strings.Contains(string(marked), `"empty":true`) || strings.Contains(string(plain), `"empty"`) {
+		t.Fatalf("the mark as written: %s and %s", marked, plain)
 	}
 }
