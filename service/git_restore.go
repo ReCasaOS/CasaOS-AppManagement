@@ -100,7 +100,9 @@ func installGitAppFromBackup(ctx context.Context, name string, origin BackupGit,
 		return nil, gitAccessRequired(st, err)
 	}
 
-	if !st.Cloned {
+	// a box rebuilt from its backup has the state back, saying cloned, and no clone. A folder
+	// that holds files and no commit is refused by the clone, which removes nothing
+	if !st.Cloned || !git.HasCommit(ctx, st.Dir, "HEAD") {
 		if err := cloneGitApp(ctx, st, ref, auth); err != nil {
 			return nil, err
 		}
