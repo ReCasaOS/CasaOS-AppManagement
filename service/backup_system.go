@@ -364,6 +364,11 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			default:
 				err = restorer.RestoreFile(ctx, opts.Destination, remote, operation.Source)
 			}
+			absent := false
+			if operation.Directory && leftOutByAnOldBackup(ctx, restorer, manifest, opts.Destination, root, remote, err) {
+				// said missing, and the restore goes on
+				absent, err = true, makeRestoredFolder(operation.Source)
+			}
 			// the copy brings private keys back, maybe with default modes: tightened at
 			// once, a half-done copy included, so before any service starts again
 			if tightened(operation.Source) {
@@ -378,6 +383,11 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			}
 			if err != nil {
 				return fmt.Errorf("restoring %s: %w", operation.Source, err)
+			}
+			if absent {
+				report.Missing = append(report.Missing, operation)
+
+				continue
 			}
 			switch {
 			case operation.Source == rcloneConfigPath:

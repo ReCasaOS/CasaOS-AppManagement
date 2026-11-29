@@ -225,7 +225,7 @@ func verificationOf(t *testing.T, absent string, operations ...BackupOperation) 
 	t.Helper()
 
 	m, logPath, opts, fake := verificationFixture(t)
-	raw, err := stdjson.Marshal(BackupManifest{FormatVersion: BackupFormatVersion, App: opts.App, Operations: operations})
+	raw, err := stdjson.Marshal(BackupManifest{FormatVersion: BackupFormatVersion, App: opts.App, Operations: operations, MarksEmpty: true})
 	if err != nil {
 		t.Fatal(err)
 	}

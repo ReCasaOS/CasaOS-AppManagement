@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -334,6 +335,10 @@ func (m *backupVerificationManager) verify(ctx context.Context, client BackupVer
 		return err
 	}
 	record.SkippedCount = skipped
+	var manifest BackupManifest // verificationPlan has read it already
+	if err := stdjson.Unmarshal(raw, &manifest); err != nil {
+		return err
+	}
 	if err := m.saveRecord(*record); err != nil {
 		return err
 	}
@@ -341,7 +346,7 @@ func (m *backupVerificationManager) verify(ctx context.Context, client BackupVer
 	planned := make([]BackupOperation, 0, len(operations))
 	sizes := make([]rclone.VerificationSize, 0, len(operations))
 	var total, files int64
-	empty := 0
+	empty, lost := 0, 0
 	for _, op := range operations {
 		if err := ctx.Err(); err != nil {
 			return verificationFailure{"verification was interrupted", err}
@@ -352,6 +357,13 @@ func (m *backupVerificationManager) verify(ctx context.Context, client BackupVer
 			// the destination says the same, and there is nothing of it to read back. A
 			// folder the manifest does not mark is a part the copy lost, and fails below.
 			empty++
+			continue
+		}
+		if op.Directory && manifest.unmarked() && nothingThere(err) {
+			// see BackupManifest.unmarked: counted as left out, which the record shows
+			record.SkippedCount++
+			lost++
+			logger.Warn("an old backup holds nothing of a folder: it is counted as left out", zap.String("id", record.ID), zap.String("folder", op.Destination))
 			continue
 		}
 		if err != nil {
@@ -371,9 +383,13 @@ func (m *backupVerificationManager) verify(ctx context.Context, client BackupVer
 		planned = append(planned, op)
 		sizes = append(sizes, size)
 	}
+	if lost > 0 && !slices.ContainsFunc(planned, func(o BackupOperation) bool { return o.Directory }) {
+		// a compose file read back says nothing of the data an old backup no longer has
+		return notVerifiable{"the destination holds none of the backup's folders: there is nothing to read back"}
+	}
 	if len(planned) == 0 {
 		// passed means something was read back and compared
-		return notVerifiable{"the backup holds only folders that were empty: there is nothing to read back"}
+		return notVerifiable{"the backup holds only folders that were empty or are not there: there is nothing to read back"}
 	}
 	free, err := client.StagingFreeSpace(ctx, staging)
 	if err != nil {

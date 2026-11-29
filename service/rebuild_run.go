@@ -485,7 +485,7 @@ func (r Rebuilder) restoreApp(ctx context.Context, job *Rebuild, i int) error {
 	case err != nil:
 		return set(RebuildAppFailed, err.Error(), nil)
 	case len(report.Missing) > 0:
-		return set(RebuildAppPartial, "not everything the backup holds has a place on this app", report.Missing)
+		return set(RebuildAppPartial, "not everything the backup holds was put back", report.Missing)
 	}
 
 	return set(RebuildAppDone, "", nil)

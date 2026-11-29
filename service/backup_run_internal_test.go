@@ -357,6 +357,9 @@ func TestARunMarksTheFoldersThatHeldNoFile(t *testing.T) {
 			t.Fatalf("%s: marked empty %v, want %v", manifest.Operations[i].Source, manifest.Operations[i].Empty, want)
 		}
 	}
+	if !manifest.MarksEmpty {
+		t.Fatal("a backup taken now says it marks the folders with no file")
+	}
 	// and it is in what the destination is given, under a name an older reader ignores
 	marked, _ := stdjson.Marshal(manifest.Operations[0])
 	plain, _ := stdjson.Marshal(manifest.Operations[2])
