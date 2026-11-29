@@ -234,3 +234,31 @@ func sharedFolders(folders map[string][]string) []string {
 
 	return slices.Compact(shared)
 }
+
+// ValidateRebuild refuses what the destination does not hold: the names and the stamps of a
+// request end up in paths at the destination.
+func ValidateRebuild(ctx context.Context, lister backupLister, request RebuildRequest) error {
+	held, err := DestinationContents(ctx, lister, request.Destination, nil)
+	if err != nil {
+		return err
+	}
+	stamps := map[string][]string{}
+	for _, entry := range held {
+		stamps[entry.App] = entry.Stamps
+	}
+	if !slices.Contains(stamps[SystemBackupName], request.BoxStamp) {
+		return fmt.Errorf("the destination holds no backup of the box as of `%s`", request.BoxStamp)
+	}
+	seen := map[string]bool{}
+	for _, app := range request.Apps {
+		switch {
+		case app.Name == SystemBackupName || app.Name == restic.RepositoryFolder || seen[app.Name]:
+			return fmt.Errorf("`%s` is not an app to restore", app.Name)
+		case !slices.Contains(stamps[app.Name], app.Stamp):
+			return fmt.Errorf("the destination holds no backup of `%s` as of `%s`", app.Name, app.Stamp)
+		}
+		seen[app.Name] = true
+	}
+
+	return nil
+}

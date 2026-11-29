@@ -19,7 +19,9 @@ func rejectWritesFromUsers() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			req := c.Request()
-			if (req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions) && !strings.HasSuffix(c.Path(), "/terminal") {
+			// a rebuild's reads name apps and folders of the whole box: the administrator's too
+			adminRead := strings.HasSuffix(c.Path(), "/terminal") || strings.Contains(c.Path(), "/backup/rebuild")
+			if (req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions) && !adminRead {
 				return next(c)
 			}
 			if external.IsInternalRequest(c.RealIP(), req.Header.Get(echo.HeaderAuthorization), config.CommonInfo.RuntimePath) {

@@ -183,6 +183,25 @@ func TestARepositoryWithoutItsKeyIsSaidAndNotListedAsAnApp(t *testing.T) {
 	assert.ErrorIs(t, err, ErrRepositoryLocked)
 }
 
+func TestOnlyWhatTheDestinationHoldsCanBeRebuilt(t *testing.T) {
+	source := destinationWith(t, map[string]BackupManifest{
+		SystemBackupName + "/box": {},
+		"blog/s1":                 {},
+	})
+	ok := RebuildRequest{Destination: "nas", BoxStamp: "box", Apps: []RebuildApp{{Name: "blog", Stamp: "s1"}}}
+	assert.NoError(t, ValidateRebuild(context.Background(), source, ok))
+
+	for _, bad := range []RebuildRequest{
+		{Destination: "nas", BoxStamp: "other", Apps: ok.Apps},
+		{Destination: "nas", BoxStamp: "box", Apps: []RebuildApp{{Name: "blog", Stamp: "s2"}}},
+		{Destination: "nas", BoxStamp: "box", Apps: []RebuildApp{{Name: "../etc", Stamp: "s1"}}},
+		{Destination: "nas", BoxStamp: "box", Apps: []RebuildApp{{Name: SystemBackupName, Stamp: "box"}}},
+		{Destination: "nas", BoxStamp: "box", Apps: []RebuildApp{{Name: "blog", Stamp: "s1"}, {Name: "blog", Stamp: "s1"}}},
+	} {
+		assert.Error(t, ValidateRebuild(context.Background(), source, bad), "%+v", bad)
+	}
+}
+
 func TestMountPointsAreReadFromMountinfo(t *testing.T) {
 	got := parseMountInfo("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n31 22 8:17 / /mnt/my\\040disk rw - ext4 /dev/sdb1 rw\n")
 	assert.Equal(t, []string{"/", "/mnt/my disk"}, got)

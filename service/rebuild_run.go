@@ -35,6 +35,14 @@ type Rebuilder struct {
 	Installed func(context.Context) (map[string]*ComposeApp, error)
 }
 
+// NewRebuilder is the Rebuilder of this box.
+func NewRebuilder(restorer rebuildRestorer, docker backupDocker, install RestoreInstaller, installed func(context.Context) (map[string]*ComposeApp, error)) Rebuilder {
+	return Rebuilder{
+		Restorer: restorer, Units: Systemd(), Docker: docker, Install: install,
+		RcloneConf: rcloneConfigPath, Installed: installed,
+	}
+}
+
 // RebuildRequest is one rebuild asked for.
 type RebuildRequest struct {
 	Destination  string
