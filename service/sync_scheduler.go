@@ -106,6 +106,10 @@ func RunDueSyncs(ctx context.Context, now time.Time, engine syncEngine) {
 	}
 	defer syncTick.Unlock()
 
+	if rebuildHolds() {
+		return
+	}
+
 	tasks, err := SyncTasks()
 	if err != nil {
 		logger.Error("could not read the sync tasks, so none ran", zap.Error(err))
@@ -180,6 +184,9 @@ func StartSync(id string, mode syncMode, engine syncEngine) error {
 	}
 	if !found {
 		return ErrSyncNotFound
+	}
+	if rebuildHolds() {
+		return ErrRebuildOpen
 	}
 
 	release, ok := claimSync(task)

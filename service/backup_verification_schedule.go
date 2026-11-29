@@ -174,6 +174,10 @@ func RunDueVerifications(ctx context.Context, now time.Time, client BackupVerifi
 	}
 	defer verificationTour.Unlock()
 
+	if rebuildHolds() {
+		return
+	}
+
 	v, err := GetVerificationSchedule()
 	if err != nil {
 		logger.Error("could not read the verification schedule, so no verification ran", zap.Error(err))

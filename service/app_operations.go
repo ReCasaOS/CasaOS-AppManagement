@@ -102,7 +102,7 @@ func markInProgress(app, kind string) (done func()) {
 // cleanup read what the apps claim and the moment it deletes would lose the volume it was
 // about to take back. end releases; calling it more than once is harmless.
 func beginCleanup() (end func(), err error) {
-	if DockerMoveBusy() {
+	if DockerMoveBusy() || rebuildHolds() {
 		return nil, ErrCleanupHeld{Reason: CleanupHeldBusy}
 	}
 
@@ -128,7 +128,7 @@ func beginCleanup() (end func(), err error) {
 // cleanupHeld is CleanupHeldBusy while something runs that a cleanup must not cross, and
 // empty otherwise. It claims nothing: a report reads it, a deletion calls beginCleanup.
 func cleanupHeld() string {
-	if DockerMoveBusy() {
+	if DockerMoveBusy() || rebuildHolds() {
 		return CleanupHeldBusy
 	}
 
@@ -166,6 +166,11 @@ func RunningOperations() []AppOperation {
 		if _, held := kinds[app]; !held {
 			kinds[app] = marked[0]
 		}
+	}
+
+	// an open rebuild is listed for as long as it is: the core's night update waits on this list
+	if _, busy := kinds[SystemBackupName]; !busy && rebuildHolds() {
+		kinds[SystemBackupName] = "rebuild"
 	}
 
 	operations := []AppOperation{}

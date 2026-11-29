@@ -137,6 +137,10 @@ func RunDueBackups(ctx context.Context, now time.Time, runner backupRunner) {
 	}
 	defer backupTick.Unlock()
 
+	if rebuildHolds() {
+		return
+	}
+
 	schedules, err := BackupSchedules()
 	if err != nil {
 		logger.Error("could not read the backup schedules, so none ran", zap.Error(err))

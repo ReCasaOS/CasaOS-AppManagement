@@ -268,7 +268,12 @@ func restoreBackup(ctx context.Context, installed *ComposeApp, docker backupDock
 	return report, nil
 }
 
-func fetchManifest(ctx context.Context, restorer BackupRestorer, destination, root string) (BackupManifest, error) {
+// manifestFetcher is the half of a restorer that reads a file at a destination.
+type manifestFetcher interface {
+	Fetch(ctx context.Context, destinationName, remotePath string) ([]byte, error)
+}
+
+func fetchManifest(ctx context.Context, restorer manifestFetcher, destination, root string) (BackupManifest, error) {
 	raw, err := restorer.Fetch(ctx, destination, path.Join(root, ManifestFileName))
 	if err != nil {
 		return BackupManifest{}, fmt.Errorf("reading the backup's manifest at %s: %w", root, err)

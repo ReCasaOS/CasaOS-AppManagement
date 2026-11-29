@@ -331,7 +331,21 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			return err
 		}
 
-		for i, operation := range manifest.Operations {
+		// rclone's configuration last: the copies are read through it, and the one the
+		// backup holds may name the destination otherwise, or carry a token since expired
+		operations := slices.Clone(manifest.Operations)
+		slices.SortStableFunc(operations, func(a, b BackupOperation) int {
+			switch {
+			case a.Target == rcloneConfigPath && b.Target != rcloneConfigPath:
+				return 1
+			case b.Target == rcloneConfigPath && a.Target != rcloneConfigPath:
+				return -1
+			}
+
+			return 0
+		})
+
+		for i, operation := range operations {
 			if !systemRestorable(operation.Target) || underSymlink(operation.Target) {
 				report.Missing = append(report.Missing, operation)
 

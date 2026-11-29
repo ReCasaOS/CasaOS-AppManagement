@@ -173,6 +173,10 @@ func RecordCleanupRun(run codegen.CleanupRun, slot *time.Time) error {
 // RunDueCleanup runs the weekly cleanup when its slot has come and the switch is on.
 // What is not due costs one file read.
 func RunDueCleanup(ctx context.Context, now time.Time) {
+	if rebuildHolds() {
+		return
+	}
+
 	cleanupStateLock.Lock()
 	state, err := readCleanupState()
 	cleanupStateLock.Unlock()

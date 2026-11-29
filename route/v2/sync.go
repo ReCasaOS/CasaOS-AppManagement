@@ -100,7 +100,7 @@ func startSync(ctx echo.Context, start func(id string) error, id string) error {
 		return ctx.JSON(http.StatusAccepted, codegen.BaseResponse{Message: utils.Ptr("Sync started")})
 	case errors.Is(err, service.ErrSyncNotFound):
 		return ctx.JSON(http.StatusNotFound, codegen.ResponseNotFound{Message: utils.Ptr(err.Error())})
-	case errors.Is(err, service.ErrSyncRunning), errors.Is(err, service.ErrSyncUpgrade), errors.Is(err, service.ErrSyncWrongState):
+	case errors.Is(err, service.ErrSyncRunning), errors.Is(err, service.ErrSyncUpgrade), errors.Is(err, service.ErrRebuildOpen), errors.Is(err, service.ErrSyncWrongState):
 		return ctx.JSON(http.StatusConflict, codegen.ResponseConflict{Message: utils.Ptr(err.Error())})
 	}
 

@@ -57,6 +57,8 @@ var systemExclusions = []struct{ pattern, reason string }{
 	{"backups/restic-checks.json", "the log of repository checks, which describes this machine's past"},
 	{"backups/holding.json", "what is being held right now"},
 	{"backups/bisync", "the state of a sync, rebuilt by the next one"},
+	{"rebuild.json", "a rebuild under way on this box, not state to carry to another"},
+	{"rebuild-destination.conf", "the destination a rebuild under way keeps, keys included"},
 	{"git_apps/work", "build worktrees, made again at the next deployment"},
 	{"gateway/guard-state.json", "bans in progress, rewritten by the gateway from memory"},
 }

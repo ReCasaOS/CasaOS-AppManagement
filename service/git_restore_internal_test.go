@@ -85,6 +85,56 @@ func TestAGitAppIsInstalledFromItsBackupAtTheBackedUpCommit(t *testing.T) {
 	assert.Equal(t, string(env), "GREETING=hello\n")
 }
 
+// A box rebuilt from its backup has the app's state back, saying it is cloned and deployed,
+// and neither the clone nor the images.
+func TestARestoreClonesAgainWhenTheCloneIsGone(t *testing.T) {
+	for _, emptyFolder := range []bool{false, true} {
+		logger.LogInitConsoleOnly()
+		gitAppsIn(t)
+		fake := withFakeGitDocker(t)
+		fake.missing["jarvis:old"] = true // the images stayed on the dead box
+		url, work := newTestRemote(t)
+		first := gitShell(t, work, "git rev-parse HEAD")
+		dir := filepath.Join(gitAppsDataRoot, "jarvis")
+		if emptyFolder {
+			assert.NilError(t, os.MkdirAll(dir, 0o755))
+		}
+		assert.NilError(t, saveGitApp(&gitApp{
+			App: "jarvis", Origin: gitOriginCreated, Dir: dir, Remote: url, Branch: "main", Access: git.AccessNone,
+			Follow: gitFollowBranch, Cloned: true, Deployed: &gitDeployment{Commit: first, Images: map[string]string{"web": "jarvis:old"}},
+			History: []gitHistoryEntry{}, Attempted: []string{},
+		}))
+
+		app, err := installGitAppFromBackup(context.Background(), "jarvis", BackupGit{Remote: url, Branch: "main", Commit: first}, nil)
+		assert.NilError(t, err)
+		assert.Equal(t, app.WorkingDir, dir)
+		assert.Equal(t, folderHead(t, dir), first)
+		assert.DeepEqual(t, fake.Calls(), []string{"build " + first[:12], "retag " + first[:12], "start " + first[:12]})
+	}
+}
+
+// A folder that holds files and is no clone is somebody's: the restore says so and leaves it.
+func TestARestoreNeverClearsAFolderThatIsNoClone(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	gitAppsIn(t)
+	withFakeGitDocker(t)
+	url, work := newTestRemote(t)
+	first := gitShell(t, work, "git rev-parse HEAD")
+	dir := filepath.Join(gitAppsDataRoot, "jarvis")
+	assert.NilError(t, os.MkdirAll(dir, 0o755))
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("mine"), 0o644))
+	assert.NilError(t, saveGitApp(&gitApp{
+		App: "jarvis", Origin: gitOriginCreated, Dir: dir, Remote: url, Branch: "main", Access: git.AccessNone,
+		Follow: gitFollowBranch, Cloned: true, History: []gitHistoryEntry{}, Attempted: []string{},
+	}))
+
+	_, err := installGitAppFromBackup(context.Background(), "jarvis", BackupGit{Remote: url, Branch: "main", Commit: first}, nil)
+	assert.ErrorContains(t, err, dir)
+	kept, err := os.ReadFile(filepath.Join(dir, "notes.txt"))
+	assert.NilError(t, err)
+	assert.Equal(t, string(kept), "mine")
+}
+
 // A restore of the version the app's state already names starts it from the images that
 // version kept, and builds nothing.
 func TestARestoreOfTheDeployedCommitStartsItFromItsImages(t *testing.T) {

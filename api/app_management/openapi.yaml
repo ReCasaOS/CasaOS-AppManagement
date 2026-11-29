@@ -1699,6 +1699,110 @@ paths:
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
+  /backup/rebuild/check:
+    get:
+      summary: What a rebuild from a destination would do
+      description: |
+        Reads the destination and writes nothing. For the administrator.
+      operationId: checkRebuild
+      tags:
+        - Backup methods
+      parameters:
+        - name: destination
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+  /backup/rebuild:
+    get:
+      summary: The rebuild there is
+      description: |
+        204 when there is none. In the report, `planned_pauses` says what closing would switch off.
+      operationId: getRebuild
+      tags:
+        - Backup methods
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+    post:
+      summary: Rebuild this box from a destination
+      description: |
+        The box first, then each app, in the background. Refused while one is open.
+      operationId: startRebuild
+      tags:
+        - Backup methods
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RebuildRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+    delete:
+      summary: Close the report
+      description: |
+        Switches off what would do harm on what came back, then removes the rebuild.
+      operationId: closeRebuild
+      tags:
+        - Backup methods
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+  /backup/rebuild/resume:
+    post:
+      summary: Pick a rebuild up again
+      description: |
+        After a cut, a failure, or to try again the apps that did not come back whole.
+      operationId: resumeRebuild
+      tags:
+        - Backup methods
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+  /backup/rebuild/abort:
+    post:
+      summary: Stop a rebuild after the step under way
+      description: |
+        What is left is skipped.
+      operationId: abortRebuild
+      tags:
+        - Backup methods
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
   /backup/restore:
     post:
       summary: Put an app back from a backup
@@ -5825,6 +5929,33 @@ components:
         modified:
           type: string
           format: date-time
+
+    RebuildRequest:
+      required:
+        - destination
+        - box_stamp
+        - apps
+      properties:
+        destination:
+          type: string
+        box_stamp:
+          type: string
+        apps:
+          type: array
+          items:
+            type: object
+            required:
+              - name
+              - stamp
+            properties:
+              name:
+                type: string
+              stamp:
+                type: string
+        allow_missing:
+          type: array
+          items:
+            type: string
 
     RestoreRequest:
       required:

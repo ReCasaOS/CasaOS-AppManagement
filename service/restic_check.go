@@ -128,6 +128,10 @@ func RunDueResticChecks(ctx context.Context, now time.Time, checker resticChecke
 	}
 	defer resticCheckBusy.Unlock()
 
+	if rebuildHolds() {
+		return
+	}
+
 	if open, _ := osUpgradeOpen(); open {
 		return
 	}

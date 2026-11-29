@@ -350,8 +350,10 @@ func TestABoxRestoreUsesThisBoxesPathsAndRestartsRcloneLast(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(report.Restored) != len(systemBackupPaths()) || report.Restored[len(report.Restored)-1].Source != VerificationSchedulePath {
-		t.Fatalf("everything the backup held, the verification schedule included: %+v", report)
+	// everything the backup held, the verification schedule included, rclone's file last
+	if len(report.Restored) != len(systemBackupPaths()) || report.Restored[len(report.Restored)-1].Source != rcloneConfigPath ||
+		!slices.ContainsFunc(report.Restored, func(o BackupOperation) bool { return o.Source == VerificationSchedulePath }) {
+		t.Fatalf("restored: %+v", report)
 	}
 	for _, call := range restorer.restored {
 		if strings.HasPrefix(call.host, "/elsewhere") {
@@ -741,5 +743,24 @@ func TestTightenRestoredTightensWhatATargetThatIsALinkLeadsTo(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("%v, want 600", info.Mode().Perm())
+	}
+}
+
+// The box restore reads its backup through rclone, whose configuration is one of the files
+// it puts back: last, so that the old box's file is not read from half way through.
+func TestTheRcloneConfigurationIsPutBackLast(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("modes do not apply")
+	}
+	logInTempDir(t)
+	root := t.TempDir()
+	tightenRestoredUnder(t, root)
+
+	restorer := &writingRestorer{fakeRestorer: fakeRestorer{files: boxBackupOfFiles(t)}, root: root}
+	if _, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, SystemRestoreOptions{Destination: "offsite", Stamp: restoreStamp}); err != nil {
+		t.Fatal(err)
+	}
+	if len(restorer.restored) < 2 || restorer.restored[len(restorer.restored)-1].host != rcloneConfigPath {
+		t.Fatalf("restored in this order: %+v", restorer.restored)
 	}
 }
