@@ -188,7 +188,7 @@ func copyPlan(ctx context.Context, manifest *BackupManifest, copier BackupCopier
 		}
 		bytes, files := sourceContent(operation)
 		manifest.Bytes += bytes
-		// see BackupOperation.Empty: the restore must not look for it
+		// see BackupOperation.Empty: a stamped copy keeps nothing of it
 		manifest.Operations[i].Empty = operation.Directory && files == 0
 	}
 

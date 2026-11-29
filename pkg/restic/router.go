@@ -83,6 +83,38 @@ func (r *Router) RestoreDirectory(ctx context.Context, destinationName, remotePa
 	return r.legacy.RestoreDirectory(ctx, destinationName, remotePath, hostPath)
 }
 
+// RestoreKeptFolder restores a folder the manifest marks empty, from the repository
+// alone, and says whether it did. A repository keeps what such a folder held,
+// sub-folders and links, and restores it as a mirror. With nothing under it, or a
+// path that was itself a link, there is nothing to restore from (restic deletes
+// nothing for the first and refuses the second): it says no. A stamped copy keeps
+// nothing of such a folder and is not asked: some destinations read an absent
+// folder as an empty one, and the mirror would clear what is there now.
+func (r *Router) RestoreKeptFolder(ctx context.Context, destinationName, remotePath, hostPath string) (bool, error) {
+	if !r.Restic.Held(destinationName) {
+		return false, nil
+	}
+
+	snap, err := r.Restic.find(ctx, destinationName, remotePath)
+	if errors.Is(err, ErrNothingHeld) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	// what sits under the folder, and the path itself only when it is not a folder
+	nodes, err := r.Restic.ls(ctx, destinationName, snap.ID, snap.Paths[0])
+	if err != nil {
+		return false, err
+	}
+	if len(nodes) == 0 || nodes[0].Path == snap.Paths[0] {
+		return false, nil
+	}
+
+	return true, r.Restic.RestoreDirectory(ctx, destinationName, remotePath, hostPath)
+}
+
 func (r *Router) RestoreFile(ctx context.Context, destinationName, remotePath, hostPath string) error {
 	if r.Restic.Held(destinationName) {
 		err := r.Restic.RestoreFile(ctx, destinationName, remotePath, hostPath)

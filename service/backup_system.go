@@ -358,9 +358,7 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			remote := path.Join(root, operation.Destination)
 			switch {
 			case operation.Directory && operation.Empty:
-				// nothing of it is at the destination (BackupOperation.Empty): the folder is
-				// made, the engine is asked for nothing, and what the box has put there stays
-				err = makeRestoredFolder(operation.Source)
+				err = restoreMarkedFolder(ctx, restorer, opts.Destination, remote, operation.Source)
 			case operation.Directory:
 				err = restorer.RestoreDirectory(ctx, opts.Destination, remote, operation.Source)
 			default:

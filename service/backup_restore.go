@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/restic"
 )
 
 // Putting an app back from a backup.
@@ -31,6 +32,33 @@ type BackupRestorer interface {
 	RestoreDirectory(ctx context.Context, destinationName, remotePath, hostPath string) error
 	RestoreFile(ctx context.Context, destinationName, remotePath, hostPath string) error
 	Fetch(ctx context.Context, destinationName, remotePath string) ([]byte, error)
+}
+
+// keptFolderRestorer is a restorer with a repository to ask for a folder the
+// manifest marks empty (restic.Router.RestoreKeptFolder).
+type keptFolderRestorer interface {
+	RestoreKeptFolder(ctx context.Context, destinationName, remotePath, hostPath string) (bool, error)
+}
+
+// the optional interface is asked of the router at run time: lose the method and a
+// restore would quietly stop asking the repository
+var _ keptFolderRestorer = (*restic.Router)(nil)
+
+// restoreMarkedFolder puts back a folder that held no file (BackupOperation.Empty).
+// The folder is made first, with the usual rights (restic would make it for root
+// alone). A repository that kept something under it then restores that, as a mirror
+// like any folder; otherwise what is there stays.
+func restoreMarkedFolder(ctx context.Context, restorer BackupRestorer, destination, remote, hostPath string) error {
+	if err := makeRestoredFolder(hostPath); err != nil {
+		return err
+	}
+	if repository, ok := restorer.(keptFolderRestorer); ok {
+		_, err := repository.RestoreKeptFolder(ctx, destination, remote, hostPath)
+
+		return err
+	}
+
+	return nil
 }
 
 // RestoreInstaller puts an app that is not installed back from its compose file
@@ -244,9 +272,7 @@ func restoreBackup(ctx context.Context, installed *ComposeApp, docker backupDock
 		remote := path.Join(root, operation.Destination)
 		switch {
 		case operation.Directory && held.Directory && held.Empty:
-			// nothing of it is at the destination (BackupOperation.Empty): the folder is
-			// made, the engine is asked for nothing, and what the app has put there stays
-			err = makeRestoredFolder(operation.Source)
+			err = restoreMarkedFolder(ctx, restorer, opts.Destination, remote, operation.Source)
 		case operation.Directory:
 			err = restorer.RestoreDirectory(ctx, opts.Destination, remote, operation.Source)
 		default:

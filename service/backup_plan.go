@@ -36,7 +36,8 @@ type BackupOperation struct {
 	Class string `json:"class,omitempty"`
 	// Empty is true for a folder that held no file when it was copied. A copy keeps
 	// files, and a folder only to put one in it, so nothing of such a folder is at
-	// the destination: a restore that asked for it would be told it is not there.
+	// a stamped copy: a restore that asked for it would be told it is not there.
+	// A repository keeps it, with its sub-folders and links (restoreMarkedFolder).
 	// Optional, so the format version stays: an older reader ignores it.
 	Empty bool `json:"empty,omitempty"`
 }
