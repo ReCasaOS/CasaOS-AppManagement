@@ -1,0 +1,170 @@
+package service
+
+import (
+	"context"
+	stdjson "encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeRebuildSource is a destination: folders listed by Runs, files read by Fetch.
+type fakeRebuildSource struct {
+	*fakeRestorer
+	runs map[string][]string
+	fail error
+}
+
+func (f fakeRebuildSource) Runs(_, app string) ([]string, error) {
+	if f.fail != nil {
+		return nil, f.fail
+	}
+
+	return f.runs[app], nil
+}
+
+func destinationWith(t *testing.T, manifests map[string]BackupManifest) fakeRebuildSource {
+	t.Helper()
+	source := fakeRebuildSource{fakeRestorer: &fakeRestorer{files: map[string][]byte{}}, runs: map[string][]string{}}
+	for root, manifest := range manifests {
+		app, stamp := splitRoot(root)
+		if _, known := source.runs[app]; !known {
+			source.runs[""] = append(source.runs[""], app)
+		}
+		source.runs[app] = append(source.runs[app], stamp)
+		manifest.FormatVersion, manifest.App = BackupFormatVersion, app
+		raw, err := stdjson.Marshal(manifest)
+		require.NoError(t, err)
+		source.files[root+"/"+ManifestFileName] = raw
+	}
+
+	return source
+}
+
+func splitRoot(root string) (string, string) {
+	for i := range root {
+		if root[i] == '/' {
+			return root[:i], root[i+1:]
+		}
+	}
+
+	return root, ""
+}
+
+func useMounts(t *testing.T, free map[string]int64) {
+	t.Helper()
+	wasMounts, wasFree := mountPoints, freeBytes
+	mountPoints = func() ([]string, error) {
+		var points []string
+		for point := range free {
+			points = append(points, point)
+		}
+
+		return points, nil
+	}
+	freeBytes = func(point string) (int64, error) { return free[point], nil }
+	t.Cleanup(func() { mountPoints, freeBytes = wasMounts, wasFree })
+}
+
+func folder(source string) BackupOperation {
+	return BackupOperation{Kind: BackupKindBind, Source: source, Directory: true}
+}
+
+func TestAPathUnderAnUnmountedFolderIsAbsent(t *testing.T) {
+	mounts := []string{"/", "/mnt/disk1", "/mnt/nas/share"}
+	present := []string{"/mnt/disk1/x", "/mnt/disk1", "/mnt/nas/share/y", "/DATA/x", "/var/lib/casaos/apps/blog"}
+	absent := []string{"/mnt/disk2/z", "/mnt/nas/other", "/media/usb/a", "/mnt/disk10"}
+
+	assert.Equal(t, absent, absentPaths(append(append([]string{}, present...), absent...), mounts))
+}
+
+func TestTheCheckListsAppsOldestFirstAndNotTheBox(t *testing.T) {
+	useMounts(t, map[string]int64{"/": 1000, "/mnt/disk1": 500})
+	source := destinationWith(t, map[string]BackupManifest{
+		SystemBackupName + "/2026-11-01T02-00-00Z": {},
+		SystemBackupName + "/2026-11-28T02-00-00Z": {},
+		"blog/2026-11-20T02-00-00Z":                {Bytes: 100, Operations: []BackupOperation{folder("/mnt/disk1/blog")}},
+		"blog/2026-11-10T02-00-00Z":                {Bytes: 999},
+		"zeta/2026-11-15T02-00-00Z":                {Bytes: 40, Operations: []BackupOperation{folder("/DATA/AppData/zeta"), folder("/mnt/gone/media")}},
+	})
+
+	check, err := CheckRebuild(context.Background(), source, "nas")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"2026-11-28T02-00-00Z", "2026-11-01T02-00-00Z"}, check.BoxStamps)
+	require.Len(t, check.Apps, 2)
+	assert.Equal(t, "zeta", check.Apps[0].Name)
+	assert.Equal(t, "2026-11-15T02-00-00Z", check.Apps[0].Stamp)
+	assert.Equal(t, []string{"/mnt/gone/media"}, check.Apps[0].Missing)
+	assert.Equal(t, "blog", check.Apps[1].Name)
+	assert.Equal(t, "2026-11-20T02-00-00Z", check.Apps[1].Stamp)
+	assert.Equal(t, int64(100), check.Apps[1].Bytes)
+	assert.Equal(t, int64(140), check.NeedBytes)
+	// "/" once, and the disk once
+	assert.Equal(t, int64(1500), check.FreeBytes)
+	assert.Empty(t, source.restored, "a check writes nothing")
+}
+
+func TestAnAppWithoutAReadableManifestIsSaidAndTheOthersStay(t *testing.T) {
+	useMounts(t, map[string]int64{"/": 1000})
+	source := destinationWith(t, map[string]BackupManifest{
+		SystemBackupName + "/2026-11-28T02-00-00Z": {},
+		"blog/2026-11-20T02-00-00Z":                {Bytes: 100},
+	})
+	source.runs[""] = append(source.runs[""], "stranger")
+	source.runs["stranger"] = []string{"2026-11-01T02-00-00Z"}
+
+	check, err := CheckRebuild(context.Background(), source, "nas")
+	require.NoError(t, err)
+	require.Len(t, check.Apps, 2)
+	assert.Equal(t, "stranger", check.Apps[0].Name)
+	assert.NotEmpty(t, check.Apps[0].Unreadable)
+	assert.Empty(t, check.Apps[1].Unreadable)
+}
+
+func TestUnknownSizesAreCountedNotGuessed(t *testing.T) {
+	useMounts(t, map[string]int64{"/": 1000})
+	source := destinationWith(t, map[string]BackupManifest{
+		SystemBackupName + "/2026-11-28T02-00-00Z": {},
+		"blog/2026-11-20T02-00-00Z":                {},
+		"wiki/2026-11-21T02-00-00Z":                {Bytes: 7, Git: &BackupGit{}},
+	})
+
+	check, err := CheckRebuild(context.Background(), source, "nas")
+	require.NoError(t, err)
+	assert.Equal(t, 1, check.UnknownSizes)
+	assert.Equal(t, int64(7), check.NeedBytes)
+	assert.False(t, check.Apps[0].Git)
+	assert.True(t, check.Apps[1].Git)
+}
+
+func TestSharedFoldersAreNamed(t *testing.T) {
+	useMounts(t, map[string]int64{"/": 1000})
+	source := destinationWith(t, map[string]BackupManifest{
+		SystemBackupName + "/2026-11-28T02-00-00Z": {},
+		"a/2026-11-20T02-00-00Z":                   {Operations: []BackupOperation{folder("/DATA/Media"), folder("/DATA/AppData/a")}},
+		"b/2026-11-21T02-00-00Z":                   {Operations: []BackupOperation{folder("/DATA/Media/Movies"), folder("/DATA/AppData/ab")}},
+	})
+
+	check, err := CheckRebuild(context.Background(), source, "nas")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/DATA/Media/Movies"}, check.Shared)
+}
+
+func TestNoBoxBackupNoRebuild(t *testing.T) {
+	useMounts(t, map[string]int64{"/": 1000})
+	source := destinationWith(t, map[string]BackupManifest{"blog/2026-11-20T02-00-00Z": {}})
+
+	_, err := CheckRebuild(context.Background(), source, "nas")
+	assert.ErrorIs(t, err, ErrNoBoxBackup)
+
+	source.fail = errors.New("unreachable")
+	_, err = CheckRebuild(context.Background(), source, "nas")
+	assert.ErrorContains(t, err, "unreachable")
+}
+
+func TestMountPointsAreReadFromMountinfo(t *testing.T) {
+	got := parseMountInfo("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n31 22 8:17 / /mnt/my\\040disk rw - ext4 /dev/sdb1 rw\n")
+	assert.Equal(t, []string{"/", "/mnt/my disk"}, got)
+}
