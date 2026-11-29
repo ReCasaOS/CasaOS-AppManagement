@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -104,6 +105,32 @@ func TestWhatBelongsToTheAppsTheDisksOrAnUpdateStaysOut(t *testing.T) {
 	// its neighbour by name is the owner's choice of releases, and that is the box's
 	channel, ok := entryFor(entries, "/var/lib/casaos/update-channel")
 	assert.Assert(t, ok && channel.Skip == "")
+}
+
+// Where a verification reads a backup back to is its own working folder, not the
+// box's state: neither saved nor put back. Its name is asked of the verification,
+// so a rename there cannot quietly unhook it.
+func TestTheWorkingFolderOfAVerificationStaysOut(t *testing.T) {
+	atTheDefaultDataRoot(t)
+
+	run, err := createVerificationWorkspace(filepath.Join(t.TempDir(), "backups", "verifications.json"), "ID")
+	assert.NilError(t, err)
+	work := filepath.Base(filepath.Dir(run))
+
+	fs := boxFS(map[string][]systemChild{
+		"/var/lib/casaos":         {{Name: "backups"}},
+		"/var/lib/casaos/backups": {{Name: work}, {Name: "sync.json"}},
+	}, nil)
+	entries, err := SystemBackupInventory(fs)
+	assert.NilError(t, err)
+
+	p := "/var/lib/casaos/backups/" + work
+	_, ok := entryFor(entries, p)
+	assert.Assert(t, !ok, "%s has no entry at all", p)
+	assert.Assert(t, !systemRestorable(p), "%s is not put back either", p)
+	// its neighbour is the box's own
+	_, ok = entryFor(entries, "/var/lib/casaos/backups/sync.json")
+	assert.Assert(t, ok)
 }
 
 func TestASplitFolderThatIsNotThereIsAbsentNotAnError(t *testing.T) {

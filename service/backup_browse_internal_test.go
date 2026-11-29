@@ -18,16 +18,34 @@ type browsableRestorer struct {
 	listed  []string
 	taken   []restoredCall
 	content map[string][]rclone.File
+	// absent is a path the destination holds nothing at
+	absent string
+	// failure, when set, is what the engine answers at absent instead of saying so
+	failure error
 }
 
 func (b *browsableRestorer) List(_ context.Context, _, remotePath, sub string) ([]rclone.File, error) {
 	b.listed = append(b.listed, path.Join(remotePath, sub))
+	if path.Join(remotePath, sub) == b.absent {
+		if b.failure != nil {
+			return nil, b.failure
+		}
+		// rclone's own words, as a real destination answers
+		return nil, errors.New("rclone: error in ListJSON: directory not found")
+	}
 
 	return b.content[path.Join(remotePath, sub)], nil
 }
 
 func (b *browsableRestorer) CopyBack(_ context.Context, _, remotePath, sub, hostPath string) error {
 	b.taken = append(b.taken, restoredCall{kind: sub, remote: remotePath, host: hostPath})
+	if remote := path.Join(remotePath, sub); remote == b.absent {
+		if b.failure != nil {
+			return b.failure
+		}
+
+		return &rclone.NotFoundError{Remote: remote}
+	}
 
 	return nil
 }

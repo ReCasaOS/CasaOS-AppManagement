@@ -45,11 +45,12 @@ var (
 	resticHeld = func(name string) bool { return restic.New().Held(name) }
 )
 
-// verificationTooBig is a verdict, not a failure: the backup is bigger than what a
-// verification may read back, so nothing was retrieved.
-type verificationTooBig struct{ message string }
+// notVerifiable is a verdict, not a failure: nothing was retrieved, because the
+// backup is bigger than what a verification may read back, or holds nothing a
+// verification can read.
+type notVerifiable struct{ message string }
 
-func (e verificationTooBig) Error() string { return e.message }
+func (e notVerifiable) Error() string { return e.message }
 
 type BackupVerificationOptions struct {
 	Destination string
@@ -275,12 +276,12 @@ func (m *backupVerificationManager) run(ctx context.Context, client BackupVerifi
 	}
 	now := time.Now().UTC()
 	record.FinishedAt = &now
-	tooBig := verificationTooBig{}
+	verdict := notVerifiable{}
 	switch {
-	case err == nil: // everything was read and compared, whatever arrived since
+	case err == nil: // everything the destination holds of it was read and compared, whatever arrived since
 		record.Status = "passed"
-	case errors.As(err, &tooBig):
-		record.Status, record.Error = "not_verifiable", tooBig.message
+	case errors.As(err, &verdict):
+		record.Status, record.Error = "not_verifiable", verdict.message
 	case errors.Is(err, rclone.ErrVerificationJobUncertain):
 		record.Status, record.Error = "failed", "transfer stop could not be confirmed; private verification data was retained"
 	case errors.Is(ctx.Err(), context.Canceled):
@@ -336,13 +337,23 @@ func (m *backupVerificationManager) verify(ctx context.Context, client BackupVer
 	if err := m.saveRecord(*record); err != nil {
 		return err
 	}
-	sizes := make([]rclone.VerificationSize, len(operations))
+	// what is read back: every part the destination holds
+	planned := make([]BackupOperation, 0, len(operations))
+	sizes := make([]rclone.VerificationSize, 0, len(operations))
 	var total, files int64
-	for i, op := range operations {
+	empty := 0
+	for _, op := range operations {
 		if err := ctx.Err(); err != nil {
 			return verificationFailure{"verification was interrupted", err}
 		}
 		size, err := client.InspectBackupPath(ctx, record.Destination, path.Join(root, op.Destination), op.Directory)
+		if op.Directory && op.Empty && nothingThere(err) {
+			// a copy keeps nothing of a folder that held no file (BackupOperation.Empty):
+			// the destination says the same, and there is nothing of it to read back. A
+			// folder the manifest does not mark is a part the copy lost, and fails below.
+			empty++
+			continue
+		}
 		if err != nil {
 			return verificationFailure{"a backup object could not be inspected", err}
 		}
@@ -350,14 +361,19 @@ func (m *backupVerificationManager) verify(ctx context.Context, client BackupVer
 			return errors.New("backup size is unknown")
 		}
 		if size.Bytes > verificationMaxBytes-total {
-			return verificationTooBig{fmt.Sprintf("backup is bigger than the %d-byte verification limit", verificationMaxBytes)}
+			return notVerifiable{fmt.Sprintf("backup is bigger than the %d-byte verification limit", verificationMaxBytes)}
 		}
 		if size.Files > verificationMaxFiles-files {
-			return verificationTooBig{fmt.Sprintf("backup has more files than the %d-file verification limit", verificationMaxFiles)}
+			return notVerifiable{fmt.Sprintf("backup has more files than the %d-file verification limit", verificationMaxFiles)}
 		}
 		total += size.Bytes
 		files += size.Files
-		sizes[i] = size
+		planned = append(planned, op)
+		sizes = append(sizes, size)
+	}
+	if len(planned) == 0 {
+		// passed means something was read back and compared
+		return notVerifiable{"the backup holds only folders that were empty: there is nothing to read back"}
 	}
 	free, err := client.StagingFreeSpace(ctx, staging)
 	if err != nil {
@@ -366,7 +382,7 @@ func (m *backupVerificationManager) verify(ctx context.Context, client BackupVer
 	if free < total+verificationReserveBytes {
 		return errors.New("insufficient free space for verification and its safety reserve")
 	}
-	for i, op := range operations {
+	for i, op := range planned {
 		if err := ctx.Err(); err != nil {
 			return verificationFailure{"verification was interrupted", err}
 		}
@@ -409,6 +425,9 @@ func (m *backupVerificationManager) verify(ctx context.Context, client BackupVer
 	if !bytes.Equal(raw, current) {
 		return errors.New("backup manifest changed during verification")
 	}
+	// counted only now that it has passed: the folders that held no file, which the
+	// destination confirmed it holds nothing of
+	record.CheckedOperations += empty
 	return nil
 }
 

@@ -5518,7 +5518,8 @@ components:
           description: |-
             One of running, passed, failed, cancelled, interrupted, not_verifiable.
             Cancelled and interrupted are not a result, neither a pass nor a failure.
-            Not verifiable means the backup is bigger than the limits.
+            Not verifiable means nothing was read back: the backup is bigger than
+            the limits, or holds only folders that were empty.
             Kept as a string to preserve existing generated enum names.
         started_at:
           type: string

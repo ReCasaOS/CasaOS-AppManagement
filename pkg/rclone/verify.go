@@ -149,7 +149,8 @@ func (c *Client) stopVerificationJob(id int64) error {
 }
 
 // InspectBackupPath refuses missing objects, type mismatches and unknown sizes.
-// Empty directories must actually exist; an absent prefix is not an empty backup.
+// Empty directories must actually exist; an absent prefix is not an empty backup:
+// it is a NotFoundError, and what an absent part means is the caller's to say.
 func (c *Client) InspectBackupPath(ctx context.Context, destination, remotePath string, directory bool) (VerificationSize, error) {
 	var stat struct {
 		Item *struct {
@@ -167,7 +168,7 @@ func (c *Client) InspectBackupPath(ctx context.Context, destination, remotePath 
 		return VerificationSize{}, errors.New("rclone returned an unreadable object stat")
 	}
 	if stat.Item == nil {
-		return VerificationSize{}, errors.New("the backup object is missing")
+		return VerificationSize{}, &NotFoundError{Remote: remotePath}
 	}
 	if stat.Item.IsDir == nil || *stat.Item.IsDir != directory {
 		return VerificationSize{}, errors.New("the backup object has a different type from its manifest")

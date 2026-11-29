@@ -53,6 +53,7 @@ var systemExclusions = []struct{ pattern, reason string }{
 	{"backups/restic", "the repository keys of this machine's own backups"},
 	{"backups/runs.json", "the log of runs, which describes this machine's past"},
 	{"backups/verifications.json", "the log of verifications, which describes this machine's past"},
+	{"backups/verification-work", "where a verification reads a backup back to: its working folder, emptied when it ends"},
 	{"backups/restic-checks.json", "the log of repository checks, which describes this machine's past"},
 	{"backups/holding.json", "what is being held right now"},
 	{"backups/bisync", "the state of a sync, rebuilt by the next one"},

@@ -3,6 +3,7 @@ package rclone
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -92,8 +93,14 @@ func TestVerificationWithRealRclone(t *testing.T) {
 	if size, err := client.InspectBackupPath(ctx, "test", "app/run/empty", true); err != nil || size != (VerificationSize{}) {
 		t.Fatalf("empty directory: %+v %v", size, err)
 	}
-	if _, err := client.InspectBackupPath(ctx, "test", "app/run/missing", true); err == nil {
-		t.Fatal("missing directory was mistaken for an empty one")
+	// a missing directory is not an empty one, and neither is one whose parent is
+	// missing too: both are told as absent, which a caller may take for a folder
+	// that held no file
+	for _, missing := range []string{"app/run/missing", "app/run/nowhere/missing"} {
+		var absent *NotFoundError
+		if _, err := client.InspectBackupPath(ctx, "test", missing, true); !errors.As(err, &absent) {
+			t.Fatalf("%s: a missing directory must be told as absent: %v", missing, err)
+		}
 	}
 	if _, err := client.InspectBackupPath(ctx, "test", "app/run/directory/data.txt", true); err == nil {
 		t.Fatal("file was mistaken for directory")
