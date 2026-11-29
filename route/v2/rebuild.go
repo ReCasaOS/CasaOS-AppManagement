@@ -35,7 +35,15 @@ func (a *AppManagement) CheckRebuild(ctx echo.Context, params codegen.CheckRebui
 	if params.Destination == "" {
 		return backupBadRequest(ctx, service.ErrRestoreNeedsDestination)
 	}
-	check, err := service.CheckRebuild(ctx.Request().Context(), restic.NewRouter(), params.Destination)
+	apps, err := service.MyService.Compose().List(ctx.Request().Context())
+	if err != nil {
+		return backupError(ctx, err)
+	}
+	installed := map[string]bool{}
+	for name := range apps {
+		installed[name] = true
+	}
+	check, err := service.CheckRebuild(ctx.Request().Context(), restic.NewRouter(), params.Destination, installed)
 	switch {
 	case errors.Is(err, service.ErrNoBoxBackup), errors.Is(err, service.ErrRepositoryLocked):
 		return backupBadRequest(ctx, err)

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,8 @@ type rebuildFixture struct {
 	// onApp runs before an app's restore answers
 	onApp     func(name string)
 	reinstall map[string]bool
+	// token is what the destination in use must carry when an app is restored
+	token string
 }
 
 const restoredConf = "[casaos-backup-nas]\ntype = drive\ntoken = stale\n"
@@ -34,7 +37,7 @@ func newRebuildFixture(t *testing.T) *rebuildFixture {
 	logInTempDir(t)
 	useRebuildFile(t)
 	useMounts(t, map[string]int64{"/": 1000, "/mnt/disk1": 1000})
-	f := &rebuildFixture{t: t, units: &fakeUnits{}, reports: map[string]RestoreReport{}, fails: map[string]error{}, reinstall: map[string]bool{}}
+	f := &rebuildFixture{t: t, units: &fakeUnits{}, reports: map[string]RestoreReport{}, fails: map[string]error{}, reinstall: map[string]bool{}, token: "fresh"}
 	f.conf = filepath.Join(t.TempDir(), "rclone.conf")
 	require.NoError(t, os.WriteFile(f.conf, []byte("[casaos-backup-nas]\ntype = drive\ntoken = fresh\n"), 0o600))
 
@@ -42,7 +45,7 @@ func newRebuildFixture(t *testing.T) *rebuildFixture {
 		SystemBackupName + "/box": {},
 		"blog/2026-11-20":         {Operations: []BackupOperation{folder("/DATA/AppData/blog"), folder("/DATA/Media")}},
 		"wiki/2026-11-10":         {Operations: []BackupOperation{folder("/DATA/Media")}},
-		"film/2026-11-25":         {Operations: []BackupOperation{folder("/mnt/gone/films")}},
+		"film/2026-11-25":         {Skipped: []BackupEntry{{Kind: BackupKindBind, Path: "/mnt/gone/films", Skip: "left out"}}},
 	})
 	f.Rebuilder = Rebuilder{
 		Restorer: source, Units: f.units, RcloneConf: f.conf,
@@ -63,7 +66,7 @@ func newRebuildFixture(t *testing.T) *rebuildFixture {
 	rebuildRestoreApp = func(_ context.Context, installed *ComposeApp, _ backupDocker, _ BackupRestorer, _ RestoreInstaller, opts RestoreOptions) (RestoreReport, error) {
 		conf, err := os.ReadFile(f.conf)
 		require.NoError(t, err)
-		assert.Contains(t, string(conf), "token = fresh", "the destination is back before any app")
+		assert.Contains(t, string(conf), "token = "+f.token, "the destination is back before any app")
 		f.log = append(f.log, "app "+opts.App+" "+opts.Stamp)
 		f.reinstall[opts.App] = installed == nil
 		if f.onApp != nil {
@@ -235,4 +238,76 @@ func TestACutDuringTheAppsResumesWithoutTheDoneOnes(t *testing.T) {
 
 	assert.Equal(t, []string{"app blog 2026-11-20"}, f.log)
 	assert.True(t, f.reinstall["blog"])
+}
+
+// The daemon is not there the moment systemctl returns from its restart.
+func TestTheRebuildWaitsForRcloneAfterRestartingIt(t *testing.T) {
+	f := newRebuildFixture(t)
+	wasWait, wasPause := rcloneWait, rclonePause
+	rcloneWait, rclonePause = 50*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { rcloneWait, rclonePause = wasWait, wasPause })
+
+	asked := 0
+	f.Ready = func() error {
+		asked++
+		if asked%3 != 0 {
+			return errors.New("the rclone daemon is not answering")
+		}
+		return nil
+	}
+	require.NoError(t, f.start())
+	assert.Equal(t, RebuildPhaseReport, f.job().Phase)
+	assert.GreaterOrEqual(t, asked, 6, "waited for after each restart")
+
+	require.NoError(t, removeRebuild())
+	f.Ready, f.log = func() error { return errors.New("never") }, nil
+	require.NoError(t, f.start())
+	assert.Equal(t, RebuildPhaseFailed, f.job().Phase)
+	assert.Empty(t, f.log, "nothing is read through a daemon that is not there")
+}
+
+// An owner who signs in to the destination again before trying again keeps that sign-in.
+func TestTryingAgainKeepsTheDestinationAsItIsNow(t *testing.T) {
+	f := newRebuildFixture(t)
+	f.fails["wiki"] = errors.New("the token expired")
+	require.NoError(t, f.start())
+
+	require.NoError(t, os.WriteFile(f.conf, []byte("[casaos-backup-nas]\ntype = drive\ntoken = repaired\n"), 0o600))
+	f.fails, f.token = map[string]error{}, "repaired"
+	require.NoError(t, f.Resume())
+	assert.Equal(t, RebuildAppDone, f.states()["wiki"])
+}
+
+// Cut during the box restore, the file in place may be the old box's: the kept one is used.
+func TestAfterACutOfTheBoxTheKeptDestinationIsUsed(t *testing.T) {
+	f := newRebuildFixture(t)
+	goRebuild = func(func()) {}
+	require.NoError(t, f.start())
+	require.NoError(t, os.WriteFile(f.conf, []byte(restoredConf), 0o600))
+	f.RecoverAtStart()
+
+	goRebuild = func(run func()) { run() }
+	require.NoError(t, f.Resume())
+	assert.Equal(t, RebuildPhaseReport, f.job().Phase)
+}
+
+// wiki is older than blog and both hold /DATA/Media: restored again alone, it would put
+// its older copy over blog's.
+func TestAnOlderAppTriedAgainHasTheNewerSharersRestoredAfterIt(t *testing.T) {
+	f := newRebuildFixture(t)
+	f.fails["wiki"] = errors.New("no image")
+	require.NoError(t, f.start())
+
+	f.fails, f.log = map[string]error{}, nil
+	require.NoError(t, f.Resume())
+	assert.Equal(t, []string{"app wiki 2026-11-10", "app blog 2026-11-20"}, f.log)
+	assert.False(t, f.reinstall["blog"], "blog was whole: only its data is put back")
+	assert.Equal(t, []string{"/DATA/Media"}, f.job().Shared)
+}
+
+func TestAnUnreadableRebuildStartsTheServicesAtStart(t *testing.T) {
+	f := newRebuildFixture(t)
+	require.NoError(t, os.WriteFile(RebuildPath, []byte("{"), 0o600))
+	f.RecoverAtStart()
+	assert.Equal(t, []string{"casaos-local-storage", "casaos-user-service", "casaos"}, f.units.started)
 }

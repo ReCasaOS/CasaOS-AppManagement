@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/restic"
@@ -34,6 +36,8 @@ type RebuildCheckApp struct {
 	Missing    []string `json:"missing,omitempty"`
 	Unreadable string   `json:"unreadable,omitempty"`
 	Git        bool     `json:"git,omitempty"`
+	// Installed: this box runs it now, so a restore replaces what it holds.
+	Installed bool `json:"installed,omitempty"`
 }
 
 // RebuildCheck is what a rebuild from a destination would do.
@@ -46,8 +50,8 @@ type RebuildCheck struct {
 	FreeBytes    int64             `json:"free_bytes"`
 	UnknownSizes int               `json:"unknown_sizes"`
 	// NeedsPassword: the destination keeps a repository whose key this box does not hold.
-	NeedsPassword bool `json:"needs_password,omitempty"`
-	Shared       []string          `json:"shared,omitempty"`
+	NeedsPassword bool     `json:"needs_password,omitempty"`
+	Shared        []string `json:"shared,omitempty"`
 }
 
 // ErrNoBoxBackup is a destination a rebuild cannot start from.
@@ -127,20 +131,54 @@ func absentPaths(paths, mounts []string) []string {
 	return absent
 }
 
-// sourcePaths are where an app's backup was taken from, on the box that took it.
+// sourcePaths are the folders of the old box an app's restore writes to or mounts: what
+// the backup copied, and what it left out, which the installed app mounts all the same. A
+// volume lives where this box's Docker keeps it, so it is not one of them.
 func sourcePaths(manifest BackupManifest) []string {
 	var paths []string
 	for _, operation := range manifest.Operations {
-		if operation.Source != "" {
+		if operation.Source != "" && operation.Kind != BackupKindVolume {
 			paths = append(paths, operation.Source)
+		}
+	}
+	for _, skipped := range manifest.Skipped {
+		if skipped.Path != "" && skipped.Kind != BackupKindVolume {
+			paths = append(paths, skipped.Path)
 		}
 	}
 
 	return paths
 }
 
-// CheckRebuild reads what destination holds. It writes nothing.
-func CheckRebuild(ctx context.Context, source rebuildSource, destination string) (RebuildCheck, error) {
+// how many runs of one app are tried, newest first, for one whose manifest reads
+const runsTried = 3
+
+// how many apps are read at once: one at a time, thirty apps outlast the dashboard's wait
+const readsAtOnce = 8
+
+// newestReadable is the newest of stamps whose manifest reads: it is written last, so a
+// box that died during a backup leaves its newest run without one.
+func newestReadable(ctx context.Context, source manifestFetcher, destination, app string, stamps []string) (int, BackupManifest, error) {
+	var first error
+	for i, stamp := range stamps {
+		if i == runsTried {
+			break
+		}
+		manifest, err := fetchManifest(ctx, source, destination, RootFor(app, stamp))
+		if err == nil {
+			return i, manifest, nil
+		}
+		if first == nil {
+			first = err
+		}
+	}
+
+	return 0, BackupManifest{}, first
+}
+
+// CheckRebuild reads what destination holds; installed is what this box runs. It writes
+// nothing.
+func CheckRebuild(ctx context.Context, source rebuildSource, destination string, installed map[string]bool) (RebuildCheck, error) {
 	check := RebuildCheck{BoxStamps: []string{}, Apps: []RebuildCheckApp{}}
 
 	held, err := DestinationContents(ctx, source, destination, nil)
@@ -161,28 +199,55 @@ func CheckRebuild(ctx context.Context, source rebuildSource, destination string)
 			continue
 		}
 		if entry.App == SystemBackupName {
-			check.BoxStamps = entry.Stamps
-			continue
+			// from the newest one whose manifest reads on
+			at, _, err := newestReadable(ctx, source, destination, entry.App, entry.Stamps)
+			if err != nil {
+				return check, fmt.Errorf("no recent backup of the box can be read: %w", err)
+			}
+			check.BoxStamps = entry.Stamps[at:]
 		}
-		app := RebuildCheckApp{Name: entry.App, Stamp: entry.Stamps[0]}
-		manifest, err := fetchManifest(ctx, source, destination, RootFor(app.Name, app.Stamp))
-		if err != nil {
-			app.Unreadable = err.Error()
+	}
+
+	var apps []BackupHeldApp
+	for _, entry := range held {
+		if entry.App != SystemBackupName && entry.App != restic.RepositoryFolder {
+			apps = append(apps, entry)
+		}
+	}
+	read := make([]struct {
+		at       int
+		manifest BackupManifest
+		err      error
+	}, len(apps))
+	var wait sync.WaitGroup
+	turns := make(chan struct{}, readsAtOnce)
+	for i, entry := range apps {
+		wait.Add(1)
+		turns <- struct{}{}
+		go func() {
+			defer wait.Done()
+			defer func() { <-turns }()
+			read[i].at, read[i].manifest, read[i].err = newestReadable(ctx, source, destination, entry.App, entry.Stamps)
+		}()
+	}
+	wait.Wait()
+
+	for i, entry := range apps {
+		app := RebuildCheckApp{Name: entry.App, Stamp: entry.Stamps[read[i].at], Installed: installed[entry.App]}
+		if read[i].err != nil {
+			app.Unreadable = read[i].err.Error()
 		} else {
+			manifest := read[i].manifest
 			app.Bytes, app.Git = manifest.Bytes, manifest.Git != nil
 			app.Missing = absentPaths(sourcePaths(manifest), mounts)
 			if app.Bytes == 0 {
 				check.UnknownSizes++
 			}
 			check.NeedBytes += app.Bytes
-			for _, operation := range manifest.Operations {
-				if operation.Source != "" {
-					used[mountOf(operation.Source, mounts)] = true
-				}
-				if operation.Directory && operation.Kind == BackupKindBind {
-					folders[app.Name] = append(folders[app.Name], operation.Source)
-				}
+			for _, p := range sourcePaths(manifest) {
+				used[mountOf(p, mounts)] = true
 			}
+			folders[app.Name] = boundFolders(manifest)
 		}
 		check.Apps = append(check.Apps, app)
 	}
@@ -211,6 +276,18 @@ func CheckRebuild(ctx context.Context, source rebuildSource, destination string)
 	check.Shared = sharedFolders(folders)
 
 	return check, nil
+}
+
+// boundFolders are the host folders an app's backup copied.
+func boundFolders(manifest BackupManifest) []string {
+	var folders []string
+	for _, operation := range manifest.Operations {
+		if operation.Directory && operation.Kind == BackupKindBind {
+			folders = append(folders, path.Clean(operation.Source))
+		}
+	}
+
+	return folders
 }
 
 // sharedFolders are the folders one app holds that are, or are inside, another's.

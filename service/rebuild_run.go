@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"go.uber.org/zap"
+
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 )
 
 // rebuildRestorer is what a rebuild reads a destination with.
@@ -31,6 +32,8 @@ type Rebuilder struct {
 	Docker     backupDocker
 	Install    RestoreInstaller
 	RcloneConf string
+	// Ready asks the rclone daemon whether it answers; nil asks nothing.
+	Ready func() error
 	// Installed is the apps this box runs now.
 	Installed func(context.Context) (map[string]*ComposeApp, error)
 }
@@ -40,6 +43,11 @@ func NewRebuilder(restorer rebuildRestorer, docker backupDocker, install Restore
 	return Rebuilder{
 		Restorer: restorer, Units: Systemd(), Docker: docker, Install: install,
 		RcloneConf: rcloneConfigPath, Installed: installed,
+		Ready: func() error {
+			_, err := rclone.NewClient().Destinations()
+
+			return err
+		},
 	}
 }
 
@@ -56,6 +64,12 @@ var (
 	rebuildRestoreBox = SystemRestoreOnDemand
 	rebuildRestoreApp = RestoreOnDemand
 	goRebuild         = func(run func()) { go run() }
+)
+
+// how long the rclone daemon is waited for after its restart, and how often it is asked
+var (
+	rcloneWait  = 30 * time.Second
+	rclonePause = 500 * time.Millisecond
 )
 
 // rebuildRunLock guards the reading and writing back of the document.
@@ -154,15 +168,36 @@ func (r Rebuilder) Resume() error {
 		default:
 			return errors.New("the rebuild is under way")
 		}
+		// the destination as it is now, which the owner may have signed in to again --
+		// unless the box restore was cut, which may have left the old box's in its place
+		if job.BoxDone || job.Phase != RebuildPhaseInterrupted {
+			r.keepAgain(job.Destination)
+		}
 		job.Phase = RebuildPhaseApps
 		if !job.BoxDone {
 			job.Phase = RebuildPhaseBox
 		}
 		job.Abort, job.Error = false, ""
+		var again []RebuildApp
 		for i, app := range job.Apps {
 			switch app.State {
 			case RebuildAppRunning, RebuildAppPartial, RebuildAppFailed:
-				job.Apps[i] = RebuildApp{Name: app.Name, Stamp: app.Stamp, State: RebuildAppTodo, Reinstall: true}
+				again = append(again, app)
+				job.Apps[i] = RebuildApp{Name: app.Name, Stamp: app.Stamp, State: RebuildAppTodo, Reinstall: true, Folders: app.Folders}
+			}
+		}
+		// an app restored again puts its folders back as its backup had them: the newer
+		// ones that hold one of them are restored after it, so theirs is what stays
+		for i, app := range job.Apps {
+			if app.State != RebuildAppDone {
+				continue
+			}
+			for _, earlier := range again {
+				if earlier.Stamp < app.Stamp && len(sharedFolders(map[string][]string{earlier.Name: earlier.Folders, app.Name: app.Folders})) > 0 {
+					job.Apps[i].State = RebuildAppTodo
+
+					break
+				}
 			}
 		}
 
@@ -194,6 +229,13 @@ func AbortRebuild() error {
 // restore stops services before it copies: they are started again, or nobody could sign in
 // to resume. Nothing resumes by itself.
 func (r Rebuilder) RecoverAtStart() {
+	if _, err := LoadRebuild(); err != nil {
+		// nobody can tell where it stopped: the services are started, or nobody signs in
+		logger.Error("the rebuild under way cannot be read", zap.Error(err))
+		r.startUnits()
+
+		return
+	}
 	box := false
 	_, err := updateRebuild(func(job *Rebuild) error {
 		if job.Phase != RebuildPhaseBox && job.Phase != RebuildPhaseApps {
@@ -211,13 +253,32 @@ func (r Rebuilder) RecoverAtStart() {
 		logger.Error("a rebuild cut short could not be marked", zap.Error(err))
 		return
 	}
-	if !box {
-		return
+	if box {
+		r.startUnits()
 	}
+}
+
+// startUnits starts the services a box restore stops.
+func (r Rebuilder) startUnits() {
 	for i := len(systemUnits) - 1; i >= 0; i-- {
 		if err := r.Units.Start(systemUnits[i]); err != nil {
 			logger.Error("a service did not start again after a rebuild cut short", zap.Error(err), zap.String("unit", systemUnits[i]))
 		}
+	}
+}
+
+// keepAgain keeps the destination as rclone's configuration has it now, when it has it.
+func (r Rebuilder) keepAgain(destination string) {
+	conf, err := os.ReadFile(r.RcloneConf)
+	if err != nil {
+		return
+	}
+	kept, err := keepDestination(conf, destination)
+	if err != nil {
+		return
+	}
+	if err := writeSecret(rebuildDestinationPath(), kept); err != nil {
+		logger.Error("the destination in use could not be kept again", zap.Error(err))
 	}
 }
 
@@ -236,16 +297,48 @@ func (r Rebuilder) putDestination() error {
 		return err
 	}
 
-	return r.Units.Restart(rcloneUnit)
+	if err := r.Units.Restart(rcloneUnit); err != nil {
+		return err
+	}
+
+	return r.waitForRclone()
 }
 
-// writeSecret writes a file only root reads, whole or not at all.
+// waitForRclone waits for the daemon: systemctl returns before it listens.
+func (r Rebuilder) waitForRclone() error {
+	if r.Ready == nil {
+		return nil
+	}
+	for deadline := time.Now().Add(rcloneWait); ; time.Sleep(rclonePause) {
+		err := r.Ready()
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("rclone did not answer after its restart: %w", err)
+		}
+	}
+}
+
+// writeSecret writes a file only root reads, whole or not at all: flushed before it takes
+// its name, so a power cut leaves the old one or the new one.
 func writeSecret(file string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
 	half := file + ".tmp"
-	if err := os.WriteFile(half, content, 0o600); err != nil {
+	handle, err := os.OpenFile(half, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = handle.Write(content)
+	if err == nil {
+		err = handle.Sync()
+	}
+	if closeErr := handle.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return err
 	}
 
@@ -289,7 +382,6 @@ func (r Rebuilder) runSteps(ctx context.Context) error {
 		return err
 	}
 
-	folders := map[string][]string{}
 	for i := range job.Apps {
 		// read again before each: an abort is written into the document
 		if job, err = LoadRebuild(); err != nil || job == nil {
@@ -301,7 +393,7 @@ func (r Rebuilder) runSteps(ctx context.Context) error {
 		if job.Apps[i].State != RebuildAppTodo {
 			continue
 		}
-		if err := r.restoreApp(ctx, job, i, folders); err != nil {
+		if err := r.restoreApp(ctx, job, i); err != nil {
 			return err
 		}
 	}
@@ -312,9 +404,11 @@ func (r Rebuilder) runSteps(ctx context.Context) error {
 				job.Apps[i].State, job.Apps[i].Reason = RebuildAppSkipped, "aborted"
 			}
 		}
-		job.Shared = append(job.Shared, sharedFolders(folders)...)
-		slices.Sort(job.Shared)
-		job.Shared = slices.Compact(job.Shared)
+		folders := map[string][]string{}
+		for _, app := range job.Apps {
+			folders[app.Name] = app.Folders
+		}
+		job.Shared = sharedFolders(folders)
 		job.Phase = RebuildPhaseReport
 
 		return nil
@@ -330,16 +424,19 @@ func (r Rebuilder) restoreBox(ctx context.Context, job *Rebuild) error {
 		return err
 	}
 	_, err := rebuildRestoreBox(ctx, r.Restorer, r.Units, SystemRestoreOptions{Destination: job.Destination, Stamp: job.BoxStamp})
+	// put back after a failure too: what stays in rclone's configuration then holds the
+	// destination in use, and what the owner repairs there is kept when trying again
+	putErr := r.putDestination()
 	if err != nil {
 		return fmt.Errorf("the box did not come back: %w", err)
 	}
 
-	return r.putDestination()
+	return putErr
 }
 
 // restoreApp restores the i-th app and writes what came of it. It returns an error only
 // when the document cannot be written: an app's own failure stays the app's.
-func (r Rebuilder) restoreApp(ctx context.Context, job *Rebuild, i int, folders map[string][]string) error {
+func (r Rebuilder) restoreApp(ctx context.Context, job *Rebuild, i int) error {
 	app := job.Apps[i]
 	set := func(state, reason string, missing []BackupOperation) error {
 		_, err := updateRebuild(func(job *Rebuild) error {
@@ -355,10 +452,12 @@ func (r Rebuilder) restoreApp(ctx context.Context, job *Rebuild, i int, folders 
 	if err != nil {
 		return set(RebuildAppFailed, err.Error(), nil)
 	}
-	for _, operation := range manifest.Operations {
-		if operation.Directory && operation.Kind == BackupKindBind {
-			folders[app.Name] = append(folders[app.Name], path.Clean(operation.Source))
-		}
+	if _, err := updateRebuild(func(job *Rebuild) error {
+		job.Apps[i].Folders = boundFolders(manifest)
+
+		return nil
+	}); err != nil {
+		return err
 	}
 	// looked at again here: restoring the box may have brought mounts back
 	mounts, err := mountPoints()

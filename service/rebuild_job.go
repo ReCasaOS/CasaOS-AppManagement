@@ -46,6 +46,8 @@ type RebuildApp struct {
 	// Reinstall has the app installed again from the backup, though it looks installed: a
 	// restore of it was cut short or did not bring everything.
 	Reinstall bool `json:"reinstall,omitempty"`
+	// Folders are the host folders its backup holds, to see which apps share one.
+	Folders []string `json:"folders,omitempty"`
 }
 
 // RebuildPaused is a scheduled task the closing of a rebuild leaves off.
@@ -58,15 +60,15 @@ type RebuildPaused struct {
 
 // Rebuild is the document.
 type Rebuild struct {
-	Destination string          `json:"destination"`
-	BoxStamp    string          `json:"box_stamp"`
-	BoxDone     bool            `json:"box_done,omitempty"`
-	Phase       string          `json:"phase"`
-	Error       string          `json:"error,omitempty"`
-	Apps        []RebuildApp    `json:"apps"`
+	Destination string       `json:"destination"`
+	BoxStamp    string       `json:"box_stamp"`
+	BoxDone     bool         `json:"box_done,omitempty"`
+	Phase       string       `json:"phase"`
+	Error       string       `json:"error,omitempty"`
+	Apps        []RebuildApp `json:"apps"`
 	// AllowMissing are the apps to restore though a disk of theirs is not mounted.
-	AllowMissing []string `json:"allow_missing,omitempty"`
-	Paused      []RebuildPaused `json:"paused,omitempty"`
+	AllowMissing []string        `json:"allow_missing,omitempty"`
+	Paused       []RebuildPaused `json:"paused,omitempty"`
 	// Shared are the folders two of the apps both hold, named in the report.
 	Shared    []string  `json:"shared,omitempty"`
 	Abort     bool      `json:"abort,omitempty"`
@@ -113,12 +115,7 @@ func saveRebuild(job *Rebuild) error {
 	if err := os.MkdirAll(filepath.Dir(RebuildPath), 0o700); err != nil {
 		return err
 	}
-	half := RebuildPath + ".tmp"
-	if err := os.WriteFile(half, encoded, 0o600); err != nil {
-		return err
-	}
-
-	return os.Rename(half, RebuildPath)
+	return writeSecret(RebuildPath, encoded)
 }
 
 func removeRebuild() error {
