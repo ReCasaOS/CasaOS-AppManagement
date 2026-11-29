@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/restic"
 )
 
 // What a destination holds for a rebuild, said before anything is written: which apps,
@@ -43,11 +45,17 @@ type RebuildCheck struct {
 	NeedBytes    int64             `json:"need_bytes"`
 	FreeBytes    int64             `json:"free_bytes"`
 	UnknownSizes int               `json:"unknown_sizes"`
+	// NeedsPassword: the destination keeps a repository whose key this box does not hold.
+	NeedsPassword bool `json:"needs_password,omitempty"`
 	Shared       []string          `json:"shared,omitempty"`
 }
 
 // ErrNoBoxBackup is a destination a rebuild cannot start from.
 var ErrNoBoxBackup = errors.New("this destination holds no backup of a box")
+
+// ErrRepositoryLocked is a destination whose backups of the box, if any, are in a repository
+// this box has no key for.
+var ErrRepositoryLocked = errors.New("this destination keeps its backups in a repository: enter its password first")
 
 // mountPoints is where something is mounted; a variable so a test says what is.
 var mountPoints = func() ([]string, error) {
@@ -147,6 +155,11 @@ func CheckRebuild(ctx context.Context, source rebuildSource, destination string)
 	used := map[string]bool{"/": true}
 	folders := map[string][]string{} // app -> the folders its backup holds
 	for _, entry := range held {
+		if entry.App == restic.RepositoryFolder {
+			// listed only when its key is not held: the engine leaves it out otherwise
+			check.NeedsPassword = true
+			continue
+		}
 		if entry.App == SystemBackupName {
 			check.BoxStamps = entry.Stamps
 			continue
@@ -174,6 +187,10 @@ func CheckRebuild(ctx context.Context, source rebuildSource, destination string)
 		check.Apps = append(check.Apps, app)
 	}
 	if len(check.BoxStamps) == 0 {
+		if check.NeedsPassword {
+			return check, ErrRepositoryLocked
+		}
+
 		return check, ErrNoBoxBackup
 	}
 

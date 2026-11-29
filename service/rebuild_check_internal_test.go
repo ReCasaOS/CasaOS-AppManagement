@@ -164,6 +164,25 @@ func TestNoBoxBackupNoRebuild(t *testing.T) {
 	assert.ErrorContains(t, err, "unreachable")
 }
 
+// A repository whose key this box does not hold is listed as a folder like an app's: it is
+// not one, and the backups inside it cannot be read without its password.
+func TestARepositoryWithoutItsKeyIsSaidAndNotListedAsAnApp(t *testing.T) {
+	useMounts(t, map[string]int64{"/": 1000})
+	source := destinationWith(t, map[string]BackupManifest{SystemBackupName + "/2026-11-28T02-00-00Z": {}})
+	source.runs[""] = append(source.runs[""], "casaos-restic")
+	source.runs["casaos-restic"] = []string{"data", "index"}
+
+	check, err := CheckRebuild(context.Background(), source, "nas")
+	require.NoError(t, err)
+	assert.True(t, check.NeedsPassword)
+	assert.Empty(t, check.Apps)
+
+	// the box itself kept only in the repository: say the password, not that there is nothing
+	only := fakeRebuildSource{fakeRestorer: &fakeRestorer{}, runs: map[string][]string{"": {"casaos-restic"}, "casaos-restic": {"data"}}}
+	_, err = CheckRebuild(context.Background(), only, "nas")
+	assert.ErrorIs(t, err, ErrRepositoryLocked)
+}
+
 func TestMountPointsAreReadFromMountinfo(t *testing.T) {
 	got := parseMountInfo("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n31 22 8:17 / /mnt/my\\040disk rw - ext4 /dev/sdb1 rw\n")
 	assert.Equal(t, []string{"/", "/mnt/my disk"}, got)
