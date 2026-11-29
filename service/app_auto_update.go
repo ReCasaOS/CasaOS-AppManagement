@@ -442,6 +442,10 @@ func RunDueAutoUpdates(ctx context.Context, now time.Time) {
 	}
 	defer autoUpdateNight.Unlock()
 
+	if rebuildHolds() {
+		return
+	}
+
 	autoUpdateLock.Lock()
 	state, err := readAutoUpdate()
 	autoUpdateLock.Unlock()

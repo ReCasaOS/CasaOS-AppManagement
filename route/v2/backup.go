@@ -449,7 +449,7 @@ func (a *AppManagement) ForceBackupSchedules(ctx echo.Context) error {
 	if errors.Is(err, service.ErrNoSuchSchedule) {
 		return ctx.JSON(http.StatusNotFound, codegen.ResponseNotFound{Message: utils.Ptr(err.Error())})
 	}
-	if err != nil && !errors.Is(err, service.ErrUpgradeOpen) {
+	if err != nil && !errors.Is(err, service.ErrUpgradeOpen) && !errors.Is(err, service.ErrRebuildOpen) {
 		return backupError(ctx, err)
 	}
 

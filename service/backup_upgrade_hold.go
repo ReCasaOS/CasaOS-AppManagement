@@ -61,6 +61,11 @@ func OSUpgradeOpen() (bool, error) { return osUpgradeOpen() }
 // heldForUpgrade is osUpgradeOpen for what a git app does by itself: when it says yes, it also
 // says in the log what waits, with fields to tell which.
 func heldForUpgrade(what string, fields ...zap.Field) bool {
+	if rebuildHolds() {
+		logger.Warn(what+" waits: a rebuild of this box is open", fields...)
+
+		return true
+	}
 	open, err := osUpgradeOpen()
 	if open {
 		logHeldForUpgrade(what+" waits: an operating system upgrade is open, or whether one is cannot be told",

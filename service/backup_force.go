@@ -140,6 +140,16 @@ func ForceSchedules(ctx context.Context, request ForceRequest, runner backupRunn
 		return result, nil
 	}
 
+	if rebuildHolds() {
+		for i, schedule := range result.Started {
+			release(schedule, marks[i])
+			refuse(schedule, ErrRebuildOpen.Error())
+		}
+		result.Started = []BackupSchedule{}
+
+		return result, ErrRebuildOpen
+	}
+
 	// Listed as running before the flag is looked for, as the tick does: see RunDueBackups.
 	if open, _ := osUpgradeOpen(); open {
 		for i, schedule := range result.Started {
