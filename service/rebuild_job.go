@@ -43,6 +43,9 @@ type RebuildApp struct {
 	State   string            `json:"state"`
 	Reason  string            `json:"reason,omitempty"`
 	Missing []BackupOperation `json:"missing,omitempty"`
+	// Reinstall has the app installed again from the backup, though it looks installed: a
+	// restore of it was cut short or did not bring everything.
+	Reinstall bool `json:"reinstall,omitempty"`
 }
 
 // RebuildPaused is a scheduled task the closing of a rebuild leaves off.
@@ -57,9 +60,12 @@ type RebuildPaused struct {
 type Rebuild struct {
 	Destination string          `json:"destination"`
 	BoxStamp    string          `json:"box_stamp"`
+	BoxDone     bool            `json:"box_done,omitempty"`
 	Phase       string          `json:"phase"`
 	Error       string          `json:"error,omitempty"`
 	Apps        []RebuildApp    `json:"apps"`
+	// AllowMissing are the apps to restore though a disk of theirs is not mounted.
+	AllowMissing []string `json:"allow_missing,omitempty"`
 	Paused      []RebuildPaused `json:"paused,omitempty"`
 	// Shared are the folders two of the apps both hold, named in the report.
 	Shared    []string  `json:"shared,omitempty"`
