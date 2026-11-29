@@ -63,6 +63,7 @@ const (
 
 	// restic's own exit codes, which tell "no repository there" from "wrong password"
 	exitNoRepository = 10
+	exitLocked       = 11
 	exitWrongKey     = 12
 )
 
@@ -101,6 +102,7 @@ func (e *ExitError) Error() string {
 func execRunner(ctx context.Context, env []string, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, "restic", args...)
 	command.Env = append(os.Environ(), env...)
+	stopGently(command)
 
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -233,7 +235,38 @@ func (e *Engine) call(ctx context.Context, destination string, args ...string) (
 		return nil, err
 	}
 
-	return e.run(ctx, env, append([]string{"--retry-lock", "5m", "--quiet"}, args...)...)
+	var out []byte
+	err = e.unlocked(ctx, env, func() error {
+		var err error
+		out, err = e.run(ctx, env, append([]string{"--retry-lock", "5m", "--quiet"}, args...)...)
+
+		return err
+	})
+
+	return out, err
+}
+
+// unlocked runs a restic command and, when the repository turns out locked, removes the locks
+// left behind and runs the command once more. A restic that was killed leaves its lock, and
+// nothing else takes it away: every check and every delete of an old backup then fails for good.
+func (e *Engine) unlocked(ctx context.Context, env []string, do func() error) error {
+	err := do()
+
+	var exit *ExitError
+	if !errors.As(err, &exit) || exit.Code != exitLocked || ctx.Err() != nil {
+		return err
+	}
+
+	// Plain unlock removes only the locks no running restic keeps fresh; --remove-all would
+	// take a running backup's away too. Not quiet: what it prints says whether a lock went.
+	// shortcut: reads restic's sentence; if restic words it otherwise the lock still goes and the next run passes.
+	out, unlockErr := e.run(ctx, env, "unlock")
+	if unlockErr != nil || !bytes.Contains(out, []byte("removed")) {
+		// nothing went: a running restic holds the lock, and trying again only waits five more minutes
+		return err
+	}
+
+	return do()
 }
 
 // callFollowed is call for a command somebody follows: it speaks JSON, is not quiet, and each
@@ -247,11 +280,13 @@ func (e *Engine) callFollowed(ctx context.Context, destination string, args ...s
 	// one status a second: left alone, restic prints some fifty, for the hours a copy takes
 	env = append(env, "RESTIC_PROGRESS_FPS=1")
 
-	return e.stream(ctx, env, func(line []byte) {
-		if stats, ok := parseStatus(line); ok {
-			backupprogress.Report(ctx, stats)
-		}
-	}, append([]string{"--retry-lock", "5m", "--json"}, args...)...)
+	return e.unlocked(ctx, env, func() error {
+		return e.stream(ctx, env, func(line []byte) {
+			if stats, ok := parseStatus(line); ok {
+				backupprogress.Report(ctx, stats)
+			}
+		}, append([]string{"--retry-lock", "5m", "--json"}, args...)...)
+	})
 }
 
 func (e *Engine) env(destination string) ([]string, error) {

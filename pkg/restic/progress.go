@@ -24,12 +24,17 @@ const maxLine = 1 << 20
 // stopGrace is how long restic has to let go of its lock once asked to stop, before it is killed.
 const stopGrace = 10 * time.Second
 
+// stopGently has a command asked to stop rather than killed when its context ends: asked,
+// restic removes its own lock; killed outright, it leaves one behind.
+func stopGently(command *exec.Cmd) {
+	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+	command.WaitDelay = stopGrace
+}
+
 func execStreamer(ctx context.Context, env []string, line func([]byte), args ...string) error {
 	command := exec.CommandContext(ctx, "restic", args...)
 	command.Env = append(os.Environ(), env...)
-	// asked to stop, restic removes its own lock; killed outright, it leaves one behind
-	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
-	command.WaitDelay = stopGrace
+	stopGently(command)
 
 	var stderr strings.Builder
 	command.Stderr = &stderr

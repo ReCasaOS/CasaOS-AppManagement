@@ -25,6 +25,8 @@ type fake struct {
 	replies map[string]func() ([]byte, error)
 	// lines is what a streamed command prints, one line each
 	lines []string
+	// streamErrs is what each streamed command fails with, in turn; none left is success
+	streamErrs []error
 }
 
 func (f *fake) stream(_ context.Context, env []string, line func([]byte), args ...string) error {
@@ -33,14 +35,26 @@ func (f *fake) stream(_ context.Context, env []string, line func([]byte), args .
 		line([]byte(l))
 	}
 
+	if len(f.streamErrs) > 0 {
+		err := f.streamErrs[0]
+		f.streamErrs = f.streamErrs[1:]
+
+		return err
+	}
+
 	return nil
 }
 
 func (f *fake) run(_ context.Context, env []string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, call{env: env, args: args})
 
-	// the global flags come first: --retry-lock 5m --quiet
-	if reply, ok := f.replies[args[3]]; ok {
+	// the global flags come first: --retry-lock 5m --quiet; unlock alone goes without them
+	command := args[0]
+	if len(args) > 3 {
+		command = args[3]
+	}
+
+	if reply, ok := f.replies[command]; ok {
 		return reply()
 	}
 
