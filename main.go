@@ -88,6 +88,10 @@ func main() {
 		// middle of its own copy.
 		service.RecoverHeldApps(service.MyService.Docker())
 
+		// A rebuild the last process did not finish is said to be cut, and the services a
+		// box restore had stopped are started again.
+		service.Rebuilder{Units: service.Systemd()}.RecoverAtStart()
+
 		// A deployment or a check of a git app the last process did not live to finish is
 		// recorded as interrupted, and what its build left is removed. Once, here, for the
 		// same reason as above: an operation running now would be taken for one to undo.
