@@ -146,7 +146,7 @@ func BrowseBackup(ctx context.Context, browser BackupBrowser, destination, app, 
 		// a copy keeps nothing of a folder that held no file (BackupOperation.Empty):
 		// told so, it is shown as the empty folder it was. Asked first, so an engine
 		// that kept the folder shows what it has of it.
-		if operation.Directory && operation.Empty && rest == "" && nothingThere(err) {
+		if operation.Directory && (operation.Empty || manifest.unmarked()) && rest == "" && nothingThere(err) {
 			files, err = nil, nil
 		}
 		if err != nil {
@@ -241,6 +241,13 @@ func restorePaths(ctx context.Context, restorer BackupPartialRestorer, opts Rest
 		// mark is a part the copy lost, and still fails.
 		if operation.Directory && operation.Empty && rest == "" && nothingThere(err) {
 			err = makeRestoredFolder(hostPath)
+		}
+		if operation.Directory && rest == "" && leftOutByAnOldBackup(ctx, restorer, manifest, opts.Destination, root, path.Join(root, operation.Destination), err) {
+			// said missing, and the other paths go on
+			if err = makeRestoredFolder(hostPath); err == nil {
+				report.Missing = append(report.Missing, operation)
+				continue
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("restoring %s: %w", rel, err)

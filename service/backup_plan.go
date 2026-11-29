@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,6 +66,17 @@ type BackupManifest struct {
 	// Git is where the code of an app deployed from its repository comes from. Optional, so
 	// the format version stays: an older reader ignores it.
 	Git *BackupGit `json:"git,omitempty"`
+	// MarksEmpty says the folders that held no file are marked (BackupOperation.Empty).
+	// Optional, so the format version stays.
+	MarksEmpty bool `json:"marks_empty,omitempty"`
+}
+
+// unmarked is a backup that may hold folders with no file it does not say are so:
+// taken before they were marked. One that has a mark, or says it marks them, is not.
+// What a destination holds nothing of in an unmarked backup is said missing rather
+// than failing its readers: a part it lost looks the same there.
+func (m BackupManifest) unmarked() bool {
+	return !m.MarksEmpty && !slices.ContainsFunc(m.Operations, func(o BackupOperation) bool { return o.Empty })
 }
 
 // BackupGit is a git app's origin as a backup records it. Never a key or a token.

@@ -458,7 +458,7 @@ func TestARestoreRefusesWhatIsNotTheBox(t *testing.T) {
 }
 
 func manifestOf(targets ...string) []byte {
-	manifest := BackupManifest{FormatVersion: BackupFormatVersion, App: SystemBackupName}
+	manifest := BackupManifest{FormatVersion: BackupFormatVersion, App: SystemBackupName, MarksEmpty: true}
 	for i, target := range targets {
 		manifest.Operations = append(manifest.Operations, BackupOperation{
 			Kind: BackupKindBind, Source: "/elsewhere" + target, Target: target,

@@ -74,6 +74,7 @@ func backupOf(t *testing.T, app *ComposeApp) (*fakeRestorer, BackupManifest) {
 	// keyed by the compose name, as RunBackup hands them to PlanBackup
 	manifest := PlanBackup(app.Name, app.BackupInventory(), map[string]string{"data": demoVolumePath})
 	manifest.MarkBindFiles(isRegularFile)
+	manifest.MarksEmpty = true // as copyPlan says of a backup taken now
 	for i := range manifest.Operations {
 		manifest.Operations[i].Source = "/somewhere/else/" + path.Base(manifest.Operations[i].Source)
 	}

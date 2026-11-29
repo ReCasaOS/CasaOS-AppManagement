@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/restic"
 )
 
@@ -25,7 +26,8 @@ import (
 // the way a backup works them out -- and the manifest's paths are never used as
 // a destination for anything. What the two plans have in common is restored;
 // what the backup holds and the app no longer declares is reported, not written
-// somewhere it was not asked for.
+// somewhere it was not asked for. A folder an old backup holds nothing of is
+// reported the same way (leftOutByAnOldBackup).
 
 // BackupRestorer is the half of the rclone client a restore needs.
 type BackupRestorer interface {
@@ -59,6 +61,34 @@ func restoreMarkedFolder(ctx context.Context, restorer BackupRestorer, destinati
 	}
 
 	return nil
+}
+
+// folderLister is a restorer that can say what a destination holds at a folder.
+type folderLister interface {
+	List(ctx context.Context, destinationName, remotePath, sub string) ([]rclone.File, error)
+}
+
+// leftOutByAnOldBackup says whether the folder a restore failed on is one to say
+// missing (BackupManifest.unmarked): the destination still gives the manifest back
+// and holds nothing at that folder. Anything else, a destination gone part-way or a
+// failure deeper in the folder, stays a failure.
+func leftOutByAnOldBackup(ctx context.Context, restorer BackupRestorer, manifest BackupManifest, destination, root, remote string, failure error) bool {
+	if !manifest.unmarked() || !nothingThere(failure) {
+		return false
+	}
+	lister, ok := restorer.(folderLister)
+	if !ok {
+		return false
+	}
+	if _, err := fetchManifest(ctx, restorer, destination, root); err != nil {
+		return false
+	}
+	if _, err := lister.List(ctx, destination, remote, ""); !nothingThere(err) {
+		return false
+	}
+	logger.Warn("an old backup holds nothing of a folder: it is said missing", zap.String("destination", destination), zap.String("folder", remote))
+
+	return true
 }
 
 // RestoreInstaller puts an app that is not installed back from its compose file
@@ -277,6 +307,13 @@ func restoreBackup(ctx context.Context, installed *ComposeApp, docker backupDock
 			err = restorer.RestoreDirectory(ctx, opts.Destination, remote, operation.Source)
 		default:
 			err = restorer.RestoreFile(ctx, opts.Destination, remote, operation.Source)
+		}
+		if operation.Directory && leftOutByAnOldBackup(ctx, restorer, manifest, opts.Destination, root, remote, err) {
+			// said missing, and the restore goes on
+			if err = makeRestoredFolder(operation.Source); err == nil {
+				report.Missing = append(report.Missing, held)
+				continue
+			}
 		}
 		if err != nil {
 			return report, fmt.Errorf("restoring %s: %w", operation.Destination, err)

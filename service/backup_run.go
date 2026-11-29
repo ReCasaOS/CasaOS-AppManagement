@@ -194,6 +194,8 @@ func copyPlan(ctx context.Context, manifest *BackupManifest, copier BackupCopier
 
 	publishBackupProgress(ctx, len(manifest.Operations), len(manifest.Operations)+1, ManifestFileName)
 
+	manifest.MarksEmpty = true
+
 	return writeManifest(ctx, *manifest, copier, destinationName, root)
 }
 
