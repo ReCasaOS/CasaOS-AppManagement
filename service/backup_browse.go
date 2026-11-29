@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/restic"
 )
 
 // Looking inside a backup, and taking only some of it back.
@@ -101,6 +102,20 @@ func operationFor(operations []BackupOperation, rel string) (BackupOperation, st
 	return found, rest, held
 }
 
+// nothingThere is rclone saying the destination holds nothing at a path: the typed
+// answer of a stat, or its own words for a listing. Never restic's failure: what
+// restic prints can quote rclone, which carries its repository.
+func nothingThere(err error) bool {
+	var absent *rclone.NotFoundError
+	if errors.As(err, &absent) {
+		return true
+	}
+
+	var repository *restic.ExitError
+
+	return isNotFound(err) && !errors.As(err, &repository)
+}
+
 // BrowseBackup lists one level of a backup: the folders that lead to its copies at
 // the top, and what a copy holds below that. Folders first, then by name.
 func BrowseBackup(ctx context.Context, browser BackupBrowser, destination, app, stamp, rel string) ([]rclone.File, error) {
@@ -128,6 +143,12 @@ func BrowseBackup(ctx context.Context, browser BackupBrowser, destination, app, 
 	var files []rclone.File
 	if operation, rest, held := operationFor(operations, rel); held {
 		files, err = browser.List(ctx, destination, path.Join(root, operation.Destination), rest)
+		// a copy keeps nothing of a folder that held no file (BackupOperation.Empty):
+		// told so, it is shown as the empty folder it was. Asked first, so an engine
+		// that kept the folder shows what it has of it.
+		if operation.Directory && operation.Empty && rest == "" && nothingThere(err) {
+			files, err = nil, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -213,7 +234,15 @@ func restorePaths(ctx context.Context, restorer BackupPartialRestorer, opts Rest
 		}
 
 		publishBackupProgress(ctx, i, len(opts.Paths), rel)
-		if err := restorer.CopyBack(ctx, opts.Destination, path.Join(root, operation.Destination), rest, hostPath); err != nil {
+		err = restorer.CopyBack(ctx, opts.Destination, path.Join(root, operation.Destination), rest, hostPath)
+		// a copy keeps nothing of a folder that held no file (BackupOperation.Empty):
+		// told so, the folder is made, as the whole restore makes it. Asked first, so an
+		// engine that kept the folder brings it back; a folder the manifest does not
+		// mark is a part the copy lost, and still fails.
+		if operation.Directory && operation.Empty && rest == "" && nothingThere(err) {
+			err = makeRestoredFolder(hostPath)
+		}
+		if err != nil {
 			return fmt.Errorf("restoring %s: %w", rel, err)
 		}
 

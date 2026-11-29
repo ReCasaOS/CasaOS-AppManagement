@@ -64,6 +64,19 @@ func TestVerificationInspectsExistenceTypeAndKnownSize(t *testing.T) {
 	}
 }
 
+// A part the destination does not hold is told apart from every other refusal:
+// what an absent part means is the caller's to say.
+func TestVerificationSaysAPartIsAbsentInItsOwnWay(t *testing.T) {
+	client, _ := verificationServer(t, func(string, url.Values) any { return map[string]any{"item": nil} })
+
+	_, err := client.InspectBackupPath(context.Background(), "test", "app/run/part", true)
+
+	var absent *NotFoundError
+	if !errors.As(err, &absent) || absent.Remote != "app/run/part" {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestVerificationChecksEndpointResultAndUsesBoundedExactFileFilter(t *testing.T) {
 	for _, result := range []any{map[string]any{"success": true}, map[string]any{"success": false, "status": "private backend diagnostic"}, map[string]any{}} {
 		t.Run(stringJSON(result), func(t *testing.T) {
