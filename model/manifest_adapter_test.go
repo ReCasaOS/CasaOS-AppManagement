@@ -39,3 +39,14 @@ func TestCompose(t *testing.T) {
 
 	assert.NotNil(t, composeApp)
 }
+
+func TestAPortPastTheRangeIsRefused(t *testing.T) {
+	for _, port := range []string{"65536", "-1", "4294967376", "http"} {
+		if _, err := (&model.PortMap{ContainerPort: port}).ServicePortConfig(); err == nil {
+			t.Errorf("the port %q was accepted", port)
+		}
+	}
+	if got, err := (&model.PortMap{ContainerPort: "8080"}).ServicePortConfig(); err != nil || got.Target != 8080 {
+		t.Errorf("the port 8080 gave %v, %v", got.Target, err)
+	}
+}
