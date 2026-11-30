@@ -13,7 +13,7 @@ import (
 )
 
 func (p *PortMap) ServicePortConfig() (types.ServicePortConfig, error) {
-	target, err := strconv.Atoi(p.ContainerPort)
+	target, err := strconv.ParseUint(p.ContainerPort, 10, 16) // a port: a number past 65535 is refused, not wrapped
 	if err != nil {
 		return types.ServicePortConfig{}, err
 	}
