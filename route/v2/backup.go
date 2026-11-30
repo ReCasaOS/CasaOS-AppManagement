@@ -808,7 +808,14 @@ func (a *AppManagement) BackupSignIn(ctx echo.Context) error {
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 	}
 
-	address, err := rclone.SignIn(string(spec.Backend))
+	var clientID, clientSecret string
+	if spec.ClientId != nil {
+		clientID = *spec.ClientId
+	}
+	if spec.ClientSecret != nil {
+		clientSecret = *spec.ClientSecret
+	}
+	address, err := rclone.SignInWithClient(string(spec.Backend), clientID, clientSecret)
 	if err != nil {
 		return signInError(ctx, err)
 	}

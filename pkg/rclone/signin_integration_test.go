@@ -52,3 +52,27 @@ func TestSignInWithARealRclone(t *testing.T) {
 		t.Fatalf("not Microsoft's sign-in for the loopback redirect: %s", third)
 	}
 }
+
+// The real rclone signs in with the app it is given (CasaOS#176).
+func TestSignInWithAnAppOfOnesOwnAndARealRclone(t *testing.T) {
+	binary := os.Getenv("SIGNIN_RCLONE")
+	if binary == "" {
+		t.Skip("SIGNIN_RCLONE is not set")
+	}
+	previous := rcloneBinary
+	rcloneBinary = binary
+	t.Cleanup(func() {
+		currentMu.Lock()
+		stopCurrent()
+		currentMu.Unlock()
+		rcloneBinary = previous
+	})
+
+	address, err := SignInWithClient("drive", "123-abc.apps.googleusercontent.com", "GOCSPX-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(address, "https://accounts.google.com/") || !strings.Contains(address, "client_id=123-abc.apps.googleusercontent.com") {
+		t.Fatalf("not Google's sign-in with that app: %s", address)
+	}
+}

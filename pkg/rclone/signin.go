@@ -87,12 +87,35 @@ var (
 // SignInBackends lists the backends SignIn handles.
 func SignInBackends() []string { return slices.Clone(signInBackends) }
 
-// SignIn starts a sign-in to backend and returns the address to open in a browser.
-// It replaces any sign-in already waiting.
+// SignIn starts a sign-in to backend with rclone's own app and returns the address
+// to open in a browser. It replaces any sign-in already waiting.
 func SignIn(backend string) (string, error) {
+	return SignInWithClient(backend, "", "")
+}
+
+// clientValue is what an OAuth client id or secret is made of: Google's are
+// "<number>-<letters>.apps.googleusercontent.com" and "GOCSPX-…". They are
+// arguments of rclone, so one never starts with "-".
+var clientValue = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._~-]{0,199}$`)
+
+// SignInWithClient is SignIn with the person's own OAuth app (clientID and
+// clientSecret, both or neither). rclone's shared Google app is rate-limited
+// across all its users and is being retired; an app of one's own has its own
+// quota (CasaOS#176). The token it gives only works with the same app, so the
+// remote must be saved with them.
+func SignInWithClient(backend, clientID, clientSecret string) (string, error) {
 	if !slices.Contains(signInBackends, backend) {
 		return "", BadSignIn(fmt.Sprintf("signing in from the interface is not offered for %q", backend))
 	}
+	args := []string{"authorize", backend}
+	switch {
+	case clientID == "" && clientSecret == "":
+	case clientValue.MatchString(clientID) && clientValue.MatchString(clientSecret):
+		args = append(args, clientID, clientSecret)
+	default:
+		return "", BadSignIn("an app of your own needs both its client ID and its client secret, as the provider shows them")
+	}
+	args = append(args, "--auth-no-open-browser")
 
 	currentMu.Lock()
 	defer currentMu.Unlock()
@@ -100,7 +123,7 @@ func SignIn(backend string) (string, error) {
 	stopCurrent()
 
 	ctx, cancel := context.WithTimeout(context.Background(), signInLife)
-	cmd := exec.CommandContext(ctx, rcloneBinary, "authorize", backend, "--auth-no-open-browser")
+	cmd := exec.CommandContext(ctx, rcloneBinary, args...)
 	reader, writer := io.Pipe()
 	cmd.Stdout = writer
 	cmd.Stderr = writer

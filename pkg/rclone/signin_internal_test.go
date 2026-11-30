@@ -31,7 +31,12 @@ func fakeAuthorize() {
 	done := make(chan struct{})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "https://accounts.example/auth?state="+r.URL.Query().Get("state"), http.StatusTemporaryRedirect)
+		// like rclone, it signs in with the app it was given after the backend, if any
+		client := ""
+		if len(os.Args) > 4 {
+			client = "&client_id=" + os.Args[3]
+		}
+		http.Redirect(w, r, "https://accounts.example/auth?state="+r.URL.Query().Get("state")+client, http.StatusTemporaryRedirect)
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("state") != "abc123" || r.URL.Query().Get("code") == "" {
@@ -203,5 +208,32 @@ func TestSignInReportsAnRcloneThatStopsAtOnce(t *testing.T) {
 	_, err := SignIn("drive")
 	if err == nil || !strings.Contains(err.Error(), "address already in use") || strings.Contains(err.Error(), "Usage:") {
 		t.Fatalf("want the cause rclone gave, without its usage text: %v", err)
+	}
+}
+
+// CasaOS#176: a person's own app is handed to rclone authorize, whose sign-in then names it.
+func TestSignInWithAnAppOfOnesOwn(t *testing.T) {
+	fakeRclone(t, "ok")
+
+	address, err := SignInWithClient("drive", "123-abc.apps.googleusercontent.com", "GOCSPX-secret_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(address, "client_id=123-abc.apps.googleusercontent.com") {
+		t.Fatalf("the app is not the one signed in with: %s", address)
+	}
+
+	for name, pair := range map[string][2]string{
+		"an id alone":           {"123-abc.apps.googleusercontent.com", ""},
+		"a secret alone":        {"", "GOCSPX-secret"},
+		"an id that is a flag":  {"--config=/etc/x", "s"},
+		"a secret with a space": {"id", "a b"},
+		"a secret on two lines": {"id", "a" + string(rune(10)) + "b"},
+	} {
+		if _, err := SignInWithClient("drive", pair[0], pair[1]); err == nil {
+			t.Errorf("%s: taken", name)
+		} else if _, bad := err.(BadSignIn); !bad {
+			t.Errorf("%s: %v is not reported as a bad request", name, err)
+		}
 	}
 }
