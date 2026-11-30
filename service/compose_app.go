@@ -1435,6 +1435,14 @@ func (a *ComposeApp) apply(ctx context.Context, newComposeYAML []byte, newEnv *[
 			})
 
 			logger.Error("failed to apply changes to compose app", zap.Error(err), zap.String("name", a.Name))
+			return
+		}
+
+		// a save pulls as an update does: an `offered` left at true badges an app
+		// whose Update button then answers "up to date"
+		forgetImageUpdates(a.Name)
+		if MyService != nil {
+			MyService.AppStoreManagement().ForgetUpgradable(a.Name)
 		}
 	}(ctx)
 

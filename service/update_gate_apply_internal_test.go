@@ -320,6 +320,30 @@ func TestApplyOfSettingsIsNeverGated(t *testing.T) {
 	assert.Equal(t, len(r.daemon.removed), 0)
 }
 
+// Saving settings pulls too: the images moved under the cached answers exactly as an update
+// moves them. Kept, they badge an app the Update button then answers "up to date" for.
+func TestApplyOfSettingsForgetsTheUpdateAnswers(t *testing.T) {
+	r := newGateRig(t, nil)
+	withUpdateService(t)
+
+	imageUpdates.registry = map[string]bool{"web": true, "other": true}
+	imageUpdates.offered = map[string]bool{"web": true, "other": true}
+	t.Cleanup(func() {
+		imageUpdates.registry = map[string]bool{}
+		imageUpdates.offered = map[string]bool{}
+	})
+	hour := MyService.AppStoreManagement().isAppUpgradable
+	assert.NilError(t, hour.Set("web", updateAnswer{available: true}))
+
+	assert.NilError(t, r.app.Apply(context.Background(), []byte(gatedNext)))
+	untilIdle(t, "web")
+
+	assert.Assert(t, ImageUpdateAvailable("web") == nil, "the offer outlived the save")
+	assert.Equal(t, imageUpdatable("web"), false)
+	assert.Assert(t, !hour.Has("web"), "the hour-long answer outlived the save")
+	assert.Equal(t, *ImageUpdateAvailable("other"), true)
+}
+
 // The owner's update past the scan never asks it; the same update without the flag does.
 func TestSkipScanBypassesTheGate(t *testing.T) {
 	r := newGateRig(t, blockedByTheScan())
