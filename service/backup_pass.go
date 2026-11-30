@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,10 +53,13 @@ type backupPass struct {
 
 var passes = struct {
 	sync.Mutex
-	scheduled, forced *backupPass
+	scheduled *backupPass
+	// chains can run side by side: each stays while it runs
+	forced []*backupPass
 }{}
 
-// startPass begins a pass of these couples, all waiting, in place of the last of its origin.
+// startPass begins a pass of these couples, all waiting, in place of those of its origin that
+// ended; a forced chain still running stays beside the new one.
 func startPass(origin BackupOrigin, couples []BackupSchedule, now time.Time) *backupPass {
 	pass := &backupPass{BackupPass{Origin: origin, StartedAt: now, Items: make([]BackupPassItem, 0, len(couples))}}
 	for _, couple := range couples {
@@ -64,7 +68,7 @@ func startPass(origin BackupOrigin, couples []BackupSchedule, now time.Time) *ba
 
 	passes.Lock()
 	if origin == OriginForced {
-		passes.forced = pass
+		passes.forced = append(slices.DeleteFunc(passes.forced, func(p *backupPass) bool { return p.FinishedAt != nil }), pass)
 	} else {
 		passes.scheduled = pass
 	}
@@ -119,13 +123,14 @@ func (p *backupPass) end(at time.Time) {
 	p.FinishedAt = &at
 }
 
-// BackupPasses is the last scheduled pass and the last forced chain, those there are.
+// BackupPasses is the last scheduled pass and the forced chains: those that run, and those that
+// ended since the last one began.
 func BackupPasses() []BackupPass {
 	passes.Lock()
 	defer passes.Unlock()
 
 	out := []BackupPass{}
-	for _, pass := range []*backupPass{passes.scheduled, passes.forced} {
+	for _, pass := range append([]*backupPass{passes.scheduled}, passes.forced...) {
 		if pass == nil {
 			continue
 		}

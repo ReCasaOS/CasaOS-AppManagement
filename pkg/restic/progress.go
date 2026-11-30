@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -51,16 +52,7 @@ func execStreamer(ctx context.Context, env []string, line func([]byte), args ...
 		return err
 	}
 
-	reader := bufio.NewReaderSize(stdout, 64*1024)
-	for {
-		text, readErr := readLine(reader)
-		if text != nil {
-			line(text)
-		}
-		if readErr != nil {
-			break
-		}
-	}
+	readLines(stdout, line)
 
 	if err := command.Wait(); err != nil {
 		var exit *exec.ExitError
@@ -72,6 +64,23 @@ func execStreamer(ctx context.Context, env []string, line func([]byte), args ...
 	}
 
 	return nil
+}
+
+// readLines hands each line of stdout to line until it ends.
+func readLines(stdout io.Reader, line func([]byte)) {
+	reader := bufio.NewReaderSize(stdout, 64*1024)
+	for {
+		text, readErr := readLine(reader)
+		if text != nil {
+			line(text)
+		}
+		if readErr != nil {
+			// restic would block on a full pipe and Wait with it: what is left is read, unused
+			_, _ = io.Copy(io.Discard, reader)
+
+			return
+		}
+	}
 }
 
 // readLine reads one line; a line longer than maxLine is read to its end and dropped (nil).
@@ -139,8 +148,9 @@ func lastLines(message string) string {
 }
 
 // parseStatus reads one `status` message. The totals are restic's count so far until its scan
-// is over, which `seconds_remaining` appearing says; before that they are left unknown.
-func parseStatus(line []byte) (backupprogress.Stats, bool) {
+// is over, which `seconds_remaining` appearing says; before that they are left unknown. scanned
+// carries that across the statuses of one run.
+func parseStatus(line []byte, scanned *bool) (backupprogress.Stats, bool) {
 	var status struct {
 		MessageType      string   `json:"message_type"`
 		SecondsElapsed   float64  `json:"seconds_elapsed"`
@@ -159,9 +169,16 @@ func parseStatus(line []byte) (backupprogress.Stats, bool) {
 	if status.SecondsElapsed > 0 {
 		stats.Speed = int64(float64(status.BytesDone) / status.SecondsElapsed)
 	}
+	// restic leaves seconds_remaining out at 0 too: once seen, the scan stays over
 	if status.SecondsRemaining != nil {
+		*scanned = true
+	}
+	if *scanned {
 		stats.TotalBytes, stats.TotalFiles = status.TotalBytes, status.TotalFiles
-		eta := int64(*status.SecondsRemaining)
+		var eta int64
+		if status.SecondsRemaining != nil {
+			eta = int64(*status.SecondsRemaining)
+		}
 		stats.ETA = &eta
 	}
 	if len(status.CurrentFiles) > 0 {
