@@ -231,6 +231,23 @@ func remember(fresh map[string]bool, installed map[string]*ComposeApp) {
 	}
 }
 
+// settleImageUpdates is for a save of the app's settings. It pulled, so the registries
+// hold nothing newer than what runs; what the catalogue offers was not applied, and is
+// asked again. Forgetting both instead would hide an offer the save left standing.
+func settleImageUpdates(composeApp *ComposeApp) {
+	func() {
+		imageUpdates.Lock()
+		defer imageUpdates.Unlock()
+		imageUpdates.registry[composeApp.Name] = false
+	}()
+
+	MyService.AppStoreManagement().ForgetUpgradable(composeApp.Name)
+	rememberOffered(map[string]bool{
+		composeApp.Name: MyService.AppStoreManagement().IsUpdateAvailable(composeApp),
+	})
+	saveImageUpdates()
+}
+
 // forgetImageUpdates drops both of an app's answers, for the two moments when what is
 // cached stopped being about the app in front of us: it was uninstalled, or it was
 // just updated. Neither leaves an answer that is true, and a stale `offered` badges an
