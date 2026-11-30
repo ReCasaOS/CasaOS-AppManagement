@@ -81,9 +81,11 @@ func RunBackup(ctx context.Context, app *ComposeApp, docker backupDocker, copier
 	ctx, endLive := beginLive(ctx, app.Name, opts.Destination, opts.Stamp)
 	defer endLive()
 	publishBackupBegin(ctx)
-	manifest, err := runBackup(ctx, app, docker, copier, opts)
+	tracked := &trackedCopier{BackupCopier: copier}
+	manifest, err := runBackup(ctx, app, docker, tracked, opts)
 	err = stoppedFromInterface(ctx, err)
 	if err != nil {
+		discardFailedRun(ctx, tracked, opts.Destination, RootFor(app.Name, opts.Stamp))
 		publishBackupError(ctx, err)
 		return manifest, err
 	}
