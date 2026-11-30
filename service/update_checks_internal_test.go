@@ -58,7 +58,9 @@ func TestAnAppWhoseUpdateChecksAreOffIsOfferedNothing(t *testing.T) {
 	assert.NilError(t, SetUpdateChecks("gluetun-stack", false))
 	assert.Assert(t, !UpdateChecksOff.Has("gluetun-stack"))
 	assert.Assert(t, ImageUpdateAvailable("gluetun-stack") == nil, "on again, unknown until the next check")
-	assert.Assert(t, management.IsUpdateAvailable(app), "and the cached no is not kept")
+	// neither the cached no nor the registry's answer from before is kept: the next check says
+	available, reason = management.UpdateAvailability(app)
+	assert.Assert(t, !available && reason == "", "%v %q", available, reason)
 }
 
 // The list is its own file, beside the dashboard's: one does not change the other.

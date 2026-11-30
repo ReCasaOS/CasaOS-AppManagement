@@ -112,7 +112,7 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 	checked := make(map[string]*ComposeApp, len(composeApps))
 	off := map[string]bool{}
 	for name, composeApp := range composeApps {
-		if UpdateChecksOff.Has(name) {
+		if UpdateChecksOff.Has(name) { // shortcut: the file is read once per app, a handful of times every 6 hours
 			off[name] = false
 			continue
 		}
@@ -164,6 +164,11 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 	}
 	sort.Strings(result.Updatable)
 
+	// turned off while this pass ran: its badge stays gone
+	for _, name := range UpdateChecksOff.List() {
+		delete(offered, name)
+		off[name] = false
+	}
 	rememberOffered(offered)
 	rememberOffered(off)
 	saveImageUpdates()
@@ -182,8 +187,10 @@ func SetUpdateChecks(app string, off bool) error {
 	if off {
 		rememberOffered(map[string]bool{app: false})
 	} else {
+		// what the registry said before the checks were turned off may be weeks old
 		imageUpdates.Lock()
 		delete(imageUpdates.offered, app)
+		delete(imageUpdates.registry, app)
 		imageUpdates.Unlock()
 	}
 	saveImageUpdates()

@@ -54,6 +54,7 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 	}
 
 	dashboardHidden := service.DashboardHidden.List()
+	updateChecksOff := service.UpdateChecksOff.List()
 	v2AppGridItems := lo.FilterMap(lo.Values(composeAppsWithStoreInfo), func(app codegen.ComposeAppWithStoreInfo, i int) (codegen.WebAppGridItem, bool) {
 		item, err := WebAppGridItemAdapterV2(&app)
 		if err != nil {
@@ -80,6 +81,12 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 
 		if item.Name != nil && slices.Contains(dashboardHidden, *item.Name) {
 			item.HiddenOnDashboard = lo.ToPtr(true)
+		}
+		// CasaOS#171: no badge of any kind, the newer versions' included, from the moment they are off
+		if item.Name != nil && slices.Contains(updateChecksOff, *item.Name) {
+			item.UpdateChecksOff = lo.ToPtr(true)
+			item.UpdateAvailable = lo.ToPtr(false)
+			item.NewerTags = nil
 		}
 
 		return *item, true
@@ -193,7 +200,6 @@ func WebAppGridItemAdapterV2(composeAppWithStoreInfo *codegen.ComposeAppWithStor
 		// until something has checked, which the dashboard renders as no badge
 		// rather than as an app known to be current.
 		UpdateAvailable: service.ImageUpdateAvailable(composeApp.Name),
-		UpdateChecksOff: lo.Ternary(service.UpdateChecksOff.Has(composeApp.Name), lo.ToPtr(true), nil),
 
 		// from the git app's state file alone, absent for any other app
 		Git: service.GitAppGrid(composeApp.Name),
