@@ -358,3 +358,80 @@ func (c *Client) CreateEncryptedDestination(name, backend, root string, paramete
 
 	return nil
 }
+
+// configGet answers the options of the remote called remote (with its prefix), the type among them.
+func (c *Client) configGet(remote string) (map[string]string, error) {
+	var options map[string]string
+	if err := c.call("/config/get", map[string]string{"name": remote}, &options); err != nil {
+		return nil, err
+	}
+	if options["type"] == "" {
+		return nil, fmt.Errorf("no destination called %q", strings.TrimPrefix(remote, DestinationPrefix))
+	}
+
+	return options, nil
+}
+
+// backendRemote is the remote that holds the backend's own options under the destination called name: the raw one under an
+// encrypted destination (crypt) or one with a root (alias), else the destination itself. It answers its name and options.
+func (c *Client) backendRemote(name string) (string, map[string]string, bool, error) {
+	if err := checkDestination(name, "-"); err != nil {
+		return "", nil, false, err
+	}
+	top, err := c.configGet(DestinationPrefix + name)
+	if err != nil {
+		return "", nil, false, err
+	}
+	if top["type"] != "crypt" && top["type"] != "alias" {
+		return DestinationPrefix + name, top, false, nil
+	}
+	raw, err := c.configGet(DestinationPrefix + name + RawSuffix)
+	if err != nil {
+		return "", nil, false, err
+	}
+
+	return DestinationPrefix + name + RawSuffix, raw, top["type"] == "crypt", nil
+}
+
+// DestinationBackend answers the rclone backend a destination reaches and whether it is encrypted. Nothing else of its
+// options is said: what a destination needs to be reached is rclone's to keep.
+func (c *Client) DestinationBackend(name string) (string, bool, error) {
+	_, options, encrypted, err := c.backendRemote(name)
+	if err != nil {
+		return "", false, err
+	}
+
+	return options["type"], encrypted, nil
+}
+
+// UpdateDestination changes options of the backend under a destination and keeps the others -- its token when none is
+// given, its root, its encryption and its password. A Google Drive destination can so be given an app of one's own and a
+// new token without being made again (CasaOS#176).
+func (c *Client) UpdateDestination(name string, parameters map[string]string) error {
+	remote, options, _, err := c.backendRemote(name)
+	if err != nil {
+		return err
+	}
+	if len(parameters) == 0 {
+		return errors.New("nothing to change")
+	}
+	backend := options["type"]
+
+	// as when it is made: a token given is kept as it is, and OneDrive asks nothing
+	if parameters["token"] != "" {
+		if _, set := parameters["config_refresh_token"]; !set {
+			parameters = maps.Clone(parameters)
+			parameters["config_refresh_token"] = "false"
+		}
+	}
+	encoded, err := json.Marshal(parameters)
+	if err != nil {
+		return err
+	}
+	call := map[string]string{"name": remote, "parameters": string(encoded)}
+	if backend == "onedrive" {
+		call["opt"] = `{"nonInteractive": true}`
+	}
+
+	return c.call("/config/update", call, nil)
+}

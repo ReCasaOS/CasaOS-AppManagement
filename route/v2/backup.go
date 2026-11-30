@@ -83,6 +83,39 @@ func (a *AppManagement) SetBackupDestination(ctx echo.Context, name codegen.Back
 	})
 }
 
+// GetBackupDestination says which backend a destination reaches, and whether it is encrypted.
+func (a *AppManagement) GetBackupDestination(ctx echo.Context, name codegen.BackupDestinationName) error {
+	backend, encrypted, err := rclone.NewClient().DestinationBackend(string(name))
+	if err != nil {
+		return backupError(ctx, err)
+	}
+
+	return ctx.JSON(http.StatusOK, codegen.BackupDestinationOK{
+		Message: utils.Ptr("OK"),
+		Data:    &codegen.BackupDestinationInfo{Backend: backend, Encrypted: encrypted},
+	})
+}
+
+// UpdateBackupDestination changes some options of the backend under a destination and keeps the rest (CasaOS#176).
+func (a *AppManagement) UpdateBackupDestination(ctx echo.Context, name codegen.BackupDestinationName) error {
+	var spec codegen.BackupDestinationUpdate
+	if err := ctx.Bind(&spec); err != nil {
+		message := err.Error()
+		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
+	}
+	if len(spec.Parameters) == 0 {
+		message := "nothing to change"
+		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
+	}
+	if err := rclone.NewClient().UpdateDestination(string(name), spec.Parameters); err != nil {
+		return signInError(ctx, err)
+	}
+
+	return ctx.JSON(http.StatusOK, codegen.BaseResponse{
+		Message: utils.Ptr(fmt.Sprintf("destination `%s` changed", name)),
+	})
+}
+
 // DeleteBackupRun removes one backup from a destination. The run log keeps its
 // record: that a backup was taken and later deleted is history worth keeping.
 func (a *AppManagement) DeleteBackupRun(ctx echo.Context, name codegen.BackupDestinationName, app codegen.BackupApp, stamp codegen.BackupStamp) error {

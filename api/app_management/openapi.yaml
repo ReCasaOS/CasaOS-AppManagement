@@ -1253,6 +1253,46 @@ paths:
           $ref: "#/components/responses/ResponseInternalServerError"
 
   /backup/destinations/{name}:
+    get:
+      summary: Which backend a backup destination reaches
+      description: |
+        The rclone backend and whether the destination is encrypted, nothing of its
+        options: what a destination needs to be reached is rclone's to keep.
+      operationId: getBackupDestination
+      tags:
+        - Backup methods
+      parameters:
+        - $ref: "#/components/parameters/BackupDestinationName"
+      responses:
+        "200":
+          $ref: "#/components/responses/BackupDestinationOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+    patch:
+      summary: Change some options of a backup destination
+      description: |
+        The options given replace those of the backend under the destination; the
+        others stay, its token when none is given, and so do its folder, its
+        encryption and its password. A Google Drive destination is so given an app
+        of one's own and a new token without being made again.
+      operationId: updateBackupDestination
+      tags:
+        - Backup methods
+      parameters:
+        - $ref: "#/components/parameters/BackupDestinationName"
+      requestBody:
+        $ref: "#/components/requestBodies/RequestBackupDestinationUpdate"
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
     put:
       summary: Add or replace a backup destination
       description: |
@@ -3687,6 +3727,14 @@ components:
                 items:
                   type: string
 
+    RequestBackupDestinationUpdate:
+      description: The options of the backend to change
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BackupDestinationUpdate"
+
     RequestBackupDestination:
       description: An rclone backend and its own options
       required: true
@@ -4399,6 +4447,17 @@ components:
                     type: array
                     items:
                       $ref: "#/components/schemas/BackupRunRecord"
+
+    BackupDestinationOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    $ref: "#/components/schemas/BackupDestinationInfo"
 
     BackupDestinationsOK:
       description: OK
@@ -5746,6 +5805,33 @@ components:
         error:
           type: string
           description: Empty when the run succeeded.
+
+    BackupDestinationInfo:
+      required:
+        - backend
+        - encrypted
+      properties:
+        backend:
+          type: string
+          description: The rclone backend the destination reaches.
+          example: "drive"
+        encrypted:
+          type: boolean
+          description: Whether its contents are encrypted before they leave this box.
+
+    BackupDestinationUpdate:
+      required:
+        - parameters
+      properties:
+        parameters:
+          type: object
+          additionalProperties:
+            type: string
+          description: Options of the backend to set; those not named stay as they are.
+          example:
+            client_id: "123456789-abcdef.apps.googleusercontent.com"
+            client_secret: "..."
+            token: "{...}"
 
     BackupDestinationSpec:
       required:
