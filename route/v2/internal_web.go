@@ -193,6 +193,7 @@ func WebAppGridItemAdapterV2(composeAppWithStoreInfo *codegen.ComposeAppWithStor
 		// until something has checked, which the dashboard renders as no badge
 		// rather than as an app known to be current.
 		UpdateAvailable: service.ImageUpdateAvailable(composeApp.Name),
+		UpdateChecksOff: lo.Ternary(service.UpdateChecksOff.Has(composeApp.Name), lo.ToPtr(true), nil),
 
 		// from the git app's state file alone, absent for any other app
 		Git: service.GitAppGrid(composeApp.Name),

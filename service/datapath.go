@@ -26,6 +26,7 @@ func ApplyDataPath(root string) string {
 	RebuildPath = filepath.Join(root, "rebuild.json")
 	VisibilityPath = filepath.Join(root, "visibility.json")
 	DashboardHiddenPath = filepath.Join(root, "dashboard-hidden.json")
+	UpdateChecksOffPath = filepath.Join(root, "update-checks-off.json")
 	imageUpdateStatePath = filepath.Join(root, "image_updates.json")
 	ResticCheckPath = filepath.Join(root, "backups", "restic-checks.json")
 	restic.KeyDir = filepath.Join(root, "backups", "restic")

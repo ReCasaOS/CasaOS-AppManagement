@@ -530,6 +530,10 @@ func (a *AppManagement) UninstallComposeApp(ctx echo.Context, id codegen.Compose
 	if err := service.DashboardHidden.Set(id, false); err != nil {
 		logger.Error("failed to show an uninstalled app on the dashboard again", zap.Error(err), zap.String("appID", id))
 	}
+	// and a later install of it is checked for updates
+	if err := service.UpdateChecksOff.Set(id, false); err != nil {
+		logger.Error("failed to turn an uninstalled app's update checks on again", zap.Error(err), zap.String("appID", id))
+	}
 
 	return ctx.JSON(http.StatusOK, codegen.ComposeAppUninstallOK{
 		Message: utils.Ptr("compose app is being uninstalled asynchronously"),
