@@ -5795,6 +5795,13 @@ components:
           description: An rclone backend that signs in through a browser.
           enum: [drive, dropbox, onedrive]
           example: "drive"
+        client_id:
+          type: string
+          description: The client ID of an OAuth app of the person's own, with client_secret; without them rclone's own app is used (for Google, rate-limited and being retired).
+          example: "123456789-abcdef.apps.googleusercontent.com"
+        client_secret:
+          type: string
+          description: The client secret of that app.
 
     BackupSignInLink:
       properties:
