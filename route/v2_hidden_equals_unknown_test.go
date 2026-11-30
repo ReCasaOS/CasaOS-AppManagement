@@ -73,6 +73,7 @@ var sameForTheOwner = map[string]string{
 	"/v2/app_management/apps/:id/compose":                 "the catalogue, as above",
 	"/v2/app_management/apps/:id/stable":                  "the catalogue, as above",
 	"/v2/app_management/apps/:id/stable/:serviceName":     "the catalogue, as above",
+	"/v2/app_management/backup/destinations/:name":        "a destination's backend and whether it is encrypted; it names no app",
 	"/v2/app_management/backup/destinations/:name/restic": "a destination's own state; it names no app",
 	// shortcut: no rclone in the harness, so what a destination holds is never listed here; a fake
 	// router in the rig would exercise the omission of hidden apps from it
