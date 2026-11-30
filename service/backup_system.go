@@ -213,6 +213,12 @@ func RunSystemBackup(ctx context.Context, copier BackupCopier, units unitControl
 		return BackupManifest{}, err
 	}
 
+	release, err := claimStamp(SystemBackupName, opts.Destination, opts.Stamp)
+	if err != nil {
+		return BackupManifest{}, err
+	}
+	defer release()
+
 	// it holds services, never an app, so Begin does not see it: see markInProgress
 	defer markInProgress(SystemBackupName, "backup")()
 
@@ -222,6 +228,7 @@ func RunSystemBackup(ctx context.Context, copier BackupCopier, units unitControl
 	publishBackupBegin(ctx)
 
 	manifest.ContainersStopped = opts.HoldStill
+	tracked := newTrackedCopier(copier, opts.Destination, SystemBackupName, opts.Stamp)
 
 	err = func() error {
 		if opts.HoldStill {
@@ -232,11 +239,12 @@ func RunSystemBackup(ctx context.Context, copier BackupCopier, units unitControl
 			}
 		}
 
-		return copyPlan(ctx, &manifest, copier, opts.Destination, RootFor(SystemBackupName, opts.Stamp))
+		return copyPlan(ctx, &manifest, tracked, opts.Destination, RootFor(SystemBackupName, opts.Stamp))
 	}()
 	err = stoppedFromInterface(ctx, err)
 	if err != nil {
 		publishBackupError(ctx, err)
+		discardFailedRun(tracked)
 		return manifest, err
 	}
 	publishBackupEnd(ctx)

@@ -22,10 +22,12 @@ type copied struct {
 type fakeCopier struct {
 	calls  []copied
 	failOn string
+	// failAll refuses every copy
+	failAll bool
 }
 
 func (f *fakeCopier) CopyDirectory(_ context.Context, source, _, destination string) error {
-	if f.failOn == source {
+	if f.failAll || f.failOn == source {
 		return errors.New("destination refused it")
 	}
 	f.calls = append(f.calls, copied{"dir", source, destination})
@@ -34,7 +36,7 @@ func (f *fakeCopier) CopyDirectory(_ context.Context, source, _, destination str
 }
 
 func (f *fakeCopier) CopyFile(_ context.Context, source, _, destination string) error {
-	if f.failOn == source {
+	if f.failAll || f.failOn == source {
 		return errors.New("destination refused it")
 	}
 	f.calls = append(f.calls, copied{"file", source, destination})
