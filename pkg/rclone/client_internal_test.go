@@ -186,6 +186,30 @@ func TestADestinationNeedsANameAndABackend(t *testing.T) {
 	}
 }
 
+// CasaOS#153: the top of an SMB server lists its shares, where nothing can be written.
+func TestAnSMBDestinationNeedsItsShare(t *testing.T) {
+	client, seen := serverFor(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
+
+	for _, root := range []string{"", " ", "/"} {
+		if err := client.CreateDestination("nas", "smb", root, map[string]string{"host": "nas.lan"}); err == nil {
+			t.Errorf("an SMB destination without a share (%q)", root)
+		}
+		if err := client.CreateEncryptedDestination("nas", "smb", root, map[string]string{"host": "nas.lan"}, "pw"); err == nil {
+			t.Errorf("an encrypted SMB destination without a share (%q)", root)
+		}
+	}
+	if len(*seen) != 0 {
+		t.Fatal("none should have reached the daemon")
+	}
+
+	if err := client.CreateDestination("nas", "smb", "backups/box1", map[string]string{"host": "nas.lan"}); err != nil {
+		t.Fatal(err)
+	}
+	if alias := (*seen)[len(*seen)-1]; alias.PostForm.Get("type") != "alias" || alias.PostForm.Get("name") != "casaos-backup-nas" {
+		t.Fatalf("a share is the destination's root: %v", alias.PostForm)
+	}
+}
+
 // The daemon says what went wrong in the body; the status code alone says nothing
 // anyone can act on.
 func TestRcloneSaysWhyItRefused(t *testing.T) {
@@ -288,6 +312,19 @@ func TestADestinationWithoutAboutIsCheckedByListingIt(t *testing.T) {
 	}
 	if len(*seen) != 2 || (*seen)[1].URL.Path != "/operations/list" || (*seen)[1].PostForm.Get("fs") != "casaos-backup-bucket:" {
 		t.Fatalf("the root of the destination is what gets listed: %v", *seen)
+	}
+}
+
+// rclone v1.76 on Samba: the share answers, the folder under it is not made yet (CasaOS#153).
+func TestAnSMBFolderNotMadeYetIsSaidSo(t *testing.T) {
+	client, _ := serverFor(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"about call failed: statfs box1: file does not exist","status":500}`))
+	})
+
+	_, err := client.CheckDestination("nas")
+	if err == nil || !strings.Contains(err.Error(), "the first backup makes it") || !strings.Contains(err.Error(), "statfs box1") {
+		t.Fatalf("%v", err)
 	}
 }
 
