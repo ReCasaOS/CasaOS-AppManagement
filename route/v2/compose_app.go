@@ -815,6 +815,9 @@ type composeAppsWithStoreInfoOpts struct {
 	checkIsUpdateAvailable bool
 	// visible, when set, says which apps the caller may see; the others are never read.
 	visible func(app string) bool
+	// containers, when set, is filled with the containers of each app as they were read for its status, so that a caller
+	// that needs them too does not ask Docker a second time (CasaOS#223: the grid did, every five seconds).
+	containers map[string]map[string][]codegen.ContainerSummary
 	// The /web/appgrid endpoint does not require information about whether the application can be updated, so we added an option.
 	// This endpoint is called as soon as CasaOS is opened, and we don't have time to cache it in advance.
 	// We must ensure that this endpoint responds as quickly as possible.
@@ -927,6 +930,9 @@ func composeAppsWithStoreInfo(ctx context.Context, opts composeAppsWithStoreInfo
 		if err != nil {
 			logger.Error("failed to get containers", zap.Error(err), zap.String("composeAppID", id))
 			return composeAppWithStoreInfo
+		}
+		if opts.containers != nil {
+			opts.containers[id] = containerLists
 		}
 
 		// one rule for this, in service: the copy that used to live here is what took

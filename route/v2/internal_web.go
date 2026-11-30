@@ -21,9 +21,12 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 	owner, visible := isOwner(ctx), visibleFilter(ctx)
 
 	// v2 Apps
+	// the containers of each app, read once by the status and used again below
+	containersByApp := map[string]map[string][]codegen.ContainerSummary{}
 	composeAppsWithStoreInfo, err := composeAppsWithStoreInfo(ctx.Request().Context(), composeAppsWithStoreInfoOpts{
 		checkIsUpdateAvailable: false,
 		visible:                visible,
+		containers:             containersByApp,
 	})
 	if err != nil {
 		message := err.Error()
@@ -33,21 +36,9 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 
 	// Read once, for two readers: the port an app with no `x-casaos` can be opened on,
 	// and the list below that tells a loose container from one a compose app owns.
-	containersByApp := map[string]map[string][]codegen.ContainerSummary{}
+	// An app Docker could not answer about has no entry: it is not the whole grid, it only loses itself from these lists.
 	composeAppContainers := []codegen.ContainerSummary{}
-	for id, app := range composeAppsWithStoreInfo {
-		composeApp := (service.ComposeApp)(*app.Compose)
-		containerLists, err := composeApp.Containers(ctx.Request().Context())
-		if err != nil {
-			// One app Docker cannot answer about is not the whole grid. This used to
-			// `return nil`, which in an echo handler is a 200 with no body at all --
-			// so a single unanswerable app emptied the dashboard rather than losing
-			// itself from it.
-			logger.Error("failed to get containers for compose app", zap.Error(err), zap.String("app", composeApp.Name))
-			continue
-		}
-
-		containersByApp[id] = containerLists
+	for _, containerLists := range containersByApp {
 		for _, containcontainerList := range containerLists {
 			composeAppContainers = append(composeAppContainers, containcontainerList...)
 		}
