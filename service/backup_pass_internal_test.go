@@ -141,3 +141,39 @@ func TestAForcedChainIsAPassOfItsOwn(t *testing.T) {
 		t.Fatal("the scheduled pass is still there")
 	}
 }
+
+// Two chains run now at once: the second must not hide the first while it runs.
+func TestASecondForcedChainKeepsTheFirstWhileItRuns(t *testing.T) {
+	passes.Lock()
+	passes.forced = nil
+	passes.Unlock()
+	now := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+
+	first := startPass(OriginForced, []BackupSchedule{{App: "seerr", Destination: "gdrive"}}, now)
+	second := startPass(OriginForced, []BackupSchedule{{App: "jellyfin", Destination: "gdrive"}}, now.Add(time.Minute))
+
+	if got := forcedApps(); got != "seerr jellyfin " {
+		t.Fatalf("both chains run, both are listed: %q", got)
+	}
+
+	first.end(now.Add(2 * time.Minute))
+	second.end(now.Add(3 * time.Minute))
+	startPass(OriginForced, []BackupSchedule{{App: "immich", Destination: "gdrive"}}, now.Add(4*time.Minute))
+
+	if got := forcedApps(); got != "immich " {
+		t.Fatalf("chains that ended give way to the next: %q", got)
+	}
+}
+
+func forcedApps() string {
+	out := ""
+	for _, pass := range BackupPasses() {
+		if pass.Origin == OriginForced {
+			for _, item := range pass.Items {
+				out += item.App + " "
+			}
+		}
+	}
+
+	return out
+}

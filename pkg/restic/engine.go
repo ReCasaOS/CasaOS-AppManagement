@@ -281,8 +281,10 @@ func (e *Engine) callFollowed(ctx context.Context, destination string, args ...s
 	env = append(env, "RESTIC_PROGRESS_FPS=1")
 
 	return e.unlocked(ctx, env, func() error {
+		scanned := false
+
 		return e.stream(ctx, env, func(line []byte) {
-			if stats, ok := parseStatus(line); ok {
+			if stats, ok := parseStatus(line, &scanned); ok {
 				backupprogress.Report(ctx, stats)
 			}
 		}, append([]string{"--retry-lock", "5m", "--json"}, args...)...)
