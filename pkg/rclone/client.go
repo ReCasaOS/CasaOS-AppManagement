@@ -408,30 +408,29 @@ func (c *Client) DestinationBackend(name string) (string, bool, error) {
 // given, its root, its encryption and its password. A Google Drive destination can so be given an app of one's own and a
 // new token without being made again (CasaOS#176).
 func (c *Client) UpdateDestination(name string, parameters map[string]string) error {
-	remote, options, _, err := c.backendRemote(name)
+	remote, _, _, err := c.backendRemote(name)
 	if err != nil {
 		return err
 	}
 	if len(parameters) == 0 {
 		return errors.New("nothing to change")
 	}
-	backend := options["type"]
-
-	// as when it is made: a token given is kept as it is, and OneDrive asks nothing
-	if parameters["token"] != "" {
-		if _, set := parameters["config_refresh_token"]; !set {
-			parameters = maps.Clone(parameters)
-			parameters["config_refresh_token"] = "false"
-		}
+	// Whatever is changed, rclone goes through the backend's configuration again: for a drive that holds a token it starts
+	// its own sign-in and waits for a browser until the call times out, even when only client_id changes (seen on rclone
+	// 1.76.0). So the token is never refreshed here and no question is waited on: the answers are what was given.
+	parameters = maps.Clone(parameters)
+	if _, set := parameters["config_refresh_token"]; !set {
+		parameters["config_refresh_token"] = "false"
 	}
 	encoded, err := json.Marshal(parameters)
 	if err != nil {
 		return err
 	}
-	call := map[string]string{"name": remote, "parameters": string(encoded)}
-	if backend == "onedrive" {
-		call["opt"] = `{"nonInteractive": true}`
+	if err := c.call("/config/update", map[string]string{"name": remote, "parameters": string(encoded), "opt": `{"nonInteractive": true}`}, nil); err != nil {
+		return err
 	}
 
-	return c.call("/config/update", call, nil)
+	// rclone keeps the remotes it opened: without this, a check right after, and the backups for a while, would still
+	// use the destination as it was
+	return c.call("/fscache/clear", nil, nil)
 }

@@ -470,9 +470,14 @@ func TestADestinationIsChangedWhereItsBackendIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	update := (*seen)[len(*seen)-1]
-	if update.URL.Path != "/config/update" || update.PostForm.Get("name") != "casaos-backup-gd" {
+	update, clear := (*seen)[len(*seen)-2], (*seen)[len(*seen)-1]
+	// rclone asks nothing and refreshes no token, whatever is changed: it would wait for a browser
+	if update.URL.Path != "/config/update" || update.PostForm.Get("name") != "casaos-backup-gd" || update.PostForm.Get("opt") != `{"nonInteractive": true}` {
 		t.Fatalf("%s %v", update.URL.Path, update.PostForm)
+	}
+	// and forgets the remote as it had it open, so a check right after sees the new one
+	if clear.URL.Path != "/fscache/clear" {
+		t.Fatalf("no fscache/clear after the update: %s", clear.URL.Path)
 	}
 	var sent map[string]string
 	if err := json.Unmarshal([]byte(update.PostForm.Get("parameters")), &sent); err != nil {
@@ -498,7 +503,7 @@ func TestAnEncryptedDestinationIsChangedUnderItsEncryption(t *testing.T) {
 	if err := client.UpdateDestination("offsite", map[string]string{"token": "{new}"}); err != nil {
 		t.Fatal(err)
 	}
-	update := (*seen)[len(*seen)-1]
+	update := (*seen)[len(*seen)-2]
 	if update.PostForm.Get("name") != "casaos-backup-offsite-raw" || update.PostForm.Get("opt") != `{"nonInteractive": true}` {
 		t.Fatalf("%v", update.PostForm)
 	}
@@ -516,5 +521,19 @@ func TestADestinationThatIsNotThereIsNotChanged(t *testing.T) {
 		if r.URL.Path == "/config/update" {
 			t.Fatalf("an update was sent")
 		}
+	}
+}
+
+// A drive given only an app of its own, no new token, is not sent through a sign-in either.
+func TestADestinationChangedWithoutATokenIsNotSignedInAgain(t *testing.T) {
+	client, seen := destinationsDaemon(t, map[string]map[string]string{"casaos-backup-gd": {"type": "drive", "token": "{old}"}})
+	if err := client.UpdateDestination("gd", map[string]string{"client_id": "id.apps.googleusercontent.com"}); err != nil {
+		t.Fatal(err)
+	}
+	update := (*seen)[len(*seen)-2]
+	var sent map[string]string
+	_ = json.Unmarshal([]byte(update.PostForm.Get("parameters")), &sent)
+	if sent["config_refresh_token"] != "false" || update.PostForm.Get("opt") != `{"nonInteractive": true}` {
+		t.Fatalf("%v %s", sent, update.PostForm.Get("opt"))
 	}
 }
