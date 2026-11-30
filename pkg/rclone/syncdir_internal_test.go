@@ -221,6 +221,10 @@ func TestADestinationsPlaceIsItsBackendAccountAndRoot(t *testing.T) {
 		"s3 without a key": {map[string]map[string]any{
 			"casaos-backup-d": {"type": "s3", "provider": "AWS", "env_auth": "true"},
 		}, "s3", "", ""},
+		"smb, rooted at its share": {map[string]map[string]any{
+			"casaos-backup-d":     {"type": "alias", "remote": "casaos-backup-d-raw:backups/box1"},
+			"casaos-backup-d-raw": {"type": "smb", "host": "nas.lan", "user": "gary", "pass": "secret", "domain": "WORKGROUP"},
+		}, "smb", "smb|nas.lan|gary|", "backups/box1"},
 		"token backend": {map[string]map[string]any{
 			"casaos-backup-d": {"type": "dropbox", "token": `{"access_token":"x"}`},
 		}, "dropbox", "", ""},

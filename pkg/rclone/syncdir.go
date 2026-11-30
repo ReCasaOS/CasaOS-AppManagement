@@ -208,8 +208,9 @@ func (c *Client) DestinationPlace(name string) (backend, account, root string, e
 		"sftp":   {"host", "user", "port"},
 		"ftp":    {"host", "user", "port"},
 		"webdav": {"url", "user"},
+		"smb":    {"host", "user", "port"},
 	}[backend]
-	required := map[string]string{"s3": "access_key_id", "sftp": "host", "ftp": "host", "webdav": "url"}[backend]
+	required := map[string]string{"s3": "access_key_id", "sftp": "host", "ftp": "host", "webdav": "url", "smb": "host"}[backend]
 	if required != "" && options[required] != "" {
 		parts := []string{backend}
 		for _, key := range identity {

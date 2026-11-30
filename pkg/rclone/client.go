@@ -166,11 +166,11 @@ func (c *Client) Destinations() ([]string, error) {
 // app, and a name at a provider such as AWS belongs to whoever took it first).
 // Empty, the destination is the backend's own root.
 func (c *Client) CreateDestination(name, backend, root string, parameters map[string]string) error {
-	if err := checkDestination(name, backend); err != nil {
+	root = strings.TrimSpace(root)
+	if err := checkDestination(name, backend, root); err != nil {
 		return err
 	}
 
-	root = strings.TrimSpace(root)
 	if root == "" {
 		return c.createRemote(name, backend, parameters)
 	}
@@ -190,7 +190,7 @@ func (c *Client) CreateDestination(name, backend, root string, parameters map[st
 	return nil
 }
 
-func checkDestination(name, backend string) error {
+func checkDestination(name, backend, root string) error {
 	if name == "" {
 		return errors.New("a destination needs a name")
 	}
@@ -199,6 +199,10 @@ func checkDestination(name, backend string) error {
 	}
 	if backend == "" {
 		return errors.New("a destination needs a backend, such as s3, sftp or ftp")
+	}
+	// the top of an SMB server lists its shares, and nothing can be written there
+	if backend == "smb" && strings.Trim(root, "/ ") == "" {
+		return errors.New("an SMB destination needs a share: put it in the folder, as share or share/folder")
 	}
 
 	return nil
@@ -310,6 +314,11 @@ func (c *Client) CheckDestination(name string) (DestinationSpace, error) {
 
 		return DestinationSpace{}, err
 	}
+	if err != nil && strings.Contains(err.Error(), "statfs") && strings.Contains(err.Error(), "file does not exist") {
+		// SMB, a folder under the share not made yet: the server let us in and found the share,
+		// and the first backup makes the folder (CasaOS#153)
+		err = fmt.Errorf("the destination answers, but its folder is not there yet: the first backup makes it (%w)", err)
+	}
 
 	return space, err
 }
@@ -324,7 +333,7 @@ func (c *Client) CheckDestination(name string) (DestinationSpace, error) {
 // config the way it obscures every password it keeps, and is not readable back
 // through this API.
 func (c *Client) CreateEncryptedDestination(name, backend, root string, parameters map[string]string, password string) error {
-	if err := checkDestination(name, backend); err != nil {
+	if err := checkDestination(name, backend, root); err != nil {
 		return err
 	}
 	if password == "" {
@@ -375,7 +384,7 @@ func (c *Client) configGet(remote string) (map[string]string, error) {
 // backendRemote is the remote that holds the backend's own options under the destination called name: the raw one under an
 // encrypted destination (crypt) or one with a root (alias), else the destination itself. It answers its name and options.
 func (c *Client) backendRemote(name string) (string, map[string]string, bool, error) {
-	if err := checkDestination(name, "-"); err != nil {
+	if err := checkDestination(name, "-", ""); err != nil {
 		return "", nil, false, err
 	}
 	top, err := c.configGet(DestinationPrefix + name)
