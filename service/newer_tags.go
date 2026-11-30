@@ -231,6 +231,11 @@ func CheckNewerTags(ctx context.Context) {
 		logger.Error("newer versions: the apps cannot be listed", zap.Error(err))
 		return
 	}
+	for app := range images {
+		if UpdateChecksOff.Has(app) {
+			delete(images, app) // its update checks are off (CasaOS#171): no registry, no alert
+		}
+	}
 
 	newerTags.RLock()
 	previous := newerTags.apps

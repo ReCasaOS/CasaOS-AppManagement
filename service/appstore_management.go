@@ -529,7 +529,15 @@ func (a *AppStoreManagement) UpdateAvailability(composeApp *ComposeApp) (bool, s
 	return isUpdate, reason
 }
 
+// UpdateChecksOffReason is the answer for an app the owner took out of the update checks.
+const UpdateChecksOffReason = "its update checks are off: turn them on to update it"
+
 func (a *AppStoreManagement) isUpdateAvailable(composeApp *ComposeApp) (bool, string, error) {
+	// the badge, Update all, the nights and the app's own button all ask here (CasaOS#171)
+	if UpdateChecksOff.Has(composeApp.Name) {
+		return false, UpdateChecksOffReason, nil
+	}
+
 	// A stack somebody wrote by hand carries no `x-casaos`, and one adopted from
 	// elsewhere may carry one that names no store app. Neither is a failure to answer:
 	// both mean there is no catalogue entry to compare against, which is the same

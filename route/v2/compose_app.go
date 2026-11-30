@@ -530,6 +530,10 @@ func (a *AppManagement) UninstallComposeApp(ctx echo.Context, id codegen.Compose
 	if err := service.DashboardHidden.Set(id, false); err != nil {
 		logger.Error("failed to show an uninstalled app on the dashboard again", zap.Error(err), zap.String("appID", id))
 	}
+	// and a later install of it is checked for updates
+	if err := service.SetUpdateChecks(id, false); err != nil {
+		logger.Error("failed to turn an uninstalled app's update checks on again", zap.Error(err), zap.String("appID", id))
+	}
 
 	return ctx.JSON(http.StatusOK, codegen.ComposeAppUninstallOK{
 		Message: utils.Ptr("compose app is being uninstalled asynchronously"),
@@ -561,6 +565,12 @@ func (a *AppManagement) UpdateComposeApp(ctx echo.Context, id codegen.ComposeApp
 	if !ok || !visibleTo(ctx, id) {
 		message := fmt.Sprintf("compose app `%s` not found", id)
 		return ctx.JSON(http.StatusNotFound, codegen.ResponseNotFound{Message: &message})
+	}
+
+	// CasaOS#171: forced or not, an app whose checks are off is not updated
+	if service.UpdateChecksOff.Has(id) {
+		message := fmt.Sprintf("compose app `%s` is not updated: %s", id, service.UpdateChecksOffReason)
+		return ctx.JSON(http.StatusOK, codegen.ComposeAppUpdateOK{Message: &message}) // as any app held back: the card shows why
 	}
 
 	// `force` defaults to false in the API contract, but the generated binding

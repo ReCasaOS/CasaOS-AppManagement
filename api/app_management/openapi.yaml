@@ -3232,6 +3232,49 @@ paths:
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
+  /update-checks/{app}:
+    get:
+      summary: Whether an app's updates are checked
+      description: Owner only.
+      operationId: getUpdateChecks
+      tags:
+        - Compose methods
+      parameters:
+        - $ref: "#/components/parameters/VisibilityApp"
+      responses:
+        "200":
+          $ref: "#/components/responses/UpdateChecksOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+
+    put:
+      summary: Turn an app's update checks off, or on again
+      description: |-
+        Owner only (CasaOS#171). Off, no registry is asked about the app, its update badge
+        goes, and neither Update all, the nights nor its own Check then update button
+        updates it. On, its answer is unknown until the next check. An uninstall turns
+        them on again.
+      operationId: setUpdateChecks
+      tags:
+        - Compose methods
+      parameters:
+        - $ref: "#/components/parameters/VisibilityApp"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateChecks"
+      responses:
+        "200":
+          $ref: "#/components/responses/UpdateChecksOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
   /visibility/{app}:
     get:
       summary: The accounts an app is hidden from
@@ -3855,6 +3898,17 @@ components:
               - properties:
                   data:
                     $ref: "#/components/schemas/DashboardHidden"
+
+    UpdateChecksOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    $ref: "#/components/schemas/UpdateChecks"
 
     VisibilityOK:
       description: OK
@@ -4765,6 +4819,14 @@ components:
         hidden:
           type: boolean
           description: Whether the dashboard leaves the app's icon out, for every account.
+
+    UpdateChecks:
+      type: object
+      required: [off]
+      properties:
+        off:
+          type: boolean
+          description: Whether the app is left out of the update checks.
 
     Visibility:
       type: object
@@ -7202,6 +7264,11 @@ components:
             The owner chose to leave this app's icon out of the dashboard, for every
             account. Display only: the item is still sent, for the screens that count
             or manage apps. Absent means shown.
+          type: boolean
+        update_checks_off:
+          description: |
+            The owner turned this app's update checks off (`PUT /update-checks/{app}`):
+            no badge, and no update by Update all or the nights. Absent means checked.
           type: boolean
         store_app_id:
           $ref: "#/components/schemas/StoreAppID"

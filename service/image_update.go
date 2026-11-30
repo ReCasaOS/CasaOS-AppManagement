@@ -107,17 +107,29 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 		return nil, err
 	}
 
+	// Apps whose update checks are off are not asked about (CasaOS#171): no registry
+	// call, and no badge.
+	checked := make(map[string]*ComposeApp, len(composeApps))
+	off := map[string]bool{}
+	for name, composeApp := range composeApps {
+		if UpdateChecksOff.Has(name) { // shortcut: the file is read once per app, a handful of times every 6 hours
+			off[name] = false
+			continue
+		}
+		checked[name] = composeApp
+	}
+
 	// Several apps can run the same image, and a registry should be asked once for
 	// it rather than once per app.
-	digests := checkRegistries(ctx, distinctImages(composeApps))
+	digests := checkRegistries(ctx, distinctImages(checked))
 
 	result := &codegen.ImageUpdateCheckResult{
 		Updatable: []string{},
 		Unchecked: map[string]string{},
 	}
 
-	fresh := make(map[string]bool, len(composeApps))
-	for name, composeApp := range composeApps {
+	fresh := make(map[string]bool, len(checked))
+	for name, composeApp := range checked {
 		if publishesNothing(composeApp) {
 			continue
 		}
@@ -152,10 +164,38 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 	}
 	sort.Strings(result.Updatable)
 
+	// turned off while this pass ran: its badge stays gone
+	for _, name := range UpdateChecksOff.List() {
+		delete(offered, name)
+		off[name] = false
+	}
 	rememberOffered(offered)
+	rememberOffered(off)
 	saveImageUpdates()
 
 	return result, nil
+}
+
+// SetUpdateChecks takes an app out of the update checks, or puts it back (CasaOS#171).
+// Off, its badge goes at once; on, its answer is unknown until the next check.
+func SetUpdateChecks(app string, off bool) error {
+	if err := UpdateChecksOff.Set(app, off); err != nil {
+		return err
+	}
+
+	MyService.AppStoreManagement().ForgetUpgradable(app)
+	if off {
+		rememberOffered(map[string]bool{app: false})
+	} else {
+		// what the registry said before the checks were turned off may be weeks old
+		imageUpdates.Lock()
+		delete(imageUpdates.offered, app)
+		delete(imageUpdates.registry, app)
+		imageUpdates.Unlock()
+	}
+	saveImageUpdates()
+
+	return nil
 }
 
 // CheckImageUpdatesForApp answers for one app and records it, leaving every other
@@ -166,6 +206,10 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 // this it would answer from whatever the last sweep happened to leave in the cache,
 // or from nothing at all if no sweep has run.
 func CheckImageUpdatesForApp(ctx context.Context, composeApp *ComposeApp) error {
+	if UpdateChecksOff.Has(composeApp.Name) {
+		return nil // nothing is asked for it (CasaOS#171); its answer says why
+	}
+
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
 		return err

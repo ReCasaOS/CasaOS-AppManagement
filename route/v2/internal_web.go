@@ -45,6 +45,7 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 	}
 
 	dashboardHidden := service.DashboardHidden.List()
+	updateChecksOff := service.UpdateChecksOff.List()
 	v2AppGridItems := lo.FilterMap(lo.Values(composeAppsWithStoreInfo), func(app codegen.ComposeAppWithStoreInfo, i int) (codegen.WebAppGridItem, bool) {
 		item, err := WebAppGridItemAdapterV2(&app)
 		if err != nil {
@@ -71,6 +72,12 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 
 		if item.Name != nil && slices.Contains(dashboardHidden, *item.Name) {
 			item.HiddenOnDashboard = lo.ToPtr(true)
+		}
+		// CasaOS#171: no badge of any kind, the newer versions' included, from the moment they are off
+		if item.Name != nil && slices.Contains(updateChecksOff, *item.Name) {
+			item.UpdateChecksOff = lo.ToPtr(true)
+			item.UpdateAvailable = lo.ToPtr(false)
+			item.NewerTags = nil
 		}
 
 		return *item, true

@@ -525,6 +525,10 @@ func runAutoUpdates(ctx context.Context, slot, now time.Time) {
 		if err != nil || !slices.Contains(current.Apps, app) {
 			continue
 		}
+		// CasaOS#171: left alone, its block and its wait kept for when the checks are on again
+		if UpdateChecksOff.Has(app) {
+			continue
+		}
 		// an upgrade of the system opened during the night stops it here
 		if open, _ := osUpgradeOpenForAutoUpdate(); open {
 			logger.Info("automatic updates: an upgrade of the system opened, the night stops", zap.String("before", app))
