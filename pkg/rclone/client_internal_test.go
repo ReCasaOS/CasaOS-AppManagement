@@ -438,3 +438,102 @@ func TestAMissingBucketIsSaidInTheCheck(t *testing.T) {
 		t.Fatalf("want the missing bucket said in words: %v", err)
 	}
 }
+
+// a daemon that holds the remotes given, answers config/get with them and keeps what config/update is sent
+func destinationsDaemon(t *testing.T, remotes map[string]map[string]string) (*Client, *[]*http.Request) {
+	t.Helper()
+
+	return serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/config/get":
+			options := remotes[r.PostForm.Get("name")]
+			if options == nil {
+				options = map[string]string{}
+			}
+			_ = json.NewEncoder(w).Encode(options)
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
+}
+
+// CasaOS#176: a Google Drive destination is given an app of one's own and a new token, and keeps the rest.
+func TestADestinationIsChangedWhereItsBackendIs(t *testing.T) {
+	client, seen := destinationsDaemon(t, map[string]map[string]string{
+		"casaos-backup-gd": {"type": "drive", "token": "{old}"},
+	})
+	if backend, encrypted, err := client.DestinationBackend("gd"); err != nil || backend != "drive" || encrypted {
+		t.Fatalf("%q %v %v", backend, encrypted, err)
+	}
+
+	err := client.UpdateDestination("gd", map[string]string{"client_id": "123-abc.apps.googleusercontent.com", "client_secret": "s", "token": "{new}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, clear := (*seen)[len(*seen)-2], (*seen)[len(*seen)-1]
+	// rclone asks nothing and refreshes no token, whatever is changed: it would wait for a browser
+	if update.URL.Path != "/config/update" || update.PostForm.Get("name") != "casaos-backup-gd" || update.PostForm.Get("opt") != `{"nonInteractive": true}` {
+		t.Fatalf("%s %v", update.URL.Path, update.PostForm)
+	}
+	// and forgets the remote as it had it open, so a check right after sees the new one
+	if clear.URL.Path != "/fscache/clear" {
+		t.Fatalf("no fscache/clear after the update: %s", clear.URL.Path)
+	}
+	var sent map[string]string
+	if err := json.Unmarshal([]byte(update.PostForm.Get("parameters")), &sent); err != nil {
+		t.Fatal(err)
+	}
+	// only what was given, and the token kept as it is given
+	if len(sent) != 4 || sent["client_id"] != "123-abc.apps.googleusercontent.com" || sent["token"] != "{new}" || sent["config_refresh_token"] != "false" {
+		t.Fatalf("%v", sent)
+	}
+}
+
+// Under an encrypted destination, or one with a folder, the backend's options are on the raw remote: the crypt layer, its
+// password and the folder are not touched.
+func TestAnEncryptedDestinationIsChangedUnderItsEncryption(t *testing.T) {
+	client, seen := destinationsDaemon(t, map[string]map[string]string{
+		"casaos-backup-offsite":     {"type": "crypt", "remote": "casaos-backup-offsite-raw:b", "password": "x"},
+		"casaos-backup-offsite-raw": {"type": "onedrive", "token": "{old}", "drive_id": "d", "drive_type": "personal"},
+	})
+	if backend, encrypted, err := client.DestinationBackend("offsite"); err != nil || backend != "onedrive" || !encrypted {
+		t.Fatalf("%q %v %v", backend, encrypted, err)
+	}
+
+	if err := client.UpdateDestination("offsite", map[string]string{"token": "{new}"}); err != nil {
+		t.Fatal(err)
+	}
+	update := (*seen)[len(*seen)-2]
+	if update.PostForm.Get("name") != "casaos-backup-offsite-raw" || update.PostForm.Get("opt") != `{"nonInteractive": true}` {
+		t.Fatalf("%v", update.PostForm)
+	}
+}
+
+func TestADestinationThatIsNotThereIsNotChanged(t *testing.T) {
+	client, seen := destinationsDaemon(t, map[string]map[string]string{})
+	if err := client.UpdateDestination("nothing", map[string]string{"token": "t"}); err == nil {
+		t.Fatal("changed a destination that does not exist")
+	}
+	if _, _, err := client.DestinationBackend("nothing"); err == nil {
+		t.Fatal("a backend for a destination that does not exist")
+	}
+	for _, r := range *seen {
+		if r.URL.Path == "/config/update" {
+			t.Fatalf("an update was sent")
+		}
+	}
+}
+
+// A drive given only an app of its own, no new token, is not sent through a sign-in either.
+func TestADestinationChangedWithoutATokenIsNotSignedInAgain(t *testing.T) {
+	client, seen := destinationsDaemon(t, map[string]map[string]string{"casaos-backup-gd": {"type": "drive", "token": "{old}"}})
+	if err := client.UpdateDestination("gd", map[string]string{"client_id": "id.apps.googleusercontent.com"}); err != nil {
+		t.Fatal(err)
+	}
+	update := (*seen)[len(*seen)-2]
+	var sent map[string]string
+	_ = json.Unmarshal([]byte(update.PostForm.Get("parameters")), &sent)
+	if sent["config_refresh_token"] != "false" || update.PostForm.Get("opt") != `{"nonInteractive": true}` {
+		t.Fatalf("%v %s", sent, update.PostForm.Get("opt"))
+	}
+}
