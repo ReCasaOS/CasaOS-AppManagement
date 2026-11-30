@@ -1440,9 +1440,11 @@ func (a *ComposeApp) apply(ctx context.Context, newComposeYAML []byte, newEnv *[
 
 		// a save pulls as an update does: an `offered` left at true badges an app
 		// whose Update button then answers "up to date"
-		forgetImageUpdates(a.Name)
 		if MyService != nil {
-			MyService.AppStoreManagement().ForgetUpgradable(a.Name)
+			// a is the app before the save
+			if saved, err := LoadComposeAppFromConfigFile(a.Name, strings.Join(a.ComposeFiles, ",")); err == nil {
+				settleImageUpdates(saved)
+			}
 		}
 	}(ctx)
 

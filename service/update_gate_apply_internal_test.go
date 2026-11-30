@@ -14,6 +14,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen/message_bus"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/bluele/gcache"
 	"github.com/compose-spec/compose-go/v2/types"
@@ -320,9 +321,9 @@ func TestApplyOfSettingsIsNeverGated(t *testing.T) {
 	assert.Equal(t, len(r.daemon.removed), 0)
 }
 
-// Saving settings pulls too: the images moved under the cached answers exactly as an update
-// moves them. Kept, they badge an app the Update button then answers "up to date" for.
-func TestApplyOfSettingsForgetsTheUpdateAnswers(t *testing.T) {
+// Saving settings pulls too: the registries hold nothing newer than what runs after it.
+// Left at true, the answer badges an app the Update button then calls "up to date".
+func TestApplyOfSettingsSettlesTheUpdateAnswers(t *testing.T) {
 	r := newGateRig(t, nil)
 	withUpdateService(t)
 
@@ -338,10 +339,44 @@ func TestApplyOfSettingsForgetsTheUpdateAnswers(t *testing.T) {
 	assert.NilError(t, r.app.Apply(context.Background(), []byte(gatedNext)))
 	untilIdle(t, "web")
 
-	assert.Assert(t, ImageUpdateAvailable("web") == nil, "the offer outlived the save")
+	assert.Equal(t, *ImageUpdateAvailable("web"), false, "the offer outlived the save")
 	assert.Equal(t, imageUpdatable("web"), false)
-	assert.Assert(t, !hour.Has("web"), "the hour-long answer outlived the save")
+	assert.Equal(t, MyService.AppStoreManagement().IsUpdateAvailable(r.app), false, "the hour-long answer outlived the save")
 	assert.Equal(t, *ImageUpdateAvailable("other"), true)
+}
+
+// pinnedStore is a catalogue holding one app, the newer version of a pinned image.
+type pinnedStore struct{ fixtureAppStore }
+
+func (pinnedStore) ComposeApp(string) (*ComposeApp, error) {
+	return NewComposeAppFromYAML([]byte(pinnedApp("1.3")), true, false)
+}
+
+func pinnedApp(tag string) string {
+	return "name: web\nservices:\n  app:\n    image: app:" + tag + "\nx-casaos:\n  store_app_id: web\n  main: app\n"
+}
+
+// What the catalogue offers is not what a save applies: that offer stands after it.
+func TestASaveKeepsTheOfferOfTheCatalogue(t *testing.T) {
+	withUpdateService(t)
+	MyService.AppStoreManagement().defaultAppStore = pinnedStore{}
+	stores := config.ServerInfo.AppStoreList
+	config.ServerInfo.AppStoreList = nil
+	t.Cleanup(func() { config.ServerInfo.AppStoreList = stores })
+
+	imageUpdates.registry = map[string]bool{"web": true}
+	imageUpdates.offered = map[string]bool{"web": true}
+	t.Cleanup(func() {
+		imageUpdates.registry = map[string]bool{}
+		imageUpdates.offered = map[string]bool{}
+	})
+
+	saved, err := NewComposeAppFromYAML([]byte(pinnedApp("1.2")), true, false)
+	assert.NilError(t, err)
+	settleImageUpdates(saved)
+
+	assert.Equal(t, imageUpdatable("web"), false)
+	assert.Equal(t, *ImageUpdateAvailable("web"), true, "a save hid the update the catalogue offers")
 }
 
 // The owner's update past the scan never asks it; the same update without the flag does.
