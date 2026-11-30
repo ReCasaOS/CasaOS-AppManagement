@@ -73,6 +73,12 @@ func RunBackup(ctx context.Context, app *ComposeApp, docker backupDocker, copier
 		return BackupManifest{}, errors.New("a backup needs a name to file it under")
 	}
 
+	release, err := claimStamp(app.Name, opts.Destination, opts.Stamp)
+	if err != nil {
+		return BackupManifest{}, err
+	}
+	defer release()
+
 	// listed from the start, held still or not: see markInProgress
 	defer markInProgress(app.Name, "backup")()
 
@@ -81,12 +87,12 @@ func RunBackup(ctx context.Context, app *ComposeApp, docker backupDocker, copier
 	ctx, endLive := beginLive(ctx, app.Name, opts.Destination, opts.Stamp)
 	defer endLive()
 	publishBackupBegin(ctx)
-	tracked := &trackedCopier{BackupCopier: copier}
+	tracked := newTrackedCopier(copier, opts.Destination, app.Name, opts.Stamp)
 	manifest, err := runBackup(ctx, app, docker, tracked, opts)
 	err = stoppedFromInterface(ctx, err)
 	if err != nil {
-		discardFailedRun(ctx, tracked, opts.Destination, RootFor(app.Name, opts.Stamp))
 		publishBackupError(ctx, err)
+		discardFailedRun(tracked)
 		return manifest, err
 	}
 	publishBackupEnd(ctx)
