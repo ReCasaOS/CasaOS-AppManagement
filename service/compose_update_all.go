@@ -265,7 +265,7 @@ func UpdateOneForRun(ctx context.Context, id string) (codegen.ComposeAppUpdateRu
 	}
 
 	// the events of this update name the app, as the update button's do
-	return updateOutcome(app.UpdateNow(common.WithProperties(ctx, map[string]string{})))
+	return updateOutcome(app.UpdateNow(common.WithProperties(ctx, map[string]string{}), false))
 }
 
 // updateOutcome is what the run says of an update that ended with err. A busy app and a blocked update are

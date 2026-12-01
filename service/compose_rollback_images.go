@@ -36,6 +36,24 @@ type imageTagger interface {
 // container falls back on where the tag points. A reference pinned by digest is left
 // out: a digest does not move. So is one the daemon does not hold.
 func imagesRunBy(ctx context.Context, cli imageTagger, app *ComposeApp) map[string]string {
+	return imagesByTag(app, serviceImagesRunBy(ctx, cli, app))
+}
+
+// imagesByTag is imagesRunBy from what serviceImagesRunBy found.
+func imagesByTag(app *ComposeApp, byService map[string]string) map[string]string {
+	held := map[string]string{}
+	for name, id := range byService {
+		if ref := app.Services[name].Image; !strings.Contains(ref, "@") {
+			held[ref] = id
+		}
+	}
+
+	return held
+}
+
+// serviceImagesRunBy is imagesRunBy by service: the image ID each service of the app runs,
+// or the one its tag points at when it has no container.
+func serviceImagesRunBy(ctx context.Context, cli imageTagger, app *ComposeApp) map[string]string {
 	running := map[string]string{}
 	if listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
@@ -48,22 +66,22 @@ func imagesRunBy(ctx context.Context, cli imageTagger, app *ComposeApp) map[stri
 		}
 	}
 
-	held := map[string]string{}
+	images := map[string]string{}
 	for name, service := range app.Services {
 		ref := service.Image
-		if ref == "" || strings.Contains(ref, "@") {
+		if ref == "" {
 			continue
 		}
 		if id := running[name]; id != "" {
-			held[ref] = id
+			images[name] = id
 			continue
 		}
 		if inspected, err := cli.ImageInspect(ctx, ref); err == nil && inspected.ID != "" {
-			held[ref] = inspected.ID
+			images[name] = inspected.ID
 		}
 	}
 
-	return held
+	return images
 }
 
 // pointTagsBack makes each tag point at the image the app ran before the update. A tag

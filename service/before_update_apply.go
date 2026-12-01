@@ -1,0 +1,177 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"github.com/docker/compose/v5/pkg/api"
+	units "github.com/docker/go-units"
+	"go.uber.org/zap"
+)
+
+// beforeUpdatePolicy says whether an apply keeps a copy of the app's data first.
+type beforeUpdatePolicy int
+
+const (
+	// copyNone: settings saves, git apps, apps the owner updates without a copy
+	copyNone beforeUpdatePolicy = iota
+	// copyRequired: no room for the copy stops the update
+	copyRequired
+	// copyIfRoom: the owner said to update without a copy when there is no room
+	copyIfRoom
+)
+
+var ErrNoRoomForCopy = errors.New("not enough room on the disk for the copy before the update")
+
+// beforeUpdatePolicy is the copy an update of the app takes. withoutCopy is the owner's
+// "update without a copy if there is no room".
+func (a *ComposeApp) beforeUpdatePolicy(withoutCopy bool) beforeUpdatePolicy {
+	if UpdateWithoutCopy.Has(a.Name) {
+		return copyNone
+	}
+	// a git app file that cannot be read is still a git app's
+	if _, err := loadGitApp(a.Name); !errors.Is(err, ErrGitAppNotFound) {
+		return copyNone
+	}
+	if withoutCopy {
+		return copyIfRoom
+	}
+
+	return copyRequired
+}
+
+// beforeUpdateVolumeMountpoints is where Docker keeps the named volumes, as a backup asks
+// it. A var so a test answers without a daemon.
+var beforeUpdateVolumeMountpoints = func(ctx context.Context, names []string) map[string]string {
+	return MyService.Docker().VolumeMountpoints(ctx, names)
+}
+
+// beforeUpdateCovered is what the copy takes and what it leaves out, named volumes placed
+// where Docker keeps them, each path once (two services can mount the same one). A covered
+// volume Docker cannot place is an error: a copy that leaves it out would put back an app
+// without its data.
+func (a *ComposeApp) beforeUpdateCovered(ctx context.Context) (covered, notCovered []BackupEntry, err error) {
+	inventory, err := a.BackupInventoryHere()
+	if err != nil {
+		return nil, nil, err
+	}
+	covered, notCovered = beforeUpdateEntries(a.Name, inventory)
+
+	wanted := []string{}
+	for _, e := range covered {
+		if e.Kind == BackupKindVolume {
+			wanted = append(wanted, a.DockerVolumeName(e.Volume))
+		}
+	}
+	mountpoints := map[string]string{}
+	if len(wanted) > 0 {
+		mountpoints = beforeUpdateVolumeMountpoints(ctx, wanted)
+	}
+
+	seen := map[string]bool{}
+	once := []BackupEntry{}
+	for _, e := range covered {
+		if e.Kind == BackupKindVolume {
+			if e.Path = mountpoints[a.DockerVolumeName(e.Volume)]; e.Path == "" {
+				return nil, nil, fmt.Errorf("Docker cannot say where the volume %q is", e.Volume)
+			}
+		}
+		if !seen[e.Path] {
+			seen[e.Path] = true
+			once = append(once, e)
+		}
+	}
+
+	return once, notCovered, nil
+}
+
+// takeCopyBeforeUpdate stops the app and copies its data, when the policy asks for it and
+// there is room. It runs after the pull and the gate, before anything is recreated. An
+// ErrNoRoomForCopy comes before the app is stopped; any other error may come after, and the
+// caller brings the app back up. A nil copy and nil error: no copy for this update.
+func (a *ComposeApp) takeCopyBeforeUpdate(
+	ctx context.Context, compose api.Compose, cli imageTagger, next *ComposeApp,
+	policy beforeUpdatePolicy, images map[string]string, oldComposeFile string,
+) (*BeforeUpdateManifest, error) {
+	if policy == copyNone {
+		return nil, nil
+	}
+
+	// not a lack of room: the owner said to go on without a copy only for that
+	covered, notCovered, err := a.beforeUpdateCovered(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the copy before the update cannot be made, so the app was not updated: %w", err)
+	}
+
+	oldCopy, _ := dirSize(beforeUpdateDir(a.Name))
+	room, err := checkBeforeUpdateRoom(covered, oldCopy, dirSize, diskOf)
+	if err == nil && !room.Fits {
+		err = fmt.Errorf("%w: %s needed, %s would have less than 10 %% free",
+			ErrNoRoomForCopy, units.HumanSize(float64(room.Need)), strings.Join(room.Short, ", "))
+	} else if err != nil {
+		err = fmt.Errorf("%w: the size of the copy cannot be told: %w", ErrNoRoomForCopy, err)
+	}
+	if err != nil {
+		if policy == copyIfRoom {
+			logger.Info("update without a copy, as the owner said", zap.Error(err), zap.String("app", a.Name))
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	previous, _ := readBeforeUpdateCopy(a.Name)
+
+	if err := compose.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
+		// a stop that failed part-way may have put containers down: they come back with the rest
+		return nil, fmt.Errorf("the app could not be stopped for the copy before the update: %w", err)
+	}
+
+	from, to := mainImage(a), mainImage(next)
+	start := time.Now()
+	taken, err := takeBeforeUpdateCopy(ctx, cli, a, covered, notCovered, from, to, images, room.DropOldFirst)
+	if err == nil && len(taken.Files) > 0 {
+		// the first compose file is already the update's on disk: the copy keeps the one it replaces
+		if err = copyTree(ctx, oldComposeFile, filepath.Join(beforeUpdateDir(a.Name), taken.Files[0].Copy)); err != nil {
+			err = errors.Join(err, dropBeforeUpdateCopy(ctx, nil, a.Name))
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the copy before the update could not be made, so the app was not updated: %w", err)
+	}
+
+	// the previous copy's tags go only now the new one is complete; a drop first released them already
+	if previous != nil && !room.DropOldFirst {
+		if err := releaseBeforeUpdateImages(ctx, cli, a.Name, previous.Stamp); err != nil {
+			logger.Error("failed to release the image tags of the previous copy", zap.Error(err), zap.String("app", a.Name))
+		}
+	}
+	// a tag that failed leaves the image to a prune, not the data: the update goes on
+	if err := holdBeforeUpdateImages(ctx, cli, a.Name, images, taken.Stamp); err != nil {
+		logger.Error("failed to hold the images of the copy before the update", zap.Error(err), zap.String("app", a.Name))
+	}
+
+	RecordAppEvent(a.Name, "copied-before-update", from, to,
+		units.HumanSize(float64(taken.Bytes))+" in "+time.Since(start).Round(time.Second).String())
+
+	return &taken, nil
+}
+
+// putCopyBackAfterUpdate stops the new version and puts the copy's data back. It is
+// never cut short by the update's context: a folder half put back is worse than none.
+func (a *ComposeApp) putCopyBackAfterUpdate(ctx context.Context, compose api.Compose, m *BeforeUpdateManifest) error {
+	ctx = context.WithoutCancel(ctx)
+	if err := compose.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
+		return fmt.Errorf("the app's data could not be put back as it was before the update, the new version would not stop: %w", err)
+	}
+	if err := putBeforeUpdateDataBack(ctx, *m); err != nil {
+		return fmt.Errorf("the app's data could not be put back as it was before the update, the copy is kept: %w", err)
+	}
+	RecordAppEvent(a.Name, "put-back-before-update", m.To, m.From, "")
+
+	return nil
+}

@@ -613,7 +613,7 @@ func (a *AppManagement) UpdateComposeApp(ctx echo.Context, id codegen.ComposeApp
 
 	backgroundCtx := common.WithProperties(context.Background(), PropertiesFromQueryParams(ctx))
 
-	if err := composeApp.Update(backgroundCtx, skipScan); err != nil {
+	if err := composeApp.Update(backgroundCtx, skipScan, false); err != nil {
 		logger.Error("failed to update compose app", zap.Error(err), zap.String("appID", id))
 		return conflictOrServerError(ctx, err)
 	}
