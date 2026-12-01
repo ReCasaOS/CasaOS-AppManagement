@@ -214,7 +214,7 @@ func TestDropOldFirstRemovesThePreviousCopyBeforeWriting(t *testing.T) {
 
 func TestACoveredSymlinkToAFolderIsCopiedThrough(t *testing.T) {
 	f := newCopyFixture(t)
-	real := filepath.Join(filepath.Dir(f.data), "..", "disk2", "web")
+	real := filepath.Join(beforeUpdateLinkRoots[0], "disk2", "web")
 	assert.NilError(t, os.MkdirAll(real, 0o755))
 	assert.NilError(t, os.WriteFile(filepath.Join(real, "a.txt"), []byte("one"), 0o644))
 	assert.NilError(t, os.Remove(f.data))
@@ -320,7 +320,7 @@ func TestACopyOfAnotherAppIsNotRead(t *testing.T) {
 
 func TestALinkSwappedAfterTheCopyIsRefused(t *testing.T) {
 	f := newCopyFixture(t)
-	disk := filepath.Join(filepath.Dir(f.data), "..", "disk2")
+	disk := filepath.Join(beforeUpdateLinkRoots[0], "disk2")
 	a, b := filepath.Join(disk, "a"), filepath.Join(disk, "b")
 	for _, d := range []string{a, b} {
 		assert.NilError(t, os.MkdirAll(d, 0o755))
@@ -422,4 +422,97 @@ func TestALinkIntoTheCopiesThemselvesIsRefused(t *testing.T) {
 	_, err := take(t, f, false)
 
 	assert.ErrorContains(t, err, "not web's")
+}
+
+// a link to a storage root, to a parent of the copies, of the apps' folders or of the
+// volumes, or to another app's folder, would have put back empty far more than the app
+func TestALinkToARootOrAParentIsRefused(t *testing.T) {
+	f := newCopyFixture(t)
+	root := filepath.Dir(appDataRoot) // stands for /DATA
+	BeforeUpdateRoot = filepath.Join(root, ".recasaos", "before-update")
+	beforeUpdateLinkRoots = []string{root, filepath.Join(root, "mnt")}
+	volumes, _ := dockerVolumesRoot(context.Background())
+
+	targets := map[string]string{
+		"the storage root":                    root,
+		"the copies' parent":                  filepath.Dir(BeforeUpdateRoot),
+		"the apps' folder":                    appDataRoot,
+		"another app's folder":                filepath.Join(appDataRoot, "other"),
+		"the volumes root":                    volumes,
+		"a name that only starts like a root": root + "X",
+	}
+	for name, target := range targets {
+		assert.NilError(t, os.MkdirAll(target, 0o755))
+		keep := filepath.Join(target, "keep-"+filepath.Base(target))
+		assert.NilError(t, os.WriteFile(keep, []byte("keep"), 0o644))
+		link := filepath.Join(f.data, "l")
+		_ = os.Remove(link)
+		assert.NilError(t, os.Symlink(target, link))
+		f.covered = []BackupEntry{{Kind: BackupKindBind, Path: link}}
+
+		_, err := take(t, f, false)
+		assert.Assert(t, err != nil, "take: "+name)
+
+		// a manifest that names it anyway (planted before a take that let it pass)
+		m := BeforeUpdateManifest{App: "web", Complete: true, Entries: []BeforeUpdateEntry{{Path: link, Copy: "data/0", Resolved: target}}}
+		assert.NilError(t, os.MkdirAll(filepath.Join(beforeUpdateDir("web"), "data", "0"), 0o755))
+		assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil, "put back: "+name)
+		_, err = os.Stat(keep)
+		assert.NilError(t, err, name)
+	}
+
+	// the volumes root named as the entry itself
+	f.covered = []BackupEntry{{Kind: BackupKindVolume, Path: volumes}}
+	_, err := take(t, f, false)
+	assert.Assert(t, err != nil)
+	m := BeforeUpdateManifest{App: "web", Complete: true, Entries: []BeforeUpdateEntry{{Path: volumes, Copy: "data/0", Resolved: volumes}}}
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	_, err = os.Stat(filepath.Join(volumes, "keep-volumes"))
+	assert.NilError(t, err)
+
+	// a folder on another disk is still followed
+	pg := filepath.Join(root, "mnt", "disk2", "pg")
+	assert.NilError(t, os.MkdirAll(pg, 0o755))
+	link := filepath.Join(f.data, "l")
+	_ = os.Remove(link)
+	assert.NilError(t, os.Symlink(pg, link))
+	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: link}}
+	m, err = take(t, f, false)
+	assert.NilError(t, err)
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+}
+
+func TestALinkMadeWhereNothingWasIsRefused(t *testing.T) {
+	f := newCopyFixture(t)
+	missing := filepath.Join(f.data, "missing")
+	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: missing}}
+	m, err := take(t, f, false)
+	assert.NilError(t, err)
+
+	victim := filepath.Join(beforeUpdateLinkRoots[0], "victim")
+	assert.NilError(t, os.MkdirAll(victim, 0o755))
+	assert.NilError(t, os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("keep"), 0o644))
+	assert.NilError(t, os.Symlink(victim, missing))
+
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	_, err = os.Stat(filepath.Join(victim, "keep.txt"))
+	assert.NilError(t, err)
+}
+
+func TestALinkThatNoLongerLeadsAnywhereIsRefused(t *testing.T) {
+	f := newCopyFixture(t)
+	disk := filepath.Join(beforeUpdateLinkRoots[0], "disk", "db")
+	assert.NilError(t, os.MkdirAll(disk, 0o755))
+	link := filepath.Join(f.data, "db")
+	assert.NilError(t, os.Symlink(disk, link))
+	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: link}}
+	m, err := take(t, f, false)
+	assert.NilError(t, err)
+
+	assert.NilError(t, os.RemoveAll(filepath.Dir(disk))) // the disk is not mounted
+
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	info, err := os.Lstat(link)
+	assert.NilError(t, err)
+	assert.Assert(t, info.Mode()&fs.ModeSymlink != 0)
 }

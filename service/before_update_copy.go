@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/moby/moby/client"
@@ -198,6 +200,8 @@ var dockerVolumesRoot = func(ctx context.Context) (string, error) {
 	}
 	defer cli.Close()
 
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	info, err := cli.Info(ctx, client.InfoOptions{})
 	if err != nil {
 		return "", err
@@ -209,26 +213,66 @@ var dockerVolumesRoot = func(ctx context.Context) (string, error) {
 	return filepath.Join(info.Info.DockerRootDir, "volumes"), nil
 }
 
-// beforeUpdateRoots says which paths are an app's: its data folder and the Docker
-// volumes, each as written and as its links resolve. The daemon is asked only when a
-// path is not under the data folder.
+// beforeUpdateRoots says which paths are an app's (see allow). Each root is kept as
+// written and as its links resolve. The daemon is asked only when a path is not under
+// the app's data folder.
 type beforeUpdateRoots struct {
 	app     string
-	own     []string
+	own     []string // appDataRoot/<app>
+	data    []string // appDataRoot
+	copies  []string // BeforeUpdateRoot
+	links   []string // beforeUpdateLinkRoots
 	volumes []string
 	asked   bool
 }
 
+func bothForms(p string) []string {
+	p = path.Clean(filepath.ToSlash(p))
+	if real, err := filepath.EvalSymlinks(p); err == nil && filepath.ToSlash(real) != p {
+		return []string{p, filepath.ToSlash(real)}
+	}
+
+	return []string{p}
+}
+
 func (r *beforeUpdateRoots) check(ctx context.Context, p string) error {
-	if r.own == nil {
-		own := path.Join(filepath.ToSlash(appDataRoot), r.app)
-		r.own = []string{own}
-		if real, err := filepath.EvalSymlinks(own); err == nil {
-			r.own = append(r.own, filepath.ToSlash(real))
+	return r.allow(ctx, p, false)
+}
+
+// checkResolved is check for where a link ended: it may also be a storage area.
+func (r *beforeUpdateRoots) checkResolved(ctx context.Context, p string) error {
+	return r.allow(ctx, p, true)
+}
+
+// allow accepts p only when it is the app's folder or under it, strictly under the
+// volumes root, or (a link's target only) strictly under a storage area but outside the
+// apps' folders and the copies. Never a root itself or a parent of one: emptying it
+// would wipe every app, every volume or every user file.
+func (r *beforeUpdateRoots) allow(ctx context.Context, p string, link bool) error {
+	if r.data == nil {
+		r.data = bothForms(appDataRoot)
+		for _, d := range r.data {
+			r.own = append(r.own, path.Join(d, r.app))
+		}
+		r.copies = bothForms(BeforeUpdateRoot)
+		for _, l := range beforeUpdateLinkRoots {
+			r.links = append(r.links, bothForms(l)...)
 		}
 	}
 
 	p = path.Clean(filepath.ToSlash(p))
+	refused := fmt.Errorf("copy names a path that is not %s's: %q", r.app, p)
+	holds := func(roots []string) bool {
+		for _, root := range roots {
+			if p == "/" || under(root, []string{p}) {
+				return true
+			}
+		}
+		return false
+	}
+	if holds(r.data) || holds(r.copies) || holds(r.links) {
+		return refused
+	}
 	if under(p, r.own) {
 		return nil
 	}
@@ -237,17 +281,20 @@ func (r *beforeUpdateRoots) check(ctx context.Context, p string) error {
 		if err != nil {
 			return fmt.Errorf("cannot tell where Docker keeps its volumes: %w", err)
 		}
-		r.volumes = []string{path.Clean(filepath.ToSlash(root))}
-		if real, err := filepath.EvalSymlinks(root); err == nil {
-			r.volumes = append(r.volumes, filepath.ToSlash(real))
-		}
+		r.volumes = bothForms(root)
 		r.asked = true
+	}
+	if holds(r.volumes) {
+		return refused
 	}
 	if under(p, r.volumes) {
 		return nil
 	}
+	if link && under(p, r.links) && !under(p, r.data) && !under(p, r.copies) {
+		return nil
+	}
 
-	return fmt.Errorf("copy names a path that is not %s's: %q", r.app, p)
+	return refused
 }
 
 func under(p string, roots []string) bool {
@@ -306,8 +353,9 @@ func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error 
 		real, err := filepath.EvalSymlinks(targets[i])
 		switch {
 		case err == nil:
-			if e.Resolved != "" && real != e.Resolved {
-				return fmt.Errorf("%q now leads to %q, not %q: it is left alone", e.Path, real, e.Resolved)
+			// missing at take (Resolved ""): it must still be a plain path, not a link made since
+			if want := cmp.Or(e.Resolved, targets[i]); real != want {
+				return fmt.Errorf("%q now leads to %q, not %q: it is left alone", e.Path, real, want)
 			}
 			if err := roots.checkResolved(ctx, real); err != nil {
 				return err
@@ -315,6 +363,9 @@ func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error 
 			targets[i] = real
 		case !errors.Is(err, fs.ErrNotExist):
 			return err
+		case e.Resolved != "" && e.Resolved != targets[i]:
+			// a link whose target is gone (a disk not mounted) is not made a folder
+			return fmt.Errorf("%q no longer leads to %q: it is left alone", e.Path, e.Resolved)
 		}
 		// a link that leads to "/" must never be emptied
 		if !filepath.IsAbs(targets[i]) || filepath.Dir(targets[i]) == targets[i] {
@@ -431,16 +482,3 @@ func sweepBeforeUpdateCopies(installed []string) {
 // beforeUpdateLinkRoots are the storage areas a link inside the app's folder may lead to:
 // a database folder on another disk. Anything else (/etc, /var/lib/casaos, /root, /) is refused.
 var beforeUpdateLinkRoots = []string{"/DATA", "/mnt", "/media"}
-
-// checkResolved is check for where a link ended: it may also be a storage area, but never
-// the place the copies themselves are kept.
-func (r *beforeUpdateRoots) checkResolved(ctx context.Context, p string) error {
-	if err := r.check(ctx, p); err == nil {
-		return nil
-	} else if clean := path.Clean(filepath.ToSlash(p)); under(clean, beforeUpdateLinkRoots) &&
-		!under(clean, []string{path.Clean(filepath.ToSlash(BeforeUpdateRoot))}) {
-		return nil
-	} else {
-		return err
-	}
-}
