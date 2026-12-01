@@ -50,3 +50,13 @@ func TestComposeAndEnvAreNeitherCoveredNorNotCovered(t *testing.T) {
 		t.Errorf("covered = %+v, notCovered = %+v, want both empty", covered, notCovered)
 	}
 }
+
+func TestAPathThatLeavesTheAppsFolderIsNotCovered(t *testing.T) {
+	inv := []BackupEntry{{Kind: BackupKindBind, Path: "/DATA/AppData/immich/../Media"}}
+
+	covered, notCovered := beforeUpdateEntries("immich", inv)
+
+	if len(covered) != 0 || !reflect.DeepEqual(notCovered, inv) {
+		t.Errorf("covered = %+v, notCovered = %+v", covered, notCovered)
+	}
+}

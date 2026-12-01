@@ -1,6 +1,7 @@
 package service
 
 import (
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -55,8 +56,10 @@ func beforeUpdateEntries(app string, inventory []BackupEntry) (covered, notCover
 			continue
 		}
 
-		// compare whole path elements: /AppData/immich-other is not immich's
-		if e.Kind == BackupKindVolume || e.Path == own || strings.HasPrefix(e.Path, own+"/") {
+		// compare whole, cleaned path elements: /AppData/immich-other and
+		// /AppData/immich/../Media are not immich's
+		p := path.Clean(e.Path)
+		if e.Kind == BackupKindVolume || p == own || strings.HasPrefix(p, own+"/") {
 			covered = append(covered, e)
 		} else {
 			notCovered = append(notCovered, e)
