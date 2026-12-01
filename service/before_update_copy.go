@@ -50,10 +50,11 @@ var copyTree = func(ctx context.Context, src, dst string) error {
 // now, so a failed update can put them back. It is written beside the previous copy
 // (<app>.new) and swapped in once complete, so a copy that fails leaves the previous one.
 // dropOldFirst removes the previous copy (and the image tags that hold) before writing:
-// there is room only without it.
+// there is room only without it. firstComposeFrom, when set, is read in place of the first
+// compose file: an update has already written its own there, and the copy keeps the one it replaced.
 func takeBeforeUpdateCopy(
 	ctx context.Context, cli imageTagger, app *ComposeApp, covered, notCovered []BackupEntry,
-	from, to string, images map[string]string, dropOldFirst bool,
+	from, to string, images map[string]string, dropOldFirst bool, firstComposeFrom string,
 ) (m BeforeUpdateManifest, err error) {
 	dir := beforeUpdateDir(app.Name)
 	newDir, oldDir := dir+".new", dir+".old"
@@ -130,8 +131,12 @@ func takeBeforeUpdateCopy(
 	if _, err := os.Stat(app.EnvFile()); err == nil {
 		m.Files = append(m.Files, BeforeUpdateEntry{Path: app.EnvFile(), Copy: "compose/.env"})
 	}
-	for _, f := range m.Files {
-		if err := copyTree(ctx, f.Path, filepath.Join(newDir, f.Copy)); err != nil {
+	for i, f := range m.Files {
+		src := f.Path
+		if i == 0 && firstComposeFrom != "" {
+			src = firstComposeFrom
+		}
+		if err := copyTree(ctx, src, filepath.Join(newDir, f.Copy)); err != nil {
 			return m, err
 		}
 	}

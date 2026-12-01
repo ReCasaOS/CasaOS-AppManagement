@@ -38,13 +38,16 @@ type createRecorder struct {
 	created  []*types.Project
 	started  int
 	stops    int
-	failNext error  // what a create of the update's definition answers
-	onNext   func() // what the update's definition does as it is created: writes its data
+	calls    []string // "stop", "create next", "create old", "start", in order
+	failNext error    // what a create of the update's definition answers
+	onNext   func()   // what the update's definition does as it is created: writes its data
 }
 
 func (c *createRecorder) Create(_ context.Context, project *types.Project, _ api.CreateOptions) error {
 	c.created = append(c.created, project)
-	if _, next := project.Services["app"].Environment["VERSION"]; next {
+	_, next := project.Services["app"].Environment["VERSION"]
+	c.calls = append(c.calls, map[bool]string{true: "create next", false: "create old"}[next])
+	if next {
 		if c.onNext != nil {
 			c.onNext()
 		}
@@ -55,11 +58,13 @@ func (c *createRecorder) Create(_ context.Context, project *types.Project, _ api
 
 func (c *createRecorder) Stop(context.Context, string, api.StopOptions) error {
 	c.stops++
+	c.calls = append(c.calls, "stop")
 	return nil
 }
 
 func (c *createRecorder) Start(context.Context, string, api.StartOptions) error {
 	c.started++
+	c.calls = append(c.calls, "start")
 	return nil
 }
 

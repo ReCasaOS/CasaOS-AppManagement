@@ -104,6 +104,19 @@ func pointTagsBack(ctx context.Context, cli imageTagger, app string, held map[st
 	}
 }
 
+// pulledSince is the images the app's tags point at now that they did not before: what a pull
+// brought in. Read before pointTagsBack.
+func pulledSince(ctx context.Context, cli imageTagger, held map[string]string) []string {
+	pulled := []string{}
+	for ref, id := range held {
+		if now, err := cli.ImageInspect(ctx, ref); err == nil && now.ID != "" && now.ID != id {
+			pulled = append(pulled, now.ID)
+		}
+	}
+
+	return pulled
+}
+
 // usedByAnotherApp: a container of another compose project, or of none, runs the image.
 // A daemon that cannot list its containers counts as yes: the tag is then left alone.
 func usedByAnotherApp(ctx context.Context, cli imageTagger, app, image string) bool {

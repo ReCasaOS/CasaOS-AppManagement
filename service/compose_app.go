@@ -1063,14 +1063,24 @@ func (a *ComposeApp) pullAndApply(ctx context.Context, newComposeYAML []byte, ne
 				}
 			}
 
+			// what the pull brought in, read before the tags go back: a disk too short for the
+			// copy is the last place to leave them
+			var pulled []string
+			if noRoom {
+				pulled = pulledSince(ctx, dockerClient, held)
+			}
+
 			pointTagsBack(ctx, dockerClient, a.Name, held)
 
 			// the images the gate refused, now that no tag of this app names them. Never
 			// forced: Docker keeps one a container or another tag holds, another app's included.
 			if blocked != nil {
 				for _, image := range blocked.Images {
-					_, _ = dockerClient.ImageRemove(ctx, image.ID, client.ImageRemoveOptions{})
+					pulled = append(pulled, image.ID)
 				}
+			}
+			for _, id := range pulled {
+				_, _ = dockerClient.ImageRemove(ctx, id, client.ImageRemoveOptions{})
 			}
 
 			if err := file.CopySingleFile(backupComposeFile, currentComposeFile, ""); err != nil {
@@ -1093,7 +1103,12 @@ func (a *ComposeApp) pullAndApply(ctx context.Context, newComposeYAML []byte, ne
 
 			// with RemoveOrphans: the new file may have added a service, and its container
 			// is not in the definition we just restored
-			if err := a.up(ctx, service, true); err != nil {
+			// data put back must not be left with the app stopped by a cancelled update
+			upCtx := ctx
+			if copied != nil {
+				upCtx = context.WithoutCancel(ctx)
+			}
+			if err := a.up(upCtx, service, true); err != nil {
 				logger.Error("failed to start original compose app", zap.Error(err), zap.String("name", a.Name))
 				return
 			}

@@ -79,7 +79,7 @@ func snapshot(t *testing.T, dir string) map[string]string {
 func take(t *testing.T, f copyFixture, drop bool) (BeforeUpdateManifest, error) {
 	t.Helper()
 
-	return takeBeforeUpdateCopy(context.Background(), &fakeTagger{tags: map[string]string{}}, f.app, f.covered, f.notCovered, "img:1", "img:2", map[string]string{"web": "sha256:aaa"}, drop)
+	return takeBeforeUpdateCopy(context.Background(), &fakeTagger{tags: map[string]string{}}, f.app, f.covered, f.notCovered, "img:1", "img:2", map[string]string{"web": "sha256:aaa"}, drop, "")
 }
 
 func TestACopyComesBackAsItWas(t *testing.T) {
@@ -122,7 +122,7 @@ func TestAnInterruptedCopyLeavesThePreviousOne(t *testing.T) {
 	real := copyTree
 	copyTree = func(context.Context, string, string) error { return errors.New("disk full") }
 	t.Cleanup(func() { copyTree = real })
-	_, err = takeBeforeUpdateCopy(context.Background(), nil, f.app, f.covered, nil, "img:2", "img:3", nil, false)
+	_, err = takeBeforeUpdateCopy(context.Background(), nil, f.app, f.covered, nil, "img:2", "img:3", nil, false, "")
 	assert.ErrorContains(t, err, "disk full")
 
 	m, err := readBeforeUpdateCopy("web")
@@ -203,7 +203,7 @@ func TestDropOldFirstRemovesThePreviousCopyBeforeWriting(t *testing.T) {
 	}
 	t.Cleanup(func() { copyTree = real })
 
-	m, err := takeBeforeUpdateCopy(context.Background(), daemon, f.app, f.covered, nil, "img:2", "img:3", nil, true)
+	m, err := takeBeforeUpdateCopy(context.Background(), daemon, f.app, f.covered, nil, "img:2", "img:3", nil, true, "")
 	assert.NilError(t, err)
 	assert.Assert(t, !oldThere)
 	assert.Assert(t, !tagThere)
@@ -259,7 +259,7 @@ func TestTheSweepKeepsACompleteCopyLeftByASwap(t *testing.T) {
 	dir := beforeUpdateDir("web")
 	assert.NilError(t, os.Rename(dir, dir+".old"))
 	f.app.ComposeFiles = f.app.ComposeFiles[:1]
-	m, err := takeBeforeUpdateCopy(context.Background(), nil, f.app, f.covered, nil, "img:2", "img:3", nil, false)
+	m, err := takeBeforeUpdateCopy(context.Background(), nil, f.app, f.covered, nil, "img:2", "img:3", nil, false, "")
 	assert.NilError(t, err)
 	assert.NilError(t, os.Rename(dir, dir+".new")) // newer one, as the swap leaves it
 

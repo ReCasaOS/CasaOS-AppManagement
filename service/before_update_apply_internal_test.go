@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
 	"gotest.tools/v3/assert"
 )
 
@@ -64,10 +65,20 @@ func (c copyRig) read(t *testing.T, path string) string {
 func TestAFailedUpdatePutsTheDataBack(t *testing.T) {
 	r := newCopyRig(t)
 	r.compose.failNext = errors.New("the new version would not start")
+	// the put back, in the order of the compose calls
+	wasCopy := copyTree
+	t.Cleanup(func() { copyTree = wasCopy })
+	copyTree = func(ctx context.Context, src, dst string) error {
+		if dst == filepath.Dir(r.db) {
+			r.compose.calls = append(r.compose.calls, "put back")
+		}
+		return wasCopy(ctx, src, dst)
+	}
 
 	err := r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
 	assert.ErrorContains(t, err, "would not start")
 
+	assert.DeepEqual(t, r.compose.calls, []string{"stop", "create next", "stop", "put back", "create old", "start"})
 	assert.Equal(t, r.read(t, r.db), "v1")
 	assert.Equal(t, r.read(t, r.composeFile), r.oldCompose)
 	// stopped for the copy, then the new version stopped for the put back
@@ -101,7 +112,7 @@ func TestAnUpdateNotConfirmedKeepsItsData(t *testing.T) {
 // A second update releases the first copy's tags once its own copy is complete.
 func TestAnUpdateReleasesThePreviousCopysTags(t *testing.T) {
 	r := newCopyRig(t)
-	first, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false)
+	first, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false, "")
 	assert.NilError(t, err)
 	assert.NilError(t, holdBeforeUpdateImages(context.Background(), r.daemon, "web", map[string]string{"app": "sha256:older"}, first.Stamp))
 	wasClock := backupClock
@@ -137,6 +148,41 @@ func TestNoRoomStopsAnUpdateThatNeedsACopy(t *testing.T) {
 	assert.Equal(t, r.read(t, r.composeFile), r.oldCompose)
 	_, statErr := os.Stat(beforeUpdateDir("web"))
 	assert.Assert(t, os.IsNotExist(statErr), "a copy was made")
+	// the pulled image goes, never forced; the one the app runs stays
+	assert.DeepEqual(t, r.daemon.calls, []string{"tag app:latest sha256:old", "remove sha256:new"})
+	assert.DeepEqual(t, r.daemon.removed, []client.ImageRemoveOptions{{}})
+	assert.Equal(t, r.daemon.tags["app:latest"], "sha256:old")
+}
+
+// The old compose file goes into the copy before it is complete: when that write fails, the
+// previous copy is still the app's, its tags with it.
+func TestACopyThatCannotKeepTheOldComposeKeepsThePreviousOne(t *testing.T) {
+	r := newCopyRig(t)
+	previous, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false, "")
+	assert.NilError(t, err)
+	assert.NilError(t, holdBeforeUpdateImages(context.Background(), r.daemon, "web", map[string]string{"app": "sha256:older"}, previous.Stamp))
+	wasClock := backupClock
+	t.Cleanup(func() { backupClock = wasClock })
+	backupClock = func() time.Time { return previous.TakenAt.Add(time.Second) }
+
+	wasCopy := copyTree
+	t.Cleanup(func() { copyTree = wasCopy })
+	copyTree = func(ctx context.Context, src, dst string) error {
+		if src == r.composeFile+".bak" {
+			return errors.New("disk full")
+		}
+		return wasCopy(ctx, src, dst)
+	}
+
+	err = r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	assert.ErrorContains(t, err, "the copy before the update could not be made")
+
+	kept, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.Equal(t, kept.Stamp, previous.Stamp)
+	assert.Equal(t, r.daemon.tags["recasaos-before-update/web:app-"+previous.Stamp], "sha256:older")
+	assert.Equal(t, r.read(t, r.composeFile), r.oldCompose)
+	assert.DeepEqual(t, r.compose.calls, []string{"stop", "create old", "start"})
 }
 
 func TestNoRoomGoesOnWhenTheOwnerSaidSo(t *testing.T) {
@@ -154,7 +200,7 @@ func TestNoRoomGoesOnWhenTheOwnerSaidSo(t *testing.T) {
 
 func TestACopyThatFailsRestartsTheAppAsItWas(t *testing.T) {
 	r := newCopyRig(t)
-	previous, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false)
+	previous, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false, "")
 	assert.NilError(t, err)
 
 	wasCopy := copyTree

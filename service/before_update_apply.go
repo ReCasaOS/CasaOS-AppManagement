@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -133,13 +132,8 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 
 	from, to := mainImage(a), mainImage(next)
 	start := time.Now()
-	taken, err := takeBeforeUpdateCopy(ctx, cli, a, covered, notCovered, from, to, images, room.DropOldFirst)
-	if err == nil && len(taken.Files) > 0 {
-		// the first compose file is already the update's on disk: the copy keeps the one it replaces
-		if err = copyTree(ctx, oldComposeFile, filepath.Join(beforeUpdateDir(a.Name), taken.Files[0].Copy)); err != nil {
-			err = errors.Join(err, dropBeforeUpdateCopy(ctx, nil, a.Name))
-		}
-	}
+	// the first compose file is already the update's on disk: the copy keeps the one it replaces
+	taken, err := takeBeforeUpdateCopy(ctx, cli, a, covered, notCovered, from, to, images, room.DropOldFirst, oldComposeFile)
 	if err != nil {
 		return nil, fmt.Errorf("the copy before the update could not be made, so the app was not updated: %w", err)
 	}
