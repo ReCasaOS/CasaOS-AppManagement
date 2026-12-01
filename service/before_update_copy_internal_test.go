@@ -28,9 +28,13 @@ func newCopyFixture(t *testing.T) copyFixture {
 	BeforeUpdateRoot = filepath.Join(root, "before-update")
 	oldData := appDataRoot
 	appDataRoot = filepath.Join(root, "AppData")
+	oldLinks := beforeUpdateLinkRoots
+	beforeUpdateLinkRoots = []string{filepath.Join(root, "mnt")}
 	oldVolumes := dockerVolumesRoot
 	dockerVolumesRoot = func(context.Context) (string, error) { return filepath.Join(root, "docker", "volumes"), nil }
-	t.Cleanup(func() { BeforeUpdateRoot, appDataRoot, dockerVolumesRoot = old, oldData, oldVolumes })
+	t.Cleanup(func() {
+		BeforeUpdateRoot, appDataRoot, dockerVolumesRoot, beforeUpdateLinkRoots = old, oldData, oldVolumes, oldLinks
+	})
 
 	f := copyFixture{data: filepath.Join(root, "AppData", "web"), media: filepath.Join(root, "Media")}
 	for _, d := range []string{f.data, f.media, filepath.Join(root, "apps", "web")} {
@@ -386,5 +390,36 @@ func TestAVolumeUnderACustomRootIsCopiedAndPutBack(t *testing.T) {
 	// a volume outside the daemon's root is refused at take, not at rollback
 	f.covered = []BackupEntry{{Kind: BackupKindVolume, Path: "/var/lib/other/web_db/_data"}}
 	_, err = take(t, f, false)
+	assert.ErrorContains(t, err, "not web's")
+}
+
+func TestALinkToAnotherDiskIsFollowed(t *testing.T) {
+	f := newCopyFixture(t)
+	disk := filepath.Join(beforeUpdateLinkRoots[0], "disk", "db")
+	assert.NilError(t, os.MkdirAll(disk, 0o755))
+	assert.NilError(t, os.WriteFile(filepath.Join(disk, "x"), []byte("one"), 0o644))
+	link := filepath.Join(f.data, "db")
+	assert.NilError(t, os.Symlink(disk, link))
+	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: link}}
+	m, err := take(t, f, false)
+	assert.NilError(t, err)
+
+	assert.NilError(t, os.WriteFile(filepath.Join(disk, "x"), []byte("changed"), 0o644))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+
+	text, _ := os.ReadFile(filepath.Join(disk, "x"))
+	assert.Equal(t, string(text), "one")
+}
+
+func TestALinkIntoTheCopiesThemselvesIsRefused(t *testing.T) {
+	f := newCopyFixture(t)
+	beforeUpdateLinkRoots = []string{filepath.Dir(BeforeUpdateRoot)} // like /DATA, which holds them
+	assert.NilError(t, os.MkdirAll(BeforeUpdateRoot, 0o755))
+	link := filepath.Join(f.data, "copies")
+	assert.NilError(t, os.Symlink(BeforeUpdateRoot, link))
+	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: link}}
+
+	_, err := take(t, f, false)
+
 	assert.ErrorContains(t, err, "not web's")
 }

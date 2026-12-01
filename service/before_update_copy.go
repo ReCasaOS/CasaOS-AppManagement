@@ -93,7 +93,7 @@ func takeBeforeUpdateCopy(
 		// the folder a link points at is what is copied and measured, if it is still the app's
 		real, statErr := filepath.EvalSymlinks(e.Path)
 		if statErr == nil {
-			if err := roots.check(ctx, real); err != nil {
+			if err := roots.checkResolved(ctx, real); err != nil {
 				return m, err
 			}
 		}
@@ -309,7 +309,7 @@ func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error 
 			if e.Resolved != "" && real != e.Resolved {
 				return fmt.Errorf("%q now leads to %q, not %q: it is left alone", e.Path, real, e.Resolved)
 			}
-			if err := roots.check(ctx, real); err != nil {
+			if err := roots.checkResolved(ctx, real); err != nil {
 				return err
 			}
 			targets[i] = real
@@ -425,5 +425,22 @@ func sweepBeforeUpdateCopies(installed []string) {
 				logger.Error("failed to remove a stale copy before update", zap.Error(err), zap.String("name", name))
 			}
 		}
+	}
+}
+
+// beforeUpdateLinkRoots are the storage areas a link inside the app's folder may lead to:
+// a database folder on another disk. Anything else (/etc, /var/lib/casaos, /root, /) is refused.
+var beforeUpdateLinkRoots = []string{"/DATA", "/mnt", "/media"}
+
+// checkResolved is check for where a link ended: it may also be a storage area, but never
+// the place the copies themselves are kept.
+func (r *beforeUpdateRoots) checkResolved(ctx context.Context, p string) error {
+	if err := r.check(ctx, p); err == nil {
+		return nil
+	} else if clean := path.Clean(filepath.ToSlash(p)); under(clean, beforeUpdateLinkRoots) &&
+		!under(clean, []string{path.Clean(filepath.ToSlash(BeforeUpdateRoot))}) {
+		return nil
+	} else {
+		return err
 	}
 }
