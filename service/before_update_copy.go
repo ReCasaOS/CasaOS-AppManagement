@@ -1,7 +1,6 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -93,12 +92,14 @@ func takeBeforeUpdateCopy(
 			return m, err
 		}
 		// the folder a link points at is what is copied and measured, if it is still the app's
-		real, statErr := filepath.EvalSymlinks(e.Path)
-		if statErr == nil {
-			if err := roots.checkResolved(ctx, real); err != nil {
-				return m, err
-			}
+		real, err := resolveAsFarAsItGoes(e.Path)
+		if err != nil {
+			return m, err
 		}
+		if err := roots.checkResolved(ctx, real); err != nil {
+			return m, err
+		}
+		_, statErr := os.Stat(e.Path)
 		switch {
 		case statErr == nil:
 			if err := copyTree(ctx, real, filepath.Join(newDir, rel)); err != nil {
@@ -223,6 +224,7 @@ type beforeUpdateRoots struct {
 	copies  []string // BeforeUpdateRoot
 	links   []string // beforeUpdateLinkRoots
 	volumes []string
+	docker  []string // Docker's root dir, which holds the volumes root
 	asked   bool
 }
 
@@ -282,14 +284,19 @@ func (r *beforeUpdateRoots) allow(ctx context.Context, p string, link bool) erro
 			return fmt.Errorf("cannot tell where Docker keeps its volumes: %w", err)
 		}
 		r.volumes = bothForms(root)
+		for _, v := range r.volumes {
+			r.docker = append(r.docker, path.Dir(v))
+		}
 		r.asked = true
 	}
-	if holds(r.volumes) {
+	// Docker's own store (images, containers) may sit on a storage root: only its volumes are an app's
+	if holds(r.volumes) || under(p, r.docker) && !under(p, r.volumes) {
 		return refused
 	}
 	if under(p, r.volumes) {
 		return nil
 	}
+	// shortcut: another app's folder that is itself a link elsewhere is not known as that app's; refuse the installed apps' resolved folders too once the list is at hand here
 	if link && under(p, r.links) && !under(p, r.data) && !under(p, r.copies) {
 		return nil
 	}
@@ -349,24 +356,18 @@ func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error 
 	roots := &beforeUpdateRoots{app: m.App}
 	targets := make([]string, len(m.Entries))
 	for i, e := range m.Entries {
-		targets[i] = filepath.Clean(e.Path)
-		real, err := filepath.EvalSymlinks(targets[i])
-		switch {
-		case err == nil:
-			// missing at take (Resolved ""): it must still be a plain path, not a link made since
-			if want := cmp.Or(e.Resolved, targets[i]); real != want {
-				return fmt.Errorf("%q now leads to %q, not %q: it is left alone", e.Path, real, want)
-			}
-			if err := roots.checkResolved(ctx, real); err != nil {
-				return err
-			}
-			targets[i] = real
-		case !errors.Is(err, fs.ErrNotExist):
+		// a link made, swapped or lost since (a disk not mounted), here or in a parent, empties and makes nothing
+		real, err := resolveAsFarAsItGoes(e.Path)
+		if err != nil {
 			return err
-		case e.Resolved != "" && e.Resolved != targets[i]:
-			// a link whose target is gone (a disk not mounted) is not made a folder
-			return fmt.Errorf("%q no longer leads to %q: it is left alone", e.Path, e.Resolved)
 		}
+		if real != e.Resolved {
+			return fmt.Errorf("%q now leads to %q, not %q: it is left alone", e.Path, real, e.Resolved)
+		}
+		if err := roots.checkResolved(ctx, real); err != nil {
+			return err
+		}
+		targets[i] = real
 		// a link that leads to "/" must never be emptied
 		if !filepath.IsAbs(targets[i]) || filepath.Dir(targets[i]) == targets[i] {
 			return fmt.Errorf("copy names a path it must not empty: %q", e.Path)
@@ -422,6 +423,22 @@ func emptyDir(dir string) error {
 	}
 
 	return nil
+}
+
+// resolveAsFarAsItGoes is EvalSymlinks for a path that may not exist yet: its nearest
+// existing parent resolved, the rest joined on.
+func resolveAsFarAsItGoes(p string) (string, error) {
+	p = filepath.Clean(p)
+	real, err := filepath.EvalSymlinks(p)
+	if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(p) == p {
+		return real, err
+	}
+	parent, err := resolveAsFarAsItGoes(filepath.Dir(p))
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(parent, filepath.Base(p)), nil
 }
 
 // dropBeforeUpdateCopy removes the app's copy and the tags that hold its images.

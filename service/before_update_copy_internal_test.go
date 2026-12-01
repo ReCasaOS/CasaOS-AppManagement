@@ -516,3 +516,51 @@ func TestALinkThatNoLongerLeadsAnywhereIsRefused(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Assert(t, info.Mode()&fs.ModeSymlink != 0)
 }
+
+// Docker's root moved onto a storage root: its own store must never be emptied, its volumes still can
+func TestALinkIntoDockersOwnStoreIsRefused(t *testing.T) {
+	f := newCopyFixture(t)
+	root := filepath.Dir(appDataRoot) // stands for /DATA; the fixture's Docker root is <root>/docker
+	beforeUpdateLinkRoots = []string{root}
+	volumes, _ := dockerVolumesRoot(context.Background())
+	store := filepath.Join(filepath.Dir(volumes), "overlay2")
+	assert.NilError(t, os.MkdirAll(store, 0o755))
+	assert.NilError(t, os.WriteFile(filepath.Join(store, "keep.txt"), []byte("keep"), 0o644))
+	link := filepath.Join(f.data, "l")
+	assert.NilError(t, os.Symlink(store, link))
+	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: link}}
+
+	_, err := take(t, f, false)
+	assert.Assert(t, err != nil)
+	m := BeforeUpdateManifest{App: "web", Complete: true, Entries: []BeforeUpdateEntry{{Path: link, Copy: "data/0", Resolved: store}}}
+	assert.NilError(t, os.MkdirAll(filepath.Join(beforeUpdateDir("web"), "data", "0"), 0o755))
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	_, err = os.Stat(filepath.Join(store, "keep.txt"))
+	assert.NilError(t, err)
+
+	vol := filepath.Join(volumes, "web_db", "_data")
+	assert.NilError(t, os.MkdirAll(vol, 0o755))
+	assert.NilError(t, os.Remove(link))
+	assert.NilError(t, os.Symlink(vol, link))
+	m, err = take(t, f, false)
+	assert.NilError(t, err)
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+}
+
+func TestAParentOfAMissingEntryRelinkedIsRefused(t *testing.T) {
+	f := newCopyFixture(t)
+	sub := filepath.Join(f.data, "sub")
+	assert.NilError(t, os.MkdirAll(sub, 0o755))
+	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: filepath.Join(sub, "missing")}}
+	m, err := take(t, f, false)
+	assert.NilError(t, err)
+
+	victim := filepath.Join(beforeUpdateLinkRoots[0], "victim")
+	assert.NilError(t, os.MkdirAll(victim, 0o755))
+	assert.NilError(t, os.Remove(sub))
+	assert.NilError(t, os.Symlink(victim, sub))
+
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	_, err = os.Lstat(filepath.Join(victim, "missing"))
+	assert.Assert(t, errors.Is(err, fs.ErrNotExist))
+}
