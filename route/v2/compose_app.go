@@ -828,6 +828,9 @@ type composeAppsWithStoreInfoOpts struct {
 	// containers, when set, is filled with the containers of each app as they were read for its status, so that a caller
 	// that needs them too does not ask Docker a second time (CasaOS#223: the grid did, every five seconds).
 	containers map[string]map[string][]codegen.ContainerSummary
+	// listed, when set, is every compose container of the box read in one list (service.ListAllComposeContainers),
+	// and each app's containers are taken from it instead of asking Docker once per app.
+	listed map[string]map[string][]codegen.ContainerSummary
 	// The /web/appgrid endpoint does not require information about whether the application can be updated, so we added an option.
 	// This endpoint is called as soon as CasaOS is opened, and we don't have time to cache it in advance.
 	// We must ensure that this endpoint responds as quickly as possible.
@@ -936,8 +939,11 @@ func composeAppsWithStoreInfo(ctx context.Context, opts composeAppsWithStoreInfo
 		// of every service -- and bailing out left the app `unknown` and its
 		// IsUncontrolled unread, which is the reported stack exactly: main service
 		// down, another service running, no status and no answer.
-		containerLists, err := composeApp.Containers(ctx)
-		if err != nil {
+		var containerLists map[string][]codegen.ContainerSummary
+		if opts.listed != nil {
+			// an app with no container in the list has none, as Ps would have answered (Ps lowercases the project name)
+			containerLists = opts.listed[strings.ToLower(composeApp.Name)]
+		} else if containerLists, err = composeApp.Containers(ctx); err != nil {
 			logger.Error("failed to get containers", zap.Error(err), zap.String("composeAppID", id))
 			return composeAppWithStoreInfo
 		}

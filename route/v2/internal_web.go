@@ -23,10 +23,18 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 	// v2 Apps
 	// the containers of each app, read once by the status and used again below
 	containersByApp := map[string]map[string][]codegen.ContainerSummary{}
+	// every compose container in one Docker list, not a list and an inspect per container for each app (CasaOS#223);
+	// if that list fails, each app asks for its own as before
+	listed, err := service.ListAllComposeContainers(ctx.Request().Context())
+	if err != nil {
+		logger.Error("failed to list the compose containers at once", zap.Error(err))
+		listed = nil
+	}
 	composeAppsWithStoreInfo, err := composeAppsWithStoreInfo(ctx.Request().Context(), composeAppsWithStoreInfoOpts{
 		checkIsUpdateAvailable: false,
 		visible:                visible,
 		containers:             containersByApp,
+		listed:                 listed,
 	})
 	if err != nil {
 		message := err.Error()
