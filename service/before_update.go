@@ -50,7 +50,8 @@ func beforeUpdateEntries(app string, inventory []BackupEntry) (covered, notCover
 	own := filepath.ToSlash(filepath.Join(appDataRoot, app))
 
 	for _, e := range inventory {
-		if e.Skip != "" {
+		// compose file and .env are saved on their own, so they are not "left out"
+		if e.Skip != "" || e.Kind == BackupKindCompose || e.Kind == BackupKindEnv {
 			continue
 		}
 

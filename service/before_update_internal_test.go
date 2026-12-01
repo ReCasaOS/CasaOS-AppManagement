@@ -37,3 +37,16 @@ func TestAnAppWithNothingOfItsOwnIsAllNotCovered(t *testing.T) {
 		t.Errorf("notCovered = %+v, want [/DATA/Downloads]", notCovered)
 	}
 }
+
+func TestComposeAndEnvAreNeitherCoveredNorNotCovered(t *testing.T) {
+	inv := []BackupEntry{
+		{Kind: BackupKindCompose, Path: "/var/lib/casaos/apps/immich/docker-compose.yml"},
+		{Kind: BackupKindEnv, Path: "/var/lib/casaos/apps/immich/.env"},
+	}
+
+	covered, notCovered := beforeUpdateEntries("immich", inv)
+
+	if len(covered) != 0 || len(notCovered) != 0 {
+		t.Errorf("covered = %+v, notCovered = %+v, want both empty", covered, notCovered)
+	}
+}
