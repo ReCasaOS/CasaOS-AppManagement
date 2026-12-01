@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	stdjson "encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -206,4 +207,20 @@ func TestAPinnedRolledBackAppStaysWhileTheUpdateNamesIt(t *testing.T) {
 
 	RunDueAutoUpdates(context.Background(), nightOne)
 	assert.Equal(t, len(*updated), 0)
+}
+
+// A later update that took no copy leaves the copy's To behind: the ref the owner leaves is the
+// one the app runs.
+func TestGoingBackNamesTheImageTheAppRunsNotTheCopysTo(t *testing.T) {
+	r, updated := updatedRig(t)
+	m, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	m.To = "app:1"
+	text, err := stdjson.Marshal(m)
+	assert.NilError(t, err)
+	assert.NilError(t, os.WriteFile(filepath.Join(beforeUpdateDir("web"), beforeUpdateManifestFile), text, 0o600))
+
+	assert.NilError(t, updated.RestoreBeforeUpdate(context.Background()))
+	assert.Equal(t, rolledBackFrom(t, "web"), "app:latest@sha256:aa")
+	_ = r
 }

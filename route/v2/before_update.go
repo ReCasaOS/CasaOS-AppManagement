@@ -31,28 +31,12 @@ func ownerApp(ctx echo.Context, app string) (ok bool, err error) {
 	return true, nil
 }
 
-// installedApp is the installed app, or nil once it has answered 404 or 500.
-func installedApp(ctx echo.Context, app string) (*service.ComposeApp, error) {
-	apps, err := service.MyService.Compose().List(ctx.Request().Context())
-	if err != nil {
-		message := err.Error()
-		return nil, ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
-	}
-	composeApp, ok := apps[app]
-	if !ok {
-		message := fmt.Sprintf("compose app `%s` not found", app)
-		return nil, ctx.JSON(http.StatusNotFound, codegen.ResponseNotFound{Message: &message})
-	}
-
-	return composeApp, nil
-}
-
 // GetBeforeUpdate is the app's copy, when one is complete, and whether its next update's fits.
 func (a *AppManagement) GetBeforeUpdate(ctx echo.Context, app codegen.VisibilityApp) error {
 	if ok, err := ownerApp(ctx, app); !ok {
 		return err
 	}
-	composeApp, err := installedApp(ctx, app)
+	composeApp, err := installedComposeApp(ctx, app)
 	if composeApp == nil {
 		return err
 	}
@@ -76,7 +60,7 @@ func (a *AppManagement) RestoreBeforeUpdate(ctx echo.Context, app codegen.Visibi
 	if ok, err := ownerApp(ctx, app); !ok {
 		return err
 	}
-	composeApp, err := installedApp(ctx, app)
+	composeApp, err := installedComposeApp(ctx, app)
 	if composeApp == nil {
 		return err
 	}

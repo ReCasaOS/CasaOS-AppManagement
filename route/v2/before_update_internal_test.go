@@ -85,7 +85,7 @@ type planServices struct {
 	store   *service.AppStoreManagement
 }
 
-func (s planServices) Compose() *service.ComposeService               { return s.compose }
+func (s planServices) Compose() *service.ComposeService                { return s.compose }
 func (s planServices) AppStoreManagement() *service.AppStoreManagement { return s.store }
 
 // Measuring the copies walks every app's data: only the owner's plan does.
@@ -106,4 +106,36 @@ func TestANonOwnersPlanIsNotMeasured(t *testing.T) {
 	assert.Equal(t, callAs(t, false, http.MethodGet, "", plan).Code, http.StatusOK)
 	assert.Equal(t, callAs(t, true, http.MethodGet, "", plan).Code, http.StatusOK)
 	assert.DeepEqual(t, measured, []bool{false, true})
+}
+
+// The go-back answers at once: 404 with no copy, 409 while another operation holds the app.
+func TestARestoreAnswersNoCopyAndBusy(t *testing.T) {
+	wasRoot, previous, wasStacks := service.BeforeUpdateRoot, service.MyService, service.ListComposeStacks
+	t.Cleanup(func() {
+		service.BeforeUpdateRoot, service.MyService, service.ListComposeStacks = wasRoot, previous, wasStacks
+	})
+	service.BeforeUpdateRoot = filepath.Join(t.TempDir(), "before-update")
+	composeFile := filepath.Join(t.TempDir(), "docker-compose.yml")
+	assert.NilError(t, os.WriteFile(composeFile, []byte("name: web\nservices:\n  app:\n    image: app:latest\n"), 0o600))
+	service.ListComposeStacks = func(context.Context) ([]api.Stack, error) {
+		return []api.Stack{{ID: "web", ConfigFiles: composeFile}}, nil
+	}
+	service.MyService = planServices{compose: service.NewComposeService(), store: service.NewAppStoreManagement()}
+
+	restore := func(c echo.Context) error { return (&AppManagement{}).RestoreBeforeUpdate(c, "web") }
+	assert.Equal(t, callAs(t, true, http.MethodPost, "", restore).Code, http.StatusNotFound)
+
+	end, err := service.Begin("web", "backup")
+	assert.NilError(t, err)
+	defer end()
+	assert.Equal(t, callAs(t, true, http.MethodPost, "", restore).Code, http.StatusConflict)
+}
+
+// Going on without a copy of the app's data is the owner's call.
+func TestWithoutCopyIsOwnerOnly(t *testing.T) {
+	without := true
+	update := func(c echo.Context) error {
+		return (&AppManagement{}).UpdateComposeApp(c, "immich", codegen.UpdateComposeAppParams{WithoutCopy: &without})
+	}
+	assert.Equal(t, callAs(t, false, http.MethodPatch, "", update).Code, http.StatusForbidden)
 }

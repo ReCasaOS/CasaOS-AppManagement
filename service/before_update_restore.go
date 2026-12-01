@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -86,9 +87,14 @@ func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateMani
 	// read before the tags go back: the image the app runs now is the one the owner leaves
 	running := serviceImagesRunBy(ctx, cli, a)
 	main := mainService(a)
+	// the ref the app runs now: the copy's To is stale when a later update took no copy
+	left := mainImage(a)
+	if left == "" {
+		left = m.To
+	}
 	leftFrom := ""
-	if id := running[main]; m.To != "" && id != m.Images[main] {
-		leftFrom = rolledBackRef(ctx, cli, m.To, id)
+	if id := running[main]; left != "" && id != m.Images[main] {
+		leftFrom = rolledBackRef(ctx, cli, left, id)
 	}
 
 	if err := service.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
@@ -202,6 +208,14 @@ func CleanBeforeUpdateCopies(ctx context.Context) {
 	installed := make([]string, 0, len(stacks))
 	for _, s := range stacks {
 		installed = append(installed, s.ID)
+	}
+	// an app Docker does not list but whose folder is still there is not gone: its copy stays
+	if entries, err := os.ReadDir(BeforeUpdateRoot); err == nil {
+		for _, e := range entries {
+			if name := e.Name(); !strings.Contains(name, ".") && !appRemoved(name) {
+				installed = append(installed, name)
+			}
+		}
 	}
 	sweepBeforeUpdateCopies(installed)
 
