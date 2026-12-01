@@ -386,6 +386,11 @@ func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gat
 	}
 	RecordAppEvent(a.Name, "updated", before, after, "")
 
+	// an update that took no copy leaves none: a go-back would skip this version and its data
+	if copied == nil {
+		a.dropCopyBehind(ctx)
+	}
+
 	// The update applied. app:update-end is published whether this succeeded or
 	// failed, so without this it says nothing at all and the dashboard has no
 	// success to report -- which is why a finished update used to pass in silence.

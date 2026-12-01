@@ -3280,13 +3280,19 @@ paths:
     get:
       summary: The copy of an app taken before its last update, and room for the next one
       description: |-
-        Owner only. `copy` is absent when the app has no complete copy. `room` measures the
-        copy the next update would take, a walk of the app's data.
+        Owner only. `copy` is absent when the app has no complete copy. `room`, only with
+        `room=true`, measures the copy the next update would take: a walk of the app's data.
       operationId: getBeforeUpdate
       tags:
         - Compose methods
       parameters:
         - $ref: "#/components/parameters/VisibilityApp"
+        - name: room
+          in: query
+          description: Measure the room for the copy the next update would take.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           $ref: "#/components/responses/BeforeUpdateOK"
@@ -4963,7 +4969,6 @@ components:
 
     BeforeUpdate:
       type: object
-      required: [room]
       properties:
         copy:
           $ref: "#/components/schemas/BeforeUpdateCopy"

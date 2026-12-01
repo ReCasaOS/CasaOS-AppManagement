@@ -44,7 +44,7 @@ func TestOnlyTheOwnerSeesOrUsesTheCopy(t *testing.T) {
 	a := &AppManagement{}
 	routes := func(app string) map[string]func(echo.Context) error {
 		return map[string]func(echo.Context) error{
-			"GET copy":         func(c echo.Context) error { return a.GetBeforeUpdate(c, app) },
+			"GET copy":         func(c echo.Context) error { return a.GetBeforeUpdate(c, app, codegen.GetBeforeUpdateParams{}) },
 			"POST restore":     func(c echo.Context) error { return a.RestoreBeforeUpdate(c, app) },
 			"DELETE copy":      func(c echo.Context) error { return a.DeleteBeforeUpdate(c, app) },
 			"GET without copy": func(c echo.Context) error { return a.GetUpdateWithoutCopy(c, app) },
@@ -124,6 +124,14 @@ func TestARestoreAnswersNoCopyAndBusy(t *testing.T) {
 
 	restore := func(c echo.Context) error { return (&AppManagement{}).RestoreBeforeUpdate(c, "web") }
 	assert.Equal(t, callAs(t, true, http.MethodPost, "", restore).Code, http.StatusNotFound)
+
+	// the room is a walk of the app's data: measured only when asked
+	get := func(c echo.Context) error {
+		return (&AppManagement{}).GetBeforeUpdate(c, "web", codegen.GetBeforeUpdateParams{})
+	}
+	answer := callAs(t, true, http.MethodGet, "", get)
+	assert.Equal(t, answer.Code, http.StatusOK)
+	assert.Assert(t, !strings.Contains(answer.Body.String(), `"room"`), answer.Body.String())
 
 	end, err := service.Begin("web", "backup")
 	assert.NilError(t, err)

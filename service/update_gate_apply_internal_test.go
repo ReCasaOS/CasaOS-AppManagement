@@ -41,6 +41,7 @@ type createRecorder struct {
 	calls    []string // "stop", "create next", "create old", "start", in order
 	failNext error    // what a create of the update's definition answers
 	onNext   func()   // what the update's definition does as it is created: writes its data
+	stopErr  error    // what a stop answers
 }
 
 func (c *createRecorder) Create(_ context.Context, project *types.Project, _ api.CreateOptions) error {
@@ -59,7 +60,7 @@ func (c *createRecorder) Create(_ context.Context, project *types.Project, _ api
 func (c *createRecorder) Stop(context.Context, string, api.StopOptions) error {
 	c.stops++
 	c.calls = append(c.calls, "stop")
-	return nil
+	return c.stopErr
 }
 
 func (c *createRecorder) Start(context.Context, string, api.StartOptions) error {

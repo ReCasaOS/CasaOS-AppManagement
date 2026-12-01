@@ -6,8 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/logstore"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/moby/moby/api/types/container"
@@ -223,4 +225,133 @@ func TestGoingBackNamesTheImageTheAppRunsNotTheCopysTo(t *testing.T) {
 	assert.NilError(t, updated.RestoreBeforeUpdate(context.Background()))
 	assert.Equal(t, rolledBackFrom(t, "web"), "app:latest@sha256:aa")
 	_ = r
+}
+
+// updateWithoutCopy applies the rig's update again, under the policy set returns, after an
+// update that took a copy: none is left, nor any tag of it.
+func updateWithoutCopy(t *testing.T, set func(r copyRig) beforeUpdatePolicy) {
+	t.Helper()
+	r, _ := updatedRig(t)
+	was := UpdateWithoutCopyPath
+	UpdateWithoutCopyPath = filepath.Join(t.TempDir(), "update-without-copy.json")
+	t.Cleanup(func() { UpdateWithoutCopyPath = was })
+	withUpdateService(t)
+	assert.NilError(t, os.WriteFile(r.composeFile, []byte(r.oldCompose), 0o600))
+	app, err := LoadComposeAppFromConfigFile("web", r.composeFile)
+	assert.NilError(t, err)
+	r.app = app
+
+	_, err = r.app.applyUpdate(context.Background(), []byte(r.newCompose), true, set(r), false)
+	assert.NilError(t, err)
+
+	_, statErr := os.Stat(beforeUpdateDir("web"))
+	assert.Assert(t, os.IsNotExist(statErr), "the previous copy is still there")
+	for tag := range r.daemon.tags {
+		assert.Assert(t, filepath.Dir(tag) != "recasaos-before-update", "tag %s kept", tag)
+	}
+}
+
+// An update applied without a copy leaves no copy behind: a later go-back would skip it.
+func TestAnUpdateOnTheOwnersListDropsThePreviousCopy(t *testing.T) {
+	updateWithoutCopy(t, func(r copyRig) beforeUpdatePolicy {
+		assert.NilError(t, UpdateWithoutCopy.Set("web", true))
+		return r.app.beforeUpdatePolicy(false)
+	})
+}
+
+func TestAnUpdateWithNoRoomThatGoesOnDropsThePreviousCopy(t *testing.T) {
+	updateWithoutCopy(t, func(copyRig) beforeUpdatePolicy {
+		diskOf = func(string) (string, int64, int64, error) { return "/DATA", 5 << 30, 100 << 30, nil }
+		return copyIfRoom
+	})
+}
+
+// A stop that failed part-way may have put containers down: the app is brought up again.
+func TestAGoBackWhoseStopFailsStartsTheAppAgain(t *testing.T) {
+	r, updated := updatedRig(t)
+	r.compose.stopErr = errors.New("timeout")
+
+	err := updated.RestoreBeforeUpdate(context.Background())
+	assert.ErrorContains(t, err, "timeout")
+	assert.DeepEqual(t, r.compose.calls, []string{"stop", "create next", "start"})
+	assert.Equal(t, r.read(t, r.db), "v2")
+}
+
+// The app the route loaded before the go-back held it may be stale: the one on disk is used.
+func TestAGoBackUsesTheAppOnDisk(t *testing.T) {
+	r, _ := updatedRig(t)
+	moved := filepath.Join(appDataRoot, "web", "moved")
+	assert.NilError(t, os.Rename(filepath.Dir(r.db), moved))
+	assert.NilError(t, os.Symlink(moved, filepath.Dir(r.db)))
+
+	// r.app is the app as it was before the update
+	err := r.app.RestoreBeforeUpdate(context.Background())
+	assert.ErrorContains(t, err, "left alone")
+	assert.DeepEqual(t, r.compose.calls, []string{"stop", "create next", "start"})
+}
+
+// An app with no container: the image its tag points at says the digest.
+func TestAGoBackWithNoContainerNamesTheDigest(t *testing.T) {
+	r, updated := updatedRig(t)
+	r.daemon.containers = nil
+	delete(r.daemon.tags, "sha256:new")
+	r.daemon.digests = map[string][]string{"app:latest": {"app@sha256:aa"}}
+
+	assert.NilError(t, updated.RestoreBeforeUpdate(context.Background()))
+	assert.Equal(t, rolledBackFrom(t, "web"), "app:latest@sha256:aa")
+}
+
+// A put back that fails part-way leaves the app stopped and the night as it was, and says so.
+func TestAGoBackThatFailsPartWayLeavesTheAppStopped(t *testing.T) {
+	r, updated := updatedRig(t)
+	store := openLogs(t)
+	wasCopy := copyTree
+	t.Cleanup(func() { copyTree = wasCopy })
+	copyTree = func(ctx context.Context, src, dst string) error {
+		if dst == filepath.Dir(r.db) {
+			return errors.New("disk full")
+		}
+		return wasCopy(ctx, src, dst)
+	}
+
+	assert.NilError(t, updated.StartRestoreBeforeUpdate(context.Background()))
+	untilIdle(t, "web")
+
+	assert.DeepEqual(t, r.compose.calls, []string{"stop"})
+	assert.Equal(t, rolledBackFrom(t, "web"), "")
+	events, err := store.Events(logstore.EventQuery{Apps: []string{"web"}, Kinds: []string{"went-back-before-update-failed"}})
+	assert.NilError(t, err)
+	assert.Equal(t, len(events), 1)
+	assert.Assert(t, strings.Contains(events[0].Detail, "disk full"), events[0].Detail)
+}
+
+// Docker lists some apps: an installed app it does not list keeps its copy, a mid-swap one too.
+func TestTheStartKeepsTheCopiesOfAppsDockerDoesNotList(t *testing.T) {
+	updatedRig(t)
+	was, wasRemoved := ListComposeStacks, appRemoved
+	t.Cleanup(func() { ListComposeStacks, appRemoved = was, wasRemoved })
+	ListComposeStacks = func(context.Context) ([]api.Stack, error) { return []api.Stack{{ID: "other"}}, nil }
+	appRemoved = func(app string) bool { return app == "gone" }
+	// "mid" stopped in the middle of its swap: only its complete new copy is there
+	for _, app := range []string{"mid", "gone"} {
+		m, err := readBeforeUpdateCopy("web")
+		assert.NilError(t, err)
+		m.App = app
+		text, err := stdjson.Marshal(m)
+		assert.NilError(t, err)
+		dir := beforeUpdateDir(app)
+		if app == "mid" {
+			dir += ".new"
+		}
+		assert.NilError(t, os.MkdirAll(dir, 0o700))
+		assert.NilError(t, os.WriteFile(filepath.Join(dir, beforeUpdateManifestFile), text, 0o600))
+	}
+
+	CleanBeforeUpdateCopies(context.Background())
+
+	for app, kept := range map[string]bool{"web": true, "mid": true, "gone": false} {
+		m, err := readBeforeUpdateCopy(app)
+		assert.NilError(t, err)
+		assert.Equal(t, m != nil, kept, app)
+	}
 }

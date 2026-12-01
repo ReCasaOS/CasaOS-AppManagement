@@ -32,7 +32,7 @@ func ownerApp(ctx echo.Context, app string) (ok bool, err error) {
 }
 
 // GetBeforeUpdate is the app's copy, when one is complete, and whether its next update's fits.
-func (a *AppManagement) GetBeforeUpdate(ctx echo.Context, app codegen.VisibilityApp) error {
+func (a *AppManagement) GetBeforeUpdate(ctx echo.Context, app codegen.VisibilityApp, params codegen.GetBeforeUpdateParams) error {
 	if ok, err := ownerApp(ctx, app); !ok {
 		return err
 	}
@@ -50,7 +50,14 @@ func (a *AppManagement) GetBeforeUpdate(ctx echo.Context, app codegen.Visibility
 	if m != nil {
 		view.Copy = &codegen.BeforeUpdateCopy{TakenAt: m.TakenAt, From: m.From, To: m.To, Bytes: m.Bytes, NotCovered: lo.Ternary(m.NotCovered == nil, []string{}, m.NotCovered)}
 	}
-	view.Room.Fits, view.Room.Bytes = service.BeforeUpdateRoomFor(ctx.Request().Context(), composeApp)
+	// a walk of the app's data: only when asked, just before an update
+	if params.Room != nil && *params.Room {
+		fits, bytes := service.BeforeUpdateRoomFor(ctx.Request().Context(), composeApp)
+		view.Room = &struct {
+			Bytes int64 `json:"bytes"`
+			Fits  bool  `json:"fits"`
+		}{Bytes: bytes, Fits: fits}
+	}
 
 	return ctx.JSON(http.StatusOK, codegen.BeforeUpdateOK{Data: &view})
 }

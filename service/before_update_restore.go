@@ -71,6 +71,11 @@ func (a *ComposeApp) StartRestoreBeforeUpdate(ctx context.Context) error {
 // and starts the old version. Never cut short: an app half put back is worse than none.
 func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateManifest) error {
 	ctx = context.WithoutCancel(ctx)
+	// the app as it is now that it is held: the one the caller loaded may be stale
+	a, err := LoadComposeAppFromConfigFile(a.Name, strings.Join(a.ComposeFiles, ","))
+	if err != nil {
+		return err
+	}
 	service, cli, err := applyDocker()
 	if err != nil {
 		return err
@@ -98,7 +103,12 @@ func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateMani
 	}
 
 	if err := service.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
-		return fmt.Errorf("the app would not stop to go back to the version before its update: %w", err)
+		err = fmt.Errorf("the app would not stop to go back to the version before its update: %w", err)
+		// a stop that failed part-way may have put containers down
+		if upErr := a.up(ctx, service, false); upErr != nil {
+			err = errors.Join(err, upErr)
+		}
+		return err
 	}
 	if err := putBeforeUpdateDataBack(ctx, *m); err != nil {
 		if errors.Is(err, errNothingPutBack) {
@@ -134,22 +144,25 @@ func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateMani
 // digest the registry published the image as, ref alone when it has none. A ref pinned by
 // digest already says it.
 func rolledBackRef(ctx context.Context, cli imageTagger, ref, id string) string {
-	if strings.Contains(ref, "@") || id == "" {
+	if strings.Contains(ref, "@") {
 		return ref
 	}
 	named, err := reference.ParseNormalizedNamed(ref)
 	if err != nil {
 		return ref
 	}
-	inspected, err := cli.ImageInspect(ctx, id)
-	if err != nil {
-		return ref
-	}
-	// read as the night reads it (docker.ContainsDigest): whatever follows the "@"
-	for _, rd := range inspected.RepoDigests {
-		name, digest, found := strings.Cut(rd, "@")
-		if d, err := reference.ParseNormalizedNamed(name); found && err == nil && d.Name() == named.Name() {
-			return ref + "@" + digest
+	// the image the app ran, else the one its tag still points at
+	for _, image := range []string{id, ref} {
+		inspected, err := cli.ImageInspect(ctx, image)
+		if err != nil {
+			continue
+		}
+		// read as the night reads it (docker.ContainsDigest): whatever follows the "@"
+		for _, rd := range inspected.RepoDigests {
+			name, digest, found := strings.Cut(rd, "@")
+			if d, err := reference.ParseNormalizedNamed(name); found && err == nil && d.Name() == named.Name() {
+				return ref + "@" + digest
+			}
 		}
 	}
 
@@ -167,6 +180,25 @@ func setRolledBackFrom(app, from string) {
 	}
 	if err != nil {
 		logger.Error("the night may update again an app its owner went back from", zap.Error(err), zap.String("app", app))
+	}
+}
+
+// dropCopyBehind drops the copy an earlier update left, and its tags. A git app has none.
+func (a *ComposeApp) dropCopyBehind(ctx context.Context) {
+	if m, _ := readBeforeUpdateCopy(a.Name); m == nil {
+		return
+	}
+	if _, err := loadGitApp(a.Name); !errors.Is(err, ErrGitAppNotFound) {
+		return
+	}
+	_, cli, err := applyDocker()
+	if err != nil {
+		logger.Error("the copy of an earlier update is kept: no Docker client", zap.Error(err), zap.String("app", a.Name))
+		return
+	}
+	defer cli.Close()
+	if err := dropBeforeUpdateCopy(ctx, cli, a.Name); err != nil {
+		logger.Error("failed to remove the copy of an earlier update", zap.Error(err), zap.String("app", a.Name))
 	}
 }
 
@@ -212,7 +244,9 @@ func CleanBeforeUpdateCopies(ctx context.Context) {
 	// an app Docker does not list but whose folder is still there is not gone: its copy stays
 	if entries, err := os.ReadDir(BeforeUpdateRoot); err == nil {
 		for _, e := range entries {
-			if name := e.Name(); !strings.Contains(name, ".") && !appRemoved(name) {
+			// a copy left in the middle of its swap is the app's too
+			name := strings.TrimSuffix(strings.TrimSuffix(e.Name(), ".new"), ".old")
+			if !strings.Contains(name, ".") && !appRemoved(name) {
 				installed = append(installed, name)
 			}
 		}
