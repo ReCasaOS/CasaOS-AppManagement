@@ -257,7 +257,7 @@ func (a *ComposeApp) Update(ctx context.Context, skipScan, withoutCopy bool) err
 
 	go func() {
 		defer end()
-		_, _ = a.applyUpdate(ctx, newComposeYAML, !skipScan, a.beforeUpdatePolicy(withoutCopy))
+		_, _ = a.applyUpdate(ctx, newComposeYAML, !skipScan, a.beforeUpdatePolicy(withoutCopy), false)
 	}()
 
 	return nil
@@ -278,7 +278,7 @@ func (a *ComposeApp) UpdateNow(ctx context.Context, withoutCopy bool) (copied *B
 		return nil, err
 	}
 
-	return a.applyUpdate(ctx, newComposeYAML, true, a.beforeUpdatePolicy(withoutCopy))
+	return a.applyUpdate(ctx, newComposeYAML, true, a.beforeUpdatePolicy(withoutCopy), true)
 }
 
 // prepareUpdate is the compose file the update writes, and the context its events
@@ -342,8 +342,9 @@ func (a *ComposeApp) storeComposeAppForUpdate() (*ComposeApp, error) {
 // applyUpdate replaces the app with the compose file given and says so on the
 // bus, begin to end, error included. gate asks the scan module first (update_gate.go);
 // policy says whether the app's data is copied first (before_update_apply.go), and copied is
-// that copy, nil when none was taken.
-func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gate bool, policy beforeUpdatePolicy) (*BeforeUpdateManifest, error) {
+// that copy, nil when none was taken. waited is the night and the update of every app, which
+// say no room for the copy in their run: not an error of the app's.
+func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gate bool, policy beforeUpdatePolicy, waited bool) (*BeforeUpdateManifest, error) {
 	go publishEvent(ctx, common.EventTypeAppUpdateBegin, nil)
 
 	defer publishEvent(ctx, common.EventTypeAppUpdateEnd, nil)
@@ -364,6 +365,10 @@ func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gat
 			})
 
 			logger.Info("update blocked: the new images are worse", zap.Error(err), zap.String("name", a.Name))
+			return nil, err
+		}
+		if waited && errors.Is(err, ErrNoRoomForCopy) {
+			logger.Info("update left: no room for the copy before it", zap.Error(err), zap.String("name", a.Name))
 			return nil, err
 		}
 

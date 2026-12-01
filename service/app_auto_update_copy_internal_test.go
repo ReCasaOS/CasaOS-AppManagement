@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
+	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	units "github.com/docker/go-units"
 	"gotest.tools/v3/assert"
 )
@@ -190,4 +192,22 @@ func awaitUpdateAll(t *testing.T) *codegen.ComposeAppUpdateRun {
 	}
 	t.Fatal("the run never finished")
 	return nil
+}
+
+// The night and the update of every app tell no room in their run: no app:update-error,
+// which the core turns into a failed update.
+func TestNoRoomInAWaitedUpdateIsNotAnError(t *testing.T) {
+	r := newCopyRig(t)
+	diskOf = func(string) (string, int64, int64, error) { return "/DATA", 5 << 30, 100 << 30, nil }
+	withUpdateService(t)
+	heard := hearUpdate(t)
+
+	copied, err := r.app.UpdateNow(common.WithProperties(context.Background(), map[string]string{}), false)
+	assert.Assert(t, errors.Is(err, ErrNoRoomForCopy), "%v", err)
+	assert.Assert(t, copied == nil)
+
+	// the error is published from a goroutine: give it the time to land
+	time.Sleep(100 * time.Millisecond)
+	events := heard(common.EventTypeAppUpdateBegin.Name, common.EventTypeAppUpdateEnd.Name)
+	assert.DeepEqual(t, updateEventNames(events), []string{"app:update-begin", "app:update-end"})
 }
