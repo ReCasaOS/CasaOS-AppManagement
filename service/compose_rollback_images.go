@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -25,6 +28,7 @@ type imageTagger interface {
 	ImageInspect(ctx context.Context, imageID string, inspectOpts ...client.ImageInspectOption) (client.ImageInspectResult, error)
 	ImageTag(ctx context.Context, options client.ImageTagOptions) (client.ImageTagResult, error)
 	ImageRemove(ctx context.Context, imageID string, options client.ImageRemoveOptions) (client.ImageRemoveResult, error)
+	ImageList(ctx context.Context, options client.ImageListOptions) (client.ImageListResult, error)
 }
 
 // imagesRunBy is, for each tag the app names, the image its containers run: not where the
@@ -96,4 +100,56 @@ func usedByAnotherApp(ctx context.Context, cli imageTagger, app, image string) b
 	}
 
 	return false
+}
+
+// beforeUpdateTagPrefix starts every tag that keeps an image the app ran before an update.
+const beforeUpdateTagPrefix = "recasaos-before-update/"
+
+var notInARepoName = regexp.MustCompile(`[^a-z0-9._-]`)
+
+// beforeUpdateTagName makes s fit a repo name: lowercase, with what Docker refuses turned into "-".
+func beforeUpdateTagName(s string) string {
+	return notInARepoName.ReplaceAllString(strings.ToLower(s), "-")
+}
+
+// holdBeforeUpdateImages gives each image the app ran before the update a tag of its own,
+// so that pulling the new image, or pruning, cannot delete it while a copy exists.
+// held maps a name (as imagesRunBy gives it) to an image ID.
+func holdBeforeUpdateImages(ctx context.Context, cli imageTagger, app string, held map[string]string, stamp string) error {
+	var errs []error
+	for name, id := range held {
+		target := beforeUpdateTagPrefix + beforeUpdateTagName(app) + "-" + beforeUpdateTagName(name) + ":" + notInATag.ReplaceAllString(stamp, "-")
+		if _, err := cli.ImageTag(ctx, client.ImageTagOptions{Source: id, Target: target}); err != nil {
+			errs = append(errs, fmt.Errorf("tag %s: %w", target, err))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+var notInATag = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+
+// releaseBeforeUpdateImages removes the tags that hold the app's images. Only the tag
+// goes: an image a container still uses, or another tag still names, stays.
+// shortcut: the prefix is "<app>-", so app "web" also matches the tags of an app named "web-x"; the tag format is fixed by the spec.
+func releaseBeforeUpdateImages(ctx context.Context, cli imageTagger, app string) error {
+	prefix := beforeUpdateTagPrefix + beforeUpdateTagName(app) + "-"
+	listed, err := cli.ImageList(ctx, client.ImageListOptions{Filters: make(client.Filters).Add("reference", prefix+"*")})
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+	for _, img := range listed.Items {
+		for _, tag := range img.RepoTags {
+			if !strings.HasPrefix(tag, prefix) {
+				continue
+			}
+			if _, err := cli.ImageRemove(ctx, tag, client.ImageRemoveOptions{}); err != nil {
+				errs = append(errs, fmt.Errorf("untag %s: %w", tag, err))
+			}
+		}
+	}
+
+	return errors.Join(errs...)
 }

@@ -28,6 +28,8 @@ type BeforeUpdateManifest struct {
 	Entries []BeforeUpdateEntry `json:"entries"`
 	// NotCovered are paths the app uses that the copy does not hold
 	NotCovered []string `json:"not_covered"`
+	// Files are the compose files and the .env, saved under "compose/"
+	Files []BeforeUpdateEntry `json:"files"`
 	Bytes      int64    `json:"bytes"`
 	// Complete is false until every entry has been copied
 	Complete bool `json:"complete"`
