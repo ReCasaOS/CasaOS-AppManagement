@@ -1,0 +1,66 @@
+package service
+
+import (
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// BeforeUpdateRoot is where the copies taken before an update are kept. A var so
+// tests can point it elsewhere.
+var BeforeUpdateRoot = "/DATA/.recasaos/before-update"
+
+// appDataRoot holds the apps' own data folders. A var so tests can change it.
+var appDataRoot = "/DATA/AppData"
+
+// BeforeUpdateManifest says what a copy taken before an update holds and what it
+// left out, so the app can be put back as it was.
+type BeforeUpdateManifest struct {
+	App     string    `json:"app"`
+	TakenAt time.Time `json:"taken_at"`
+	// From and To are the main image before and after the update
+	From string `json:"from"`
+	To   string `json:"to"`
+	// Images maps each service to the ID of the image it ran before
+	Images map[string]string `json:"images"`
+	// Entries are the copies made
+	Entries []BeforeUpdateEntry `json:"entries"`
+	// NotCovered are paths the app uses that the copy does not hold
+	NotCovered []string `json:"not_covered"`
+	Bytes      int64    `json:"bytes"`
+	// Complete is false until every entry has been copied
+	Complete bool `json:"complete"`
+}
+
+// BeforeUpdateEntry is one copied path.
+type BeforeUpdateEntry struct {
+	Path string `json:"path"`
+	// Copy is where it sits in the copy, "data/<n>"
+	Copy string `json:"copy"`
+}
+
+func beforeUpdateDir(app string) string {
+	return filepath.Join(BeforeUpdateRoot, app)
+}
+
+// beforeUpdateEntries splits an app's inventory into what the copy takes (named
+// volumes and the app's own AppData folder) and what it does not (shared folders
+// like Media). Skipped entries are in neither list: the backup skips them too.
+func beforeUpdateEntries(app string, inventory []BackupEntry) (covered, notCovered []BackupEntry) {
+	own := filepath.ToSlash(filepath.Join(appDataRoot, app))
+
+	for _, e := range inventory {
+		if e.Skip != "" {
+			continue
+		}
+
+		// compare whole path elements: /AppData/immich-other is not immich's
+		if e.Kind == BackupKindVolume || e.Path == own || strings.HasPrefix(e.Path, own+"/") {
+			covered = append(covered, e)
+		} else {
+			notCovered = append(notCovered, e)
+		}
+	}
+
+	return covered, notCovered
+}
