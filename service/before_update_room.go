@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"golang.org/x/sys/unix"
 )
@@ -15,14 +14,17 @@ type beforeUpdateRoom struct {
 	Fits bool
 	// Need is the size of everything the copy would hold
 	Need int64
-	// Short names the filesystems that would be left with less than 10 % free
+	// DropOldFirst is true when the copy only fits once the app's old copy is removed
+	DropOldFirst bool
+	// Short names (by mount point) the filesystems that would be left with less than 10 % free
 	Short []string
 }
 
 // checkBeforeUpdateRoom tells whether the entries can be copied while leaving at
 // least 10 % of the disk free. Every entry is written under BeforeUpdateRoot, so the
 // need is summed on that one filesystem. The app's existing copy (oldCopy bytes)
-// is removed once the new one is complete, so it counts as free. An unreadable
+// is replaced only after the new one is complete, so it is dropped first only
+// when the copy does not fit beside it (DropOldFirst). An unreadable
 // size is an error: the caller must treat it as no room.
 func checkBeforeUpdateRoom(
 	entries []BackupEntry,
@@ -44,24 +46,45 @@ func checkBeforeUpdateRoom(
 		return beforeUpdateRoom{}, err
 	}
 
-	room := beforeUpdateRoom{Fits: free+oldCopy-need >= total/10, Need: need}
-	if !room.Fits {
+	room := beforeUpdateRoom{Need: need}
+	switch {
+	case free-need >= total/10:
+		room.Fits = true
+	case free+oldCopy-need >= total/10:
+		room.Fits, room.DropOldFirst = true, true
+	default:
 		room.Short = []string{key}
 	}
 
 	return room, nil
 }
 
+// beforeStat is called before each file of a walk is measured; tests use it to
+// make a file vanish mid-walk.
+var beforeStat = func(string) {}
+
 // dirSize adds up the regular files under path without following symlinks. A
-// path that does not exist counts 0.
+// path that does not exist counts 0; a file that vanishes during the walk (a
+// running app's temp file) is just left out.
 var dirSize = func(path string) (int64, error) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+
 	var sum int64
 	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && p != path {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		if d.Type().IsRegular() {
+			beforeStat(p)
 			info, err := d.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -69,14 +92,11 @@ var dirSize = func(path string) (int64, error) {
 		}
 		return nil
 	})
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
-	}
 
 	return sum, err
 }
 
-// diskOf reports the filesystem holding path (its device id), and its free and
+// diskOf reports the filesystem holding path (the mount point it hangs from), and its free and
 // total bytes. A path that does not exist yet is measured at its nearest existing
 // parent.
 var diskOf = func(path string) (string, int64, int64, error) {
@@ -98,5 +118,15 @@ var diskOf = func(path string) (string, int64, int64, error) {
 
 	bsize := int64(fsStat.Bsize)
 
-	return strconv.FormatUint(uint64(st.Dev), 10), int64(fsStat.Bavail) * bsize, int64(fsStat.Blocks) * bsize, nil
+	// climb to the mount point: the highest parent on the same device
+	mount := path
+	for parent := filepath.Dir(mount); parent != mount; parent = filepath.Dir(mount) {
+		var ps unix.Stat_t
+		if unix.Stat(parent, &ps) != nil || ps.Dev != st.Dev {
+			break
+		}
+		mount = parent
+	}
+
+	return mount, int64(fsStat.Bavail) * bsize, int64(fsStat.Blocks) * bsize, nil
 }
