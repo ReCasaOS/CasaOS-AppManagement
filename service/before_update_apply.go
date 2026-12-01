@@ -85,8 +85,9 @@ func (a *ComposeApp) beforeUpdateCovered(ctx context.Context) (covered, notCover
 			once = append(once, e)
 		}
 	}
+	covered, notCovered = settleBeforeUpdateCovered(a.Name, once, notCovered)
 
-	return once, notCovered, nil
+	return covered, notCovered, nil
 }
 
 // takeCopyBeforeUpdate stops the app and copies its data, when the policy asks for it and
@@ -161,7 +162,7 @@ func (a *ComposeApp) putCopyBackAfterUpdate(ctx context.Context, compose api.Com
 	if err := compose.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
 		return fmt.Errorf("the app's data could not be put back as it was before the update, the new version would not stop: %w", err)
 	}
-	if err := putBeforeUpdateDataBack(ctx, *m); err != nil {
+	if err := putBeforeUpdateDataBack(ctx, a, *m); err != nil {
 		return fmt.Errorf("the app's data could not be put back as it was before the update, the copy is kept: %w", err)
 	}
 	RecordAppEvent(a.Name, "put-back-before-update", m.To, m.From, "")
@@ -172,7 +173,14 @@ func (a *ComposeApp) putCopyBackAfterUpdate(ctx context.Context, compose api.Com
 // beforeUpdateRoom is whether the covered entries fit beside the app's current copy. ctx stops
 // the measure.
 func (a *ComposeApp) beforeUpdateRoom(ctx context.Context, covered []BackupEntry) (beforeUpdateRoom, error) {
-	sizeOf := func(path string) (int64, error) { return dirSize(ctx, path) }
+	// a covered link counts what it leads to, which is what the copy takes
+	sizeOf := func(path string) (int64, error) {
+		real, err := resolveAsFarAsItGoes(path)
+		if err != nil {
+			return 0, err
+		}
+		return dirSize(ctx, real)
+	}
 	oldCopy, _ := sizeOf(beforeUpdateDir(a.Name))
 	return checkBeforeUpdateRoom(covered, oldCopy, sizeOf, diskOf)
 }

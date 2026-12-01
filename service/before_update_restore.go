@@ -39,7 +39,12 @@ func (a *ComposeApp) claimCopyBeforeUpdate() (end func(), m *BeforeUpdateManifes
 	if err != nil {
 		return nil, nil, err
 	}
-	if m, err = readBeforeUpdateCopy(a.Name); err == nil && m == nil {
+	// a backup copying the running app, or the box's restore, only marks it
+	if kind := markedAs(a.Name, "backup", "restore"); kind != "" {
+		end()
+		return nil, nil, ErrAppBusy{App: a.Name, Running: kind}
+	}
+	if m, err = readCheckedBeforeUpdateCopy(a.Name); err == nil && m == nil {
 		err = ErrNoCopyBeforeUpdate
 	}
 	if err != nil {
@@ -125,7 +130,7 @@ func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateMani
 		}
 		return err
 	}
-	if err := putBeforeUpdateDataBack(ctx, *m); err != nil {
+	if err := putBeforeUpdateDataBack(ctx, a, *m); err != nil {
 		if errors.Is(err, errNothingPutBack) {
 			if upErr := a.up(ctx, service, false); upErr != nil {
 				err = errors.Join(err, upErr)
@@ -338,7 +343,10 @@ func CleanBeforeUpdateCopies(ctx context.Context) {
 			}
 		}
 	}
-	sweepBeforeUpdateCopies(installed)
+	// a folder that cannot be listed says nothing of which copies are there: no tag is released
+	if !sweepBeforeUpdateCopies(installed) {
+		return
+	}
 
 	_, cli, err := applyDocker()
 	if err != nil {

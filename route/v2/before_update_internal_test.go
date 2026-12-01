@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
@@ -33,8 +34,9 @@ func callAs(t *testing.T, owner bool, method, body string, route func(echo.Conte
 }
 
 func TestOnlyTheOwnerSeesOrUsesTheCopy(t *testing.T) {
-	wasList, wasRoot := service.UpdateWithoutCopyPath, service.BeforeUpdateRoot
-	t.Cleanup(func() { service.UpdateWithoutCopyPath, service.BeforeUpdateRoot = wasList, wasRoot })
+	wasList, wasRoot, wasSums := service.UpdateWithoutCopyPath, service.BeforeUpdateRoot, service.BeforeUpdateSumRoot
+	t.Cleanup(func() { service.UpdateWithoutCopyPath, service.BeforeUpdateRoot, service.BeforeUpdateSumRoot = wasList, wasRoot, wasSums })
+	service.BeforeUpdateSumRoot = filepath.Join(t.TempDir(), "sums")
 	service.UpdateWithoutCopyPath = filepath.Join(t.TempDir(), "update-without-copy.json")
 	root := t.TempDir()
 	service.BeforeUpdateRoot = filepath.Join(root, "before-update")
@@ -110,11 +112,12 @@ func TestANonOwnersPlanIsNotMeasured(t *testing.T) {
 
 // The go-back answers at once: 404 with no copy, 409 while another operation holds the app.
 func TestARestoreAnswersNoCopyAndBusy(t *testing.T) {
-	wasRoot, previous, wasStacks := service.BeforeUpdateRoot, service.MyService, service.ListComposeStacks
+	wasRoot, previous, wasStacks, wasSums := service.BeforeUpdateRoot, service.MyService, service.ListComposeStacks, service.BeforeUpdateSumRoot
 	t.Cleanup(func() {
-		service.BeforeUpdateRoot, service.MyService, service.ListComposeStacks = wasRoot, previous, wasStacks
+		service.BeforeUpdateRoot, service.MyService, service.ListComposeStacks, service.BeforeUpdateSumRoot = wasRoot, previous, wasStacks, wasSums
 	})
 	service.BeforeUpdateRoot = filepath.Join(t.TempDir(), "before-update")
+	service.BeforeUpdateSumRoot = filepath.Join(t.TempDir(), "sums")
 	composeFile := filepath.Join(t.TempDir(), "docker-compose.yml")
 	assert.NilError(t, os.WriteFile(composeFile, []byte("name: web\nservices:\n  app:\n    image: app:latest\n"), 0o600))
 	service.ListComposeStacks = func(context.Context) ([]api.Stack, error) {
@@ -146,4 +149,29 @@ func TestWithoutCopyIsOwnerOnly(t *testing.T) {
 		return (&AppManagement{}).UpdateComposeApp(c, "immich", codegen.UpdateComposeAppParams{WithoutCopy: &without})
 	}
 	assert.Equal(t, callAs(t, false, http.MethodPatch, "", update).Code, http.StatusForbidden)
+}
+
+// "Without a copy" is the owner's to say, in the update of every app as in the update of one.
+func TestOnlyTheOwnerUpdatesEveryAppWithoutACopy(t *testing.T) {
+	previous, wasStacks := service.MyService, service.ListComposeStacks
+	t.Cleanup(func() { service.MyService, service.ListComposeStacks = previous, wasStacks })
+	service.MyService = planServices{compose: service.NewComposeService(), store: service.NewAppStoreManagement()}
+	service.ListComposeStacks = func(context.Context) ([]api.Stack, error) { return nil, nil }
+	// a run started by the route reads MyService: it ends before the test puts it back
+	t.Cleanup(func() {
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if run := service.CurrentUpdateAllRun(); run == nil || run.FinishedAt != nil {
+				return
+			}
+		}
+	})
+
+	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"ids":["web"],"without_copy":["web"]}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.RemoteAddr = "203.0.113.5:40000"
+	request.Header.Set("user_id", "2")
+	recorder := httptest.NewRecorder()
+	assert.NilError(t, (&AppManagement{}).UpdateComposeApps(echo.New().NewContext(request, recorder)))
+
+	assert.Equal(t, recorder.Code, http.StatusForbidden, recorder.Body.String())
 }

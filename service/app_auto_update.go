@@ -672,7 +672,7 @@ func runAutoUpdates(ctx context.Context, slot, now time.Time) {
 		}
 
 		var blocked []BlockedImage
-		result, message, blocked = autoUpdateOne(ctx, app)
+		result, message, blocked = autoUpdateOne(withNightRolledBack(ctx, current.RolledBackFrom[app]), app)
 		entry.State = result
 		if message != "" {
 			entry.Message = &message

@@ -71,6 +71,11 @@ func (a *AppManagement) UpdateComposeApps(ctx echo.Context) error {
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 	}
 
+	// updating without a copy is the owner's to say, as for one app
+	if len(lo.FromPtr(request.WithoutCopy)) > 0 && !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+
 	run, err := service.StartUpdateAll(request.Ids, lo.FromPtr(request.WithoutCopy), service.UpdateOneForRun)
 	if err != nil {
 		message := err.Error()

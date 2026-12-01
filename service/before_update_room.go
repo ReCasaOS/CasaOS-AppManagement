@@ -120,7 +120,11 @@ var diskOf = func(path string) (string, int64, int64, error) {
 		return "", 0, 0, err
 	}
 
+	// the counts are in fragments: Frsize, when the filesystem gives it, else Bsize
 	bsize := int64(fsStat.Bsize)
+	if fsStat.Frsize != 0 {
+		bsize = int64(fsStat.Frsize)
+	}
 
 	// climb to the mount point: the highest parent on the same device
 	mount := path

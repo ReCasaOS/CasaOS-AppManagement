@@ -154,6 +154,16 @@ func takeBeforeUpdateCopy(
 	if err := os.Rename(tmp, filepath.Join(newDir, beforeUpdateManifestFile)); err != nil {
 		return m, err
 	}
+	// the checksums of the copy's own files, kept outside it; in place once the copy is
+	commitSum, err := stageBeforeUpdateSum(newDir, m)
+	if err != nil {
+		return m, err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(beforeUpdateSumPath(app.Name) + ".new")
+		}
+	}()
 
 	// swap
 	_, statErr := os.Lstat(dir)
@@ -170,6 +180,10 @@ func takeBeforeUpdateCopy(
 		return m, err
 	}
 	_ = os.RemoveAll(oldDir)
+	// a stop before this leaves the copy with checksums that are not its own: it is never used
+	if err := commitSum(); err != nil {
+		return m, err
+	}
 
 	return m, nil
 }
@@ -189,12 +203,17 @@ func readCopyAt(dir, app string) (*BeforeUpdateManifest, error) {
 		return nil, err
 	}
 
+	return parseCopy(text, app), nil
+}
+
+// parseCopy is the manifest in text, nil unless it is app's and complete.
+func parseCopy(text []byte, app string) *BeforeUpdateManifest {
 	var m BeforeUpdateManifest
 	if json.Unmarshal(text, &m) != nil || !m.Complete || m.App != app {
-		return nil, nil
+		return nil
 	}
 
-	return &m, nil
+	return &m
 }
 
 // dockerVolumesRoot is where this box's Docker keeps named volumes: its root dir, which
@@ -349,9 +368,16 @@ func checkBeforeUpdateManifest(ctx context.Context, m BeforeUpdateManifest) erro
 // taken: their contents are emptied, then the copy is written in, and the folder gets
 // the owner and mode the copy saved. A folder that is a symlink stays one: what it points
 // at is filled. Folders the copy does not hold are not touched. The compose files and .env
-// go back where they were.
-func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error {
+// go back where they were, only where the app a has them now. The copy's own files are checked
+// against their checksums first.
+func putBeforeUpdateDataBack(ctx context.Context, a *ComposeApp, m BeforeUpdateManifest) error {
 	dir := beforeUpdateDir(m.App)
+	if err := checkPutBackFiles(a, m); err != nil {
+		return fmt.Errorf("%w: %w", errNothingPutBack, err)
+	}
+	if err := checkBeforeUpdateSum(m, nil); err != nil {
+		return fmt.Errorf("%w: %w", errNothingPutBack, err)
+	}
 	targets, err := beforeUpdateTargets(ctx, m)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errNothingPutBack, err)
@@ -458,10 +484,13 @@ func resolveAsFarAsItGoes(p string) (string, error) {
 	return filepath.Join(parent, filepath.Base(p)), nil
 }
 
-// dropBeforeUpdateCopy removes the app's copy and the tags that hold its images.
+// dropBeforeUpdateCopy removes the app's copy, its checksums and the tags that hold its images.
 func dropBeforeUpdateCopy(ctx context.Context, cli imageTagger, app string) error {
 	m, _ := readBeforeUpdateCopy(app)
 	err := os.RemoveAll(beforeUpdateDir(app))
+	if sumErr := os.Remove(beforeUpdateSumPath(app)); sumErr != nil && !errors.Is(sumErr, fs.ErrNotExist) {
+		err = errors.Join(err, sumErr)
+	}
 	// a tag that stays only holds an image and the next release takes it: it does not fail the drop
 	if cli != nil && m != nil {
 		if relErr := releaseBeforeUpdateImages(ctx, cli, app, m.Stamp); relErr != nil {
@@ -475,12 +504,16 @@ func dropBeforeUpdateCopy(ctx context.Context, cli imageTagger, app string) erro
 // sweepBeforeUpdateCopies removes what a stopped update left (<app>.new, <app>.old), copies
 // that never completed, and copies of apps that are no longer installed. A stop in the
 // middle of the swap leaves no <app>, only complete leftovers: the newer one comes back first.
+// The checksums of copies no longer there go too. listed is false when the copies' folder
+// cannot be read (storage not mounted yet): then nothing is removed.
 // shortcut: the image tags of a gone app stay, the sweep has no daemon; release them where the app is removed.
-func sweepBeforeUpdateCopies(installed []string) {
+func sweepBeforeUpdateCopies(installed []string) (listed bool) {
 	entries, err := os.ReadDir(BeforeUpdateRoot)
 	if err != nil {
-		return
+		logger.Info("the copies before an update cannot be listed: none is swept", zap.Error(err))
+		return false
 	}
+	defer removeBeforeUpdateSums()
 
 	keep := map[string]bool{}
 	for _, a := range installed {
@@ -511,6 +544,8 @@ func sweepBeforeUpdateCopies(installed []string) {
 			}
 		}
 	}
+
+	return true
 }
 
 // beforeUpdateLinkRoots are the storage areas a link inside the app's folder may lead to:

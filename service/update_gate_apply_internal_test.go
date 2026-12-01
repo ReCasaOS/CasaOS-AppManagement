@@ -120,9 +120,10 @@ func newGateRig(t *testing.T, verdict error) *gateRig {
 	publishEvent = func(context.Context, message_bus.EventType, map[string]string) {}
 	// a copy before the update lands in the test's own folder, on a disk with room, and
 	// the folders the box leaves out are the test's own
-	wasRoot, wasDisk, wasExclusions := BeforeUpdateRoot, diskOf, BackupExclusionsPath
-	t.Cleanup(func() { BeforeUpdateRoot, diskOf, BackupExclusionsPath = wasRoot, wasDisk, wasExclusions })
+	wasRoot, wasDisk, wasExclusions, wasSums := BeforeUpdateRoot, diskOf, BackupExclusionsPath, BeforeUpdateSumRoot
+	t.Cleanup(func() { BeforeUpdateRoot, diskOf, BackupExclusionsPath, BeforeUpdateSumRoot = wasRoot, wasDisk, wasExclusions, wasSums })
 	BeforeUpdateRoot = filepath.Join(t.TempDir(), "before-update")
+	BeforeUpdateSumRoot = filepath.Join(t.TempDir(), "sums")
 	diskOf = func(string) (string, int64, int64, error) { return "/DATA", 90 << 30, 100 << 30, nil }
 	BackupExclusionsPath = filepath.Join(t.TempDir(), "exclusions.json")
 

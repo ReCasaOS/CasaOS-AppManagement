@@ -32,8 +32,10 @@ func newCopyFixture(t *testing.T) copyFixture {
 	beforeUpdateLinkRoots = []string{filepath.Join(root, "mnt")}
 	oldVolumes := dockerVolumesRoot
 	dockerVolumesRoot = func(context.Context) (string, error) { return filepath.Join(root, "docker", "volumes"), nil }
+	oldSums := BeforeUpdateSumRoot
+	BeforeUpdateSumRoot = filepath.Join(root, "sums")
 	t.Cleanup(func() {
-		BeforeUpdateRoot, appDataRoot, dockerVolumesRoot, beforeUpdateLinkRoots = old, oldData, oldVolumes, oldLinks
+		BeforeUpdateRoot, appDataRoot, dockerVolumesRoot, beforeUpdateLinkRoots, BeforeUpdateSumRoot = old, oldData, oldVolumes, oldLinks, oldSums
 	})
 
 	f := copyFixture{data: filepath.Join(root, "AppData", "web"), media: filepath.Join(root, "Media")}
@@ -104,7 +106,7 @@ func TestACopyComesBackAsItWas(t *testing.T) {
 	read, err := readBeforeUpdateCopy("web")
 	assert.NilError(t, err)
 	assert.Assert(t, read != nil)
-	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), *read))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), f.app, *read))
 
 	assert.DeepEqual(t, snapshot(t, f.data), before)
 	text, _ := os.ReadFile(f.app.ComposeFiles[0])
@@ -129,6 +131,9 @@ func TestAnInterruptedCopyLeavesThePreviousOne(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Assert(t, m != nil)
 	assert.Equal(t, m.From, "img:1")
+	// the previous copy is still usable: its checksums are its own
+	_, err = readCheckedBeforeUpdateCopy("web")
+	assert.NilError(t, err)
 
 	// what a crash would leave: the sweep removes it
 	assert.NilError(t, os.MkdirAll(beforeUpdateDir("web")+".new", 0o700))
@@ -167,6 +172,10 @@ func TestTheSweepDropsCopiesOfAppsThatAreGone(t *testing.T) {
 	b, _ := readBeforeUpdateCopy("b")
 	assert.Assert(t, a != nil)
 	assert.Assert(t, b == nil)
+	_, err = os.Stat(beforeUpdateSumPath("b"))
+	assert.Assert(t, errors.Is(err, fs.ErrNotExist), "the checksums of a gone app's copy stay")
+	_, err = os.Stat(beforeUpdateSumPath("web"))
+	assert.NilError(t, err)
 }
 
 func TestNotCoveredFoldersAreNeverWritten(t *testing.T) {
@@ -178,7 +187,7 @@ func TestNotCoveredFoldersAreNeverWritten(t *testing.T) {
 	assert.DeepEqual(t, m.NotCovered, []string{f.media})
 
 	assert.NilError(t, os.WriteFile(filepath.Join(f.media, "film.mkv"), []byte("edited"), 0o644))
-	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), f.app, m))
 
 	text, _ := os.ReadFile(filepath.Join(f.media, "film.mkv"))
 	assert.Equal(t, string(text), "edited")
@@ -226,7 +235,7 @@ func TestACoveredSymlinkToAFolderIsCopiedThrough(t *testing.T) {
 
 	assert.NilError(t, os.WriteFile(filepath.Join(real, "a.txt"), []byte("changed"), 0o644))
 	assert.NilError(t, os.WriteFile(filepath.Join(real, "added.txt"), []byte("x"), 0o644))
-	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), f.app, m))
 
 	info, err := os.Lstat(f.data)
 	assert.NilError(t, err)
@@ -243,7 +252,7 @@ func TestAMissingFolderComesBackReadableByOthers(t *testing.T) {
 
 	m, err := take(t, f, false)
 	assert.NilError(t, err)
-	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), f.app, m))
 
 	info, err := os.Stat(f.data)
 	assert.NilError(t, err)
@@ -301,7 +310,7 @@ func TestAManifestPointingOutsideIsRefused(t *testing.T) {
 		m.Files = append([]BeforeUpdateEntry(nil), good.Files...)
 		change(&m)
 
-		assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil, name)
+		assert.Assert(t, putBeforeUpdateDataBack(context.Background(), f.app, m) != nil, name)
 	}
 	text, _ := os.ReadFile(filepath.Join(victim, "keep.txt"))
 	assert.Equal(t, string(text), "keep")
@@ -335,7 +344,7 @@ func TestALinkSwappedAfterTheCopyIsRefused(t *testing.T) {
 	assert.NilError(t, os.Remove(f.data))
 	assert.NilError(t, os.Symlink(b, f.data))
 
-	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), f.app, m) != nil)
 	_, err = os.Stat(filepath.Join(b, "keep.txt"))
 	assert.NilError(t, err)
 }
@@ -362,7 +371,7 @@ func TestACoveredSymlinkToAFileKeepsTheLink(t *testing.T) {
 	assert.NilError(t, err)
 
 	assert.NilError(t, os.WriteFile(filepath.Join(f.data, "real.conf"), []byte("changed"), 0o644))
-	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), f.app, m))
 
 	info, err := os.Lstat(link)
 	assert.NilError(t, err)
@@ -382,7 +391,7 @@ func TestAVolumeUnderACustomRootIsCopiedAndPutBack(t *testing.T) {
 	assert.NilError(t, err)
 
 	assert.NilError(t, os.WriteFile(filepath.Join(vol, "x"), []byte("changed"), 0o644))
-	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), f.app, m))
 
 	text, _ := os.ReadFile(filepath.Join(vol, "x"))
 	assert.Equal(t, string(text), "one")
@@ -405,7 +414,7 @@ func TestALinkToAnotherDiskIsFollowed(t *testing.T) {
 	assert.NilError(t, err)
 
 	assert.NilError(t, os.WriteFile(filepath.Join(disk, "x"), []byte("changed"), 0o644))
-	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), f.app, m))
 
 	text, _ := os.ReadFile(filepath.Join(disk, "x"))
 	assert.Equal(t, string(text), "one")
@@ -456,7 +465,7 @@ func TestALinkToARootOrAParentIsRefused(t *testing.T) {
 		// a manifest that names it anyway (planted before a take that let it pass)
 		m := BeforeUpdateManifest{App: "web", Complete: true, Entries: []BeforeUpdateEntry{{Path: link, Copy: "data/0", Resolved: target}}}
 		assert.NilError(t, os.MkdirAll(filepath.Join(beforeUpdateDir("web"), "data", "0"), 0o755))
-		assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil, "put back: "+name)
+		assert.Assert(t, putBeforeUpdateDataBack(context.Background(), f.app, m) != nil, "put back: "+name)
 		_, err = os.Stat(keep)
 		assert.NilError(t, err, name)
 	}
@@ -466,7 +475,7 @@ func TestALinkToARootOrAParentIsRefused(t *testing.T) {
 	_, err := take(t, f, false)
 	assert.Assert(t, err != nil)
 	m := BeforeUpdateManifest{App: "web", Complete: true, Entries: []BeforeUpdateEntry{{Path: volumes, Copy: "data/0", Resolved: volumes}}}
-	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), f.app, m) != nil)
 	_, err = os.Stat(filepath.Join(volumes, "keep-volumes"))
 	assert.NilError(t, err)
 
@@ -479,7 +488,7 @@ func TestALinkToARootOrAParentIsRefused(t *testing.T) {
 	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: link}}
 	m, err = take(t, f, false)
 	assert.NilError(t, err)
-	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), f.app, m))
 }
 
 func TestALinkMadeWhereNothingWasIsRefused(t *testing.T) {
@@ -494,7 +503,7 @@ func TestALinkMadeWhereNothingWasIsRefused(t *testing.T) {
 	assert.NilError(t, os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("keep"), 0o644))
 	assert.NilError(t, os.Symlink(victim, missing))
 
-	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), f.app, m) != nil)
 	_, err = os.Stat(filepath.Join(victim, "keep.txt"))
 	assert.NilError(t, err)
 }
@@ -511,7 +520,7 @@ func TestALinkThatNoLongerLeadsAnywhereIsRefused(t *testing.T) {
 
 	assert.NilError(t, os.RemoveAll(filepath.Dir(disk))) // the disk is not mounted
 
-	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), f.app, m) != nil)
 	info, err := os.Lstat(link)
 	assert.NilError(t, err)
 	assert.Assert(t, info.Mode()&fs.ModeSymlink != 0)
@@ -534,7 +543,7 @@ func TestALinkIntoDockersOwnStoreIsRefused(t *testing.T) {
 	assert.Assert(t, err != nil)
 	m := BeforeUpdateManifest{App: "web", Complete: true, Entries: []BeforeUpdateEntry{{Path: link, Copy: "data/0", Resolved: store}}}
 	assert.NilError(t, os.MkdirAll(filepath.Join(beforeUpdateDir("web"), "data", "0"), 0o755))
-	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), f.app, m) != nil)
 	_, err = os.Stat(filepath.Join(store, "keep.txt"))
 	assert.NilError(t, err)
 
@@ -544,7 +553,7 @@ func TestALinkIntoDockersOwnStoreIsRefused(t *testing.T) {
 	assert.NilError(t, os.Symlink(vol, link))
 	m, err = take(t, f, false)
 	assert.NilError(t, err)
-	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), f.app, m))
 }
 
 func TestAParentOfAMissingEntryRelinkedIsRefused(t *testing.T) {
@@ -560,7 +569,7 @@ func TestAParentOfAMissingEntryRelinkedIsRefused(t *testing.T) {
 	assert.NilError(t, os.Remove(sub))
 	assert.NilError(t, os.Symlink(victim, sub))
 
-	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), f.app, m) != nil)
 	_, err = os.Lstat(filepath.Join(victim, "missing"))
 	assert.Assert(t, errors.Is(err, fs.ErrNotExist))
 }

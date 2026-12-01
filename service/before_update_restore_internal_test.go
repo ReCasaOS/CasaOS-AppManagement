@@ -154,6 +154,8 @@ func TestAnUninstallDropsTheCopy(t *testing.T) {
 
 	_, statErr := os.Stat(beforeUpdateDir("web"))
 	assert.Assert(t, os.IsNotExist(statErr), "the copy is still there")
+	_, statErr = os.Stat(beforeUpdateSumPath("web"))
+	assert.Assert(t, os.IsNotExist(statErr), "the copy's checksums are still there")
 	for tag := range r.daemon.tags {
 		assert.Assert(t, filepath.Dir(tag) != "recasaos-before-update", "tag %s kept", tag)
 	}
@@ -221,6 +223,10 @@ func TestGoingBackNamesTheImageTheAppRunsNotTheCopysTo(t *testing.T) {
 	text, err := stdjson.Marshal(m)
 	assert.NilError(t, err)
 	assert.NilError(t, os.WriteFile(filepath.Join(beforeUpdateDir("web"), beforeUpdateManifestFile), text, 0o600))
+	// the copy as an update would have taken it: its checksums say this manifest
+	commit, err := stageBeforeUpdateSum(beforeUpdateDir("web"), *m)
+	assert.NilError(t, err)
+	assert.NilError(t, commit())
 
 	assert.NilError(t, updated.RestoreBeforeUpdate(context.Background()))
 	assert.Equal(t, rolledBackFrom(t, "web"), "app:latest@sha256:aa")

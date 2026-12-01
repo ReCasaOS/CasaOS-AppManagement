@@ -272,6 +272,10 @@ func (a *ComposeApp) UpdateNow(ctx context.Context, withoutCopy bool) (copied *B
 		return nil, err
 	}
 	defer end()
+	// the night read its state before: a go-back since, now that the app is held, is seen here
+	if err := checkNightRolledBack(ctx, a.Name); err != nil {
+		return nil, err
+	}
 
 	newComposeYAML, ctx, err := a.prepareUpdate(ctx)
 	if err != nil {

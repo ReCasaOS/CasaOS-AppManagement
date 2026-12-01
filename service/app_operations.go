@@ -271,3 +271,18 @@ func appOperationRunning(app, kind string) bool {
 
 	return appOperations.running[app] == kind || slices.Contains(appOperations.marked[app], kind)
 }
+
+// markedAs is the first of kinds that marks app (see markInProgress), "" when none does. What
+// Begin holds is not a mark.
+func markedAs(app string, kinds ...string) string {
+	appOperations.Lock()
+	defer appOperations.Unlock()
+
+	for _, kind := range kinds {
+		if slices.Contains(appOperations.marked[app], kind) {
+			return kind
+		}
+	}
+
+	return ""
+}
