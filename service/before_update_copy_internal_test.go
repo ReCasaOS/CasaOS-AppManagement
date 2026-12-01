@@ -28,7 +28,9 @@ func newCopyFixture(t *testing.T) copyFixture {
 	BeforeUpdateRoot = filepath.Join(root, "before-update")
 	oldData := appDataRoot
 	appDataRoot = filepath.Join(root, "AppData")
-	t.Cleanup(func() { BeforeUpdateRoot, appDataRoot = old, oldData })
+	oldVolumes := dockerVolumesRoot
+	dockerVolumesRoot = func(context.Context) (string, error) { return filepath.Join(root, "docker", "volumes"), nil }
+	t.Cleanup(func() { BeforeUpdateRoot, appDataRoot, dockerVolumesRoot = old, oldData, oldVolumes })
 
 	f := copyFixture{data: filepath.Join(root, "AppData", "web"), media: filepath.Join(root, "Media")}
 	for _, d := range []string{f.data, f.media, filepath.Join(root, "apps", "web")} {
@@ -151,7 +153,7 @@ func TestTheSweepDropsCopiesOfAppsThatAreGone(t *testing.T) {
 	f := newCopyFixture(t)
 	_, err := take(t, f, false)
 	assert.NilError(t, err)
-	f.app.Name = "b"
+	f.app.Name, f.covered = "b", nil
 	_, err = take(t, f, false)
 	assert.NilError(t, err)
 
@@ -310,4 +312,79 @@ func TestACopyOfAnotherAppIsNotRead(t *testing.T) {
 	m, _ := readBeforeUpdateCopy("other")
 
 	assert.Assert(t, m == nil)
+}
+
+func TestALinkSwappedAfterTheCopyIsRefused(t *testing.T) {
+	f := newCopyFixture(t)
+	disk := filepath.Join(filepath.Dir(f.data), "..", "disk2")
+	a, b := filepath.Join(disk, "a"), filepath.Join(disk, "b")
+	for _, d := range []string{a, b} {
+		assert.NilError(t, os.MkdirAll(d, 0o755))
+	}
+	assert.NilError(t, os.WriteFile(filepath.Join(a, "a.txt"), []byte("one"), 0o644))
+	assert.NilError(t, os.WriteFile(filepath.Join(b, "keep.txt"), []byte("keep"), 0o644))
+	assert.NilError(t, os.Remove(f.data))
+	assert.NilError(t, os.Symlink(a, f.data))
+	m, err := take(t, f, false)
+	assert.NilError(t, err)
+
+	assert.NilError(t, os.Remove(f.data))
+	assert.NilError(t, os.Symlink(b, f.data))
+
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil)
+	_, err = os.Stat(filepath.Join(b, "keep.txt"))
+	assert.NilError(t, err)
+}
+
+func TestATakeRefusesALinkLeavingTheApp(t *testing.T) {
+	f := newCopyFixture(t)
+	out := filepath.Join(filepath.Dir(f.data), "..", "elsewhere")
+	assert.NilError(t, os.MkdirAll(out, 0o755))
+	assert.NilError(t, os.Symlink(out, filepath.Join(f.data, "out")))
+	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: filepath.Join(f.data, "out")}}
+
+	_, err := take(t, f, false)
+
+	assert.ErrorContains(t, err, "not web's")
+}
+
+func TestACoveredSymlinkToAFileKeepsTheLink(t *testing.T) {
+	f := newCopyFixture(t)
+	assert.NilError(t, os.WriteFile(filepath.Join(f.data, "real.conf"), []byte("one"), 0o644))
+	link := filepath.Join(f.data, "conf")
+	assert.NilError(t, os.Symlink("real.conf", link))
+	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: link}}
+	m, err := take(t, f, false)
+	assert.NilError(t, err)
+
+	assert.NilError(t, os.WriteFile(filepath.Join(f.data, "real.conf"), []byte("changed"), 0o644))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+
+	info, err := os.Lstat(link)
+	assert.NilError(t, err)
+	assert.Assert(t, info.Mode()&fs.ModeSymlink != 0)
+	text, _ := os.ReadFile(filepath.Join(f.data, "real.conf"))
+	assert.Equal(t, string(text), "one")
+}
+
+func TestAVolumeUnderACustomRootIsCopiedAndPutBack(t *testing.T) {
+	f := newCopyFixture(t)
+	root, _ := dockerVolumesRoot(context.Background())
+	vol := filepath.Join(root, "web_db", "_data")
+	assert.NilError(t, os.MkdirAll(vol, 0o755))
+	assert.NilError(t, os.WriteFile(filepath.Join(vol, "x"), []byte("one"), 0o644))
+	f.covered = []BackupEntry{{Kind: BackupKindVolume, Path: vol}}
+	m, err := take(t, f, false)
+	assert.NilError(t, err)
+
+	assert.NilError(t, os.WriteFile(filepath.Join(vol, "x"), []byte("changed"), 0o644))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+
+	text, _ := os.ReadFile(filepath.Join(vol, "x"))
+	assert.Equal(t, string(text), "one")
+
+	// a volume outside the daemon's root is refused at take, not at rollback
+	f.covered = []BackupEntry{{Kind: BackupKindVolume, Path: "/var/lib/other/web_db/_data"}}
+	_, err = take(t, f, false)
+	assert.ErrorContains(t, err, "not web's")
 }

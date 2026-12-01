@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"github.com/moby/moby/client"
 	"go.uber.org/zap"
 )
 
@@ -79,14 +80,23 @@ func takeBeforeUpdateCopy(
 
 	m = BeforeUpdateManifest{App: app.Name, TakenAt: backupClock(), From: from, To: to, Images: images}
 	m.Stamp = m.TakenAt.UTC().Format("20060102T150405.000Z")
+	roots := &beforeUpdateRoots{app: app.Name}
 	for i, e := range covered {
 		if e.Path == "" {
 			continue
 		}
 		rel := fmt.Sprintf("data/%d", i)
 		var size int64
-		// the folder a link points at is what is copied and measured
+		if err := roots.check(ctx, e.Path); err != nil {
+			return m, err
+		}
+		// the folder a link points at is what is copied and measured, if it is still the app's
 		real, statErr := filepath.EvalSymlinks(e.Path)
+		if statErr == nil {
+			if err := roots.check(ctx, real); err != nil {
+				return m, err
+			}
+		}
 		switch {
 		case statErr == nil:
 			if err := copyTree(ctx, real, filepath.Join(newDir, rel)); err != nil {
@@ -104,7 +114,7 @@ func takeBeforeUpdateCopy(
 			return m, statErr
 		}
 		m.Bytes += size
-		m.Entries = append(m.Entries, BeforeUpdateEntry{Path: e.Path, Copy: rel})
+		m.Entries = append(m.Entries, BeforeUpdateEntry{Path: e.Path, Copy: rel, Resolved: real})
 	}
 	for _, e := range notCovered {
 		m.NotCovered = append(m.NotCovered, e.Path)
@@ -179,23 +189,89 @@ func readCopyAt(dir, app string) (*BeforeUpdateManifest, error) {
 	return &m, nil
 }
 
-// dockerVolumesRoot is where Docker keeps named volumes. A var so tests can change it.
-var dockerVolumesRoot = "/var/lib/docker/volumes"
+// dockerVolumesRoot is where this box's Docker keeps named volumes: its root dir, which
+// can be moved, plus "volumes". A var so tests can change it.
+var dockerVolumesRoot = func(ctx context.Context) (string, error) {
+	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	if err != nil {
+		return "", err
+	}
+	defer cli.Close()
+
+	info, err := cli.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		return "", err
+	}
+	if info.Info.DockerRootDir == "" {
+		return "", errors.New("the daemon does not say where it keeps its data")
+	}
+
+	return filepath.Join(info.Info.DockerRootDir, "volumes"), nil
+}
+
+// beforeUpdateRoots says which paths are an app's: its data folder and the Docker
+// volumes, each as written and as its links resolve. The daemon is asked only when a
+// path is not under the data folder.
+type beforeUpdateRoots struct {
+	app     string
+	own     []string
+	volumes []string
+	asked   bool
+}
+
+func (r *beforeUpdateRoots) check(ctx context.Context, p string) error {
+	if r.own == nil {
+		own := path.Join(filepath.ToSlash(appDataRoot), r.app)
+		r.own = []string{own}
+		if real, err := filepath.EvalSymlinks(own); err == nil {
+			r.own = append(r.own, filepath.ToSlash(real))
+		}
+	}
+
+	p = path.Clean(filepath.ToSlash(p))
+	if under(p, r.own) {
+		return nil
+	}
+	if !r.asked {
+		root, err := dockerVolumesRoot(ctx)
+		if err != nil {
+			return fmt.Errorf("cannot tell where Docker keeps its volumes: %w", err)
+		}
+		r.volumes = []string{path.Clean(filepath.ToSlash(root))}
+		if real, err := filepath.EvalSymlinks(root); err == nil {
+			r.volumes = append(r.volumes, filepath.ToSlash(real))
+		}
+		r.asked = true
+	}
+	if under(p, r.volumes) {
+		return nil
+	}
+
+	return fmt.Errorf("copy names a path that is not %s's: %q", r.app, p)
+}
+
+func under(p string, roots []string) bool {
+	for _, r := range roots {
+		if p == r || strings.HasPrefix(p, r+"/") {
+			return true
+		}
+	}
+
+	return false
+}
 
 // checkBeforeUpdateManifest refuses a manifest that would make a put back write or empty
 // something that is not the app's: a copy path that leaves the copy, an entry outside the
 // app's data folder and the Docker volumes, a compose file given by a relative path.
-func checkBeforeUpdateManifest(m BeforeUpdateManifest) error {
+func checkBeforeUpdateManifest(ctx context.Context, m BeforeUpdateManifest) error {
 	if m.App == "" || m.App == "." || m.App == ".." || m.App != filepath.Base(m.App) {
 		return fmt.Errorf("copy of an app with a name it cannot have: %q", m.App)
 	}
 
-	own := path.Join(filepath.ToSlash(appDataRoot), m.App)
-	volumes := path.Clean(filepath.ToSlash(dockerVolumesRoot)) + "/"
+	roots := &beforeUpdateRoots{app: m.App}
 	for _, e := range m.Entries {
-		p := path.Clean(filepath.ToSlash(e.Path))
-		if p != own && !strings.HasPrefix(p, own+"/") && !strings.HasPrefix(p, volumes) {
-			return fmt.Errorf("copy names a path that is not %s's: %q", m.App, e.Path)
+		if err := roots.check(ctx, e.Path); err != nil {
+			return err
 		}
 		if !filepath.IsLocal(e.Copy) {
 			return fmt.Errorf("copy names a place outside itself: %q", e.Copy)
@@ -216,13 +292,38 @@ func checkBeforeUpdateManifest(m BeforeUpdateManifest) error {
 // at is filled. Folders the copy does not hold are not touched. The compose files and .env
 // go back where they were.
 func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error {
-	if err := checkBeforeUpdateManifest(m); err != nil {
+	if err := checkBeforeUpdateManifest(ctx, m); err != nil {
 		return err
 	}
 	dir := beforeUpdateDir(m.App)
 
-	for _, e := range m.Entries {
-		target := filepath.Clean(e.Path)
+	// every target is settled before the first one is touched: a link swapped since the
+	// copy was taken (by a container that mounts a parent folder) must empty nothing
+	roots := &beforeUpdateRoots{app: m.App}
+	targets := make([]string, len(m.Entries))
+	for i, e := range m.Entries {
+		targets[i] = filepath.Clean(e.Path)
+		real, err := filepath.EvalSymlinks(targets[i])
+		switch {
+		case err == nil:
+			if e.Resolved != "" && real != e.Resolved {
+				return fmt.Errorf("%q now leads to %q, not %q: it is left alone", e.Path, real, e.Resolved)
+			}
+			if err := roots.check(ctx, real); err != nil {
+				return err
+			}
+			targets[i] = real
+		case !errors.Is(err, fs.ErrNotExist):
+			return err
+		}
+		// a link that leads to "/" must never be emptied
+		if !filepath.IsAbs(targets[i]) || filepath.Dir(targets[i]) == targets[i] {
+			return fmt.Errorf("copy names a path it must not empty: %q", e.Path)
+		}
+	}
+
+	for i, e := range m.Entries {
+		target := targets[i]
 		src := filepath.Join(dir, e.Copy)
 
 		info, err := os.Lstat(src)
@@ -230,15 +331,6 @@ func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error 
 			return err
 		}
 		if info.IsDir() {
-			if real, err := filepath.EvalSymlinks(target); err == nil {
-				target = real
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-			// a link that leads to "/" must never be emptied
-			if !filepath.IsAbs(target) || filepath.Dir(target) == target {
-				return fmt.Errorf("copy names a path it must not empty: %q", e.Path)
-			}
 			if old, err := os.Lstat(target); err == nil && !old.IsDir() {
 				if err := os.Remove(target); err != nil {
 					return err

@@ -139,7 +139,7 @@ func holdBeforeUpdateImages(ctx context.Context, cli imageTagger, app string, he
 		if service == "" || service[0] == '.' || service[0] == '-' { // a tag cannot start with those
 			service = "_" + service
 		}
-		if room := 128 - len(stamp) - 1; len(service) > room { // a tag is 128 characters at most
+		if room := max(128-len(stamp)-1, 1); len(service) > room { // a tag is 128 characters at most
 			service = service[:room]
 		}
 

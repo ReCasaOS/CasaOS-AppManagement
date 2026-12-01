@@ -27,9 +27,9 @@ type BeforeUpdateManifest struct {
 	// Entries are the copies made
 	Entries []BeforeUpdateEntry `json:"entries"`
 	// NotCovered are paths the app uses that the copy does not hold
+	NotCovered []string `json:"not_covered"`
 	// Stamp names the copy in the tags of its images, "<app>:<service>-<stamp>"
 	Stamp string `json:"stamp"`
-	NotCovered []string `json:"not_covered"`
 	// Files are the compose files and the .env, saved under "compose/"
 	Files []BeforeUpdateEntry `json:"files"`
 	Bytes      int64    `json:"bytes"`
@@ -42,6 +42,9 @@ type BeforeUpdateEntry struct {
 	Path string `json:"path"`
 	// Copy is where it sits in the copy, "data/<n>"
 	Copy string `json:"copy"`
+	// Resolved is where Path led when the copy was taken (it may be a symlink): a put back
+	// that finds it leading elsewhere writes nothing
+	Resolved string `json:"resolved,omitempty"`
 }
 
 func beforeUpdateDir(app string) string {
