@@ -27,6 +27,8 @@ type BeforeUpdateManifest struct {
 	// Entries are the copies made
 	Entries []BeforeUpdateEntry `json:"entries"`
 	// NotCovered are paths the app uses that the copy does not hold
+	// Stamp names the copy in the tags of its images, "<app>:<service>-<stamp>"
+	Stamp string `json:"stamp"`
 	NotCovered []string `json:"not_covered"`
 	// Files are the compose files and the .env, saved under "compose/"
 	Files []BeforeUpdateEntry `json:"files"`

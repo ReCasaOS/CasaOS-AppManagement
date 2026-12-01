@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -20,7 +21,8 @@ const beforeUpdateManifestFile = "manifest.json"
 // filesystem can. A directory is copied as its contents into dst; a file as dst itself.
 // A var so tests can make it fail.
 var copyTree = func(ctx context.Context, src, dst string) error {
-	info, err := os.Lstat(src)
+	// Stat, not Lstat: a symlink to a folder is copied through, its contents are the data
+	info, err := os.Stat(src)
 	if err != nil {
 		return err
 	}
@@ -76,26 +78,30 @@ func takeBeforeUpdateCopy(
 	}
 
 	m = BeforeUpdateManifest{App: app.Name, TakenAt: backupClock(), From: from, To: to, Images: images}
+	m.Stamp = m.TakenAt.UTC().Format("20060102T150405.000Z")
 	for i, e := range covered {
 		if e.Path == "" {
 			continue
 		}
 		rel := fmt.Sprintf("data/%d", i)
-		if _, statErr := os.Lstat(e.Path); statErr == nil {
-			if err := copyTree(ctx, e.Path, filepath.Join(newDir, rel)); err != nil {
+		var size int64
+		// the folder a link points at is what is copied and measured
+		real, statErr := filepath.EvalSymlinks(e.Path)
+		switch {
+		case statErr == nil:
+			if err := copyTree(ctx, real, filepath.Join(newDir, rel)); err != nil {
 				return m, err
 			}
-		} else if errors.Is(statErr, fs.ErrNotExist) {
-			// nothing there yet: putting back will leave an empty folder
-			if err := os.MkdirAll(filepath.Join(newDir, rel), 0o700); err != nil {
+			if size, err = dirSize(real); err != nil {
 				return m, err
 			}
-		} else {
+		case errors.Is(statErr, fs.ErrNotExist):
+			// nothing there yet: putting back will leave an empty folder, as a folder is made
+			if err := os.MkdirAll(filepath.Join(newDir, rel), 0o755); err != nil {
+				return m, err
+			}
+		default:
 			return m, statErr
-		}
-		size, err := dirSize(e.Path)
-		if err != nil {
-			return m, err
 		}
 		m.Bytes += size
 		m.Entries = append(m.Entries, BeforeUpdateEntry{Path: e.Path, Copy: rel})
@@ -141,7 +147,7 @@ func takeBeforeUpdateCopy(
 	}
 	if err := os.Rename(newDir, dir); err != nil {
 		if hadOld {
-			_ = os.Rename(oldDir, dir)
+			err = errors.Join(err, os.Rename(oldDir, dir))
 		}
 		return m, err
 	}
@@ -152,7 +158,12 @@ func takeBeforeUpdateCopy(
 
 // readBeforeUpdateCopy gives the app's copy; nil, nil when there is none or it is not complete.
 func readBeforeUpdateCopy(app string) (*BeforeUpdateManifest, error) {
-	text, err := os.ReadFile(filepath.Join(beforeUpdateDir(app), beforeUpdateManifestFile))
+	return readCopyAt(beforeUpdateDir(app), app)
+}
+
+// readCopyAt reads the copy kept in dir, which must be the app's own and complete.
+func readCopyAt(dir, app string) (*BeforeUpdateManifest, error) {
+	text, err := os.ReadFile(filepath.Join(dir, beforeUpdateManifestFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -161,26 +172,57 @@ func readBeforeUpdateCopy(app string) (*BeforeUpdateManifest, error) {
 	}
 
 	var m BeforeUpdateManifest
-	if json.Unmarshal(text, &m) != nil || !m.Complete {
+	if json.Unmarshal(text, &m) != nil || !m.Complete || m.App != app {
 		return nil, nil
 	}
 
 	return &m, nil
 }
 
+// dockerVolumesRoot is where Docker keeps named volumes. A var so tests can change it.
+var dockerVolumesRoot = "/var/lib/docker/volumes"
+
+// checkBeforeUpdateManifest refuses a manifest that would make a put back write or empty
+// something that is not the app's: a copy path that leaves the copy, an entry outside the
+// app's data folder and the Docker volumes, a compose file given by a relative path.
+func checkBeforeUpdateManifest(m BeforeUpdateManifest) error {
+	if m.App == "" || m.App == "." || m.App == ".." || m.App != filepath.Base(m.App) {
+		return fmt.Errorf("copy of an app with a name it cannot have: %q", m.App)
+	}
+
+	own := path.Join(filepath.ToSlash(appDataRoot), m.App)
+	volumes := path.Clean(filepath.ToSlash(dockerVolumesRoot)) + "/"
+	for _, e := range m.Entries {
+		p := path.Clean(filepath.ToSlash(e.Path))
+		if p != own && !strings.HasPrefix(p, own+"/") && !strings.HasPrefix(p, volumes) {
+			return fmt.Errorf("copy names a path that is not %s's: %q", m.App, e.Path)
+		}
+		if !filepath.IsLocal(e.Copy) {
+			return fmt.Errorf("copy names a place outside itself: %q", e.Copy)
+		}
+	}
+	for _, f := range m.Files {
+		if !filepath.IsAbs(f.Path) || !filepath.IsLocal(f.Copy) {
+			return fmt.Errorf("copy names a file it cannot put back: %q from %q", f.Path, f.Copy)
+		}
+	}
+
+	return nil
+}
+
 // putBeforeUpdateDataBack makes the covered folders what they were when the copy was
-// taken: their contents (not the folder itself, which keeps its owner and mode) are
-// emptied, then the copy is written in. Folders the copy does not hold are not touched.
-// The compose files and .env go back where they were.
+// taken: their contents are emptied, then the copy is written in, and the folder gets
+// the owner and mode the copy saved. A folder that is a symlink stays one: what it points
+// at is filled. Folders the copy does not hold are not touched. The compose files and .env
+// go back where they were.
 func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error {
+	if err := checkBeforeUpdateManifest(m); err != nil {
+		return err
+	}
 	dir := beforeUpdateDir(m.App)
 
 	for _, e := range m.Entries {
 		target := filepath.Clean(e.Path)
-		// a manifest naming "/" or a relative path must never empty anything
-		if !filepath.IsAbs(target) || filepath.Dir(target) == target {
-			return fmt.Errorf("copy names a path it must not empty: %q", e.Path)
-		}
 		src := filepath.Join(dir, e.Copy)
 
 		info, err := os.Lstat(src)
@@ -188,6 +230,15 @@ func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error 
 			return err
 		}
 		if info.IsDir() {
+			if real, err := filepath.EvalSymlinks(target); err == nil {
+				target = real
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			// a link that leads to "/" must never be emptied
+			if !filepath.IsAbs(target) || filepath.Dir(target) == target {
+				return fmt.Errorf("copy names a path it must not empty: %q", e.Path)
+			}
 			if old, err := os.Lstat(target); err == nil && !old.IsDir() {
 				if err := os.Remove(target); err != nil {
 					return err
@@ -232,10 +283,11 @@ func emptyDir(dir string) error {
 
 // dropBeforeUpdateCopy removes the app's copy and the tags that hold its images.
 func dropBeforeUpdateCopy(ctx context.Context, cli imageTagger, app string) error {
+	m, _ := readBeforeUpdateCopy(app)
 	err := os.RemoveAll(beforeUpdateDir(app))
 	// a tag that stays only holds an image and the next release takes it: it does not fail the drop
-	if cli != nil {
-		if relErr := releaseBeforeUpdateImages(ctx, cli, app); relErr != nil {
+	if cli != nil && m != nil {
+		if relErr := releaseBeforeUpdateImages(ctx, cli, app, m.Stamp); relErr != nil {
 			logger.Error("failed to release the image tags of a copy", zap.Error(relErr), zap.String("app", app))
 		}
 	}
@@ -244,7 +296,8 @@ func dropBeforeUpdateCopy(ctx context.Context, cli imageTagger, app string) erro
 }
 
 // sweepBeforeUpdateCopies removes what a stopped update left (<app>.new, <app>.old), copies
-// that never completed, and copies of apps that are no longer installed.
+// that never completed, and copies of apps that are no longer installed. A stop in the
+// middle of the swap leaves no <app>, only complete leftovers: the newer one comes back first.
 // shortcut: the image tags of a gone app stay, the sweep has no daemon; release them where the app is removed.
 func sweepBeforeUpdateCopies(installed []string) {
 	entries, err := os.ReadDir(BeforeUpdateRoot)
@@ -255,6 +308,16 @@ func sweepBeforeUpdateCopies(installed []string) {
 	keep := map[string]bool{}
 	for _, a := range installed {
 		keep[a] = true
+
+		dir := beforeUpdateDir(a)
+		if _, err := os.Lstat(dir); err == nil {
+			continue
+		}
+		for _, leftover := range []string{dir + ".new", dir + ".old"} {
+			if m, _ := readCopyAt(leftover, a); m != nil && os.Rename(leftover, dir) == nil {
+				break
+			}
+		}
 	}
 
 	for _, e := range entries {

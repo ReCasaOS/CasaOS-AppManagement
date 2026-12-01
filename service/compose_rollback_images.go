@@ -102,23 +102,48 @@ func usedByAnotherApp(ctx context.Context, cli imageTagger, app, image string) b
 	return false
 }
 
-// beforeUpdateTagPrefix starts every tag that keeps an image the app ran before an update.
-const beforeUpdateTagPrefix = "recasaos-before-update/"
+// beforeUpdateRepoRoot starts the repository of every tag that keeps an image the app ran
+// before an update: one repository per app, "<root><app>", and a tag "<service>-<stamp>".
+const beforeUpdateRepoRoot = "recasaos-before-update/"
 
-var notInARepoName = regexp.MustCompile(`[^a-z0-9._-]`)
+var (
+	validRepoName  = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+	notInARepoName = regexp.MustCompile(`[^a-z0-9]+`)
+	notInATag      = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
+)
 
-// beforeUpdateTagName makes s fit a repo name: lowercase, with what Docker refuses turned into "-".
-func beforeUpdateTagName(s string) string {
-	return notInARepoName.ReplaceAllString(strings.ToLower(s), "-")
+// beforeUpdateRepo is the repository of an app's held images. A compose project name
+// already fits; anything else is lowercased and its other characters become "-" (two
+// names can then share a repository, the stamp still tells the copies apart).
+func beforeUpdateRepo(app string) string {
+	if validRepoName.MatchString(app) {
+		return beforeUpdateRepoRoot + app
+	}
+	name := strings.Trim(notInARepoName.ReplaceAllString(strings.ToLower(app), "-"), "-")
+	if name == "" {
+		name = "app"
+	}
+
+	return beforeUpdateRepoRoot + name
 }
 
 // holdBeforeUpdateImages gives each image the app ran before the update a tag of its own,
 // so that pulling the new image, or pruning, cannot delete it while a copy exists.
-// held maps a name (as imagesRunBy gives it) to an image ID.
+// held maps a SERVICE name to an image ID; stamp is the copy's (BeforeUpdateManifest.Stamp).
 func holdBeforeUpdateImages(ctx context.Context, cli imageTagger, app string, held map[string]string, stamp string) error {
+	stamp = notInATag.ReplaceAllString(stamp, "-")
+
 	var errs []error
-	for name, id := range held {
-		target := beforeUpdateTagPrefix + beforeUpdateTagName(app) + "-" + beforeUpdateTagName(name) + ":" + notInATag.ReplaceAllString(stamp, "-")
+	for service, id := range held {
+		service = notInATag.ReplaceAllString(service, "-")
+		if service == "" || service[0] == '.' || service[0] == '-' { // a tag cannot start with those
+			service = "_" + service
+		}
+		if room := 128 - len(stamp) - 1; len(service) > room { // a tag is 128 characters at most
+			service = service[:room]
+		}
+
+		target := beforeUpdateRepo(app) + ":" + service + "-" + stamp
 		if _, err := cli.ImageTag(ctx, client.ImageTagOptions{Source: id, Target: target}); err != nil {
 			errs = append(errs, fmt.Errorf("tag %s: %w", target, err))
 		}
@@ -127,14 +152,13 @@ func holdBeforeUpdateImages(ctx context.Context, cli imageTagger, app string, he
 	return errors.Join(errs...)
 }
 
-var notInATag = regexp.MustCompile(`[^A-Za-z0-9._-]`)
-
-// releaseBeforeUpdateImages removes the tags that hold the app's images. Only the tag
-// goes: an image a container still uses, or another tag still names, stays.
-// shortcut: the prefix is "<app>-", so app "web" also matches the tags of an app named "web-x"; the tag format is fixed by the spec.
-func releaseBeforeUpdateImages(ctx context.Context, cli imageTagger, app string) error {
-	prefix := beforeUpdateTagPrefix + beforeUpdateTagName(app) + "-"
-	listed, err := cli.ImageList(ctx, client.ImageListOptions{Filters: make(client.Filters).Add("reference", prefix+"*")})
+// releaseBeforeUpdateImages removes the tags that hold the images of one copy: those of
+// the app's repository that end with its stamp. Only the tag goes: an image a container
+// still uses, or another tag still names, stays.
+func releaseBeforeUpdateImages(ctx context.Context, cli imageTagger, app, stamp string) error {
+	repo := beforeUpdateRepo(app) + ":"
+	suffix := "-" + notInATag.ReplaceAllString(stamp, "-")
+	listed, err := cli.ImageList(ctx, client.ImageListOptions{Filters: make(client.Filters).Add("reference", repo+"*")})
 	if err != nil {
 		return err
 	}
@@ -142,7 +166,7 @@ func releaseBeforeUpdateImages(ctx context.Context, cli imageTagger, app string)
 	var errs []error
 	for _, img := range listed.Items {
 		for _, tag := range img.RepoTags {
-			if !strings.HasPrefix(tag, prefix) {
+			if !strings.HasPrefix(tag, repo) || !strings.HasSuffix(tag, suffix) {
 				continue
 			}
 			if _, err := cli.ImageRemove(ctx, tag, client.ImageRemoveOptions{}); err != nil {

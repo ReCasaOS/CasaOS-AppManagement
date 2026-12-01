@@ -26,7 +26,9 @@ func newCopyFixture(t *testing.T) copyFixture {
 	root := t.TempDir()
 	old := BeforeUpdateRoot
 	BeforeUpdateRoot = filepath.Join(root, "before-update")
-	t.Cleanup(func() { BeforeUpdateRoot = old })
+	oldData := appDataRoot
+	appDataRoot = filepath.Join(root, "AppData")
+	t.Cleanup(func() { BeforeUpdateRoot, appDataRoot = old, oldData })
 
 	f := copyFixture{data: filepath.Join(root, "AppData", "web"), media: filepath.Join(root, "Media")}
 	for _, d := range []string{f.data, f.media, filepath.Join(root, "apps", "web")} {
@@ -179,16 +181,17 @@ func TestNotCoveredFoldersAreNeverWritten(t *testing.T) {
 func TestDropOldFirstRemovesThePreviousCopyBeforeWriting(t *testing.T) {
 	f := newCopyFixture(t)
 	assert.NilError(t, os.WriteFile(filepath.Join(f.data, "a.txt"), []byte("one"), 0o644))
-	_, err := take(t, f, false)
+	first, err := take(t, f, false)
 	assert.NilError(t, err)
-	daemon := &fakeTagger{tags: map[string]string{"recasaos-before-update/web-web:old": "sha256:old"}}
+	oldTag := "recasaos-before-update/web:web-" + first.Stamp
+	daemon := &fakeTagger{tags: map[string]string{oldTag: "sha256:old"}}
 
 	var oldThere, tagThere bool
 	real := copyTree
 	copyTree = func(ctx context.Context, src, dst string) error {
 		_, statErr := os.Stat(beforeUpdateDir("web"))
 		oldThere = statErr == nil
-		_, tagThere = daemon.tags["recasaos-before-update/web-web:old"]
+		_, tagThere = daemon.tags[oldTag]
 
 		return real(ctx, src, dst)
 	}
@@ -201,4 +204,110 @@ func TestDropOldFirstRemovesThePreviousCopyBeforeWriting(t *testing.T) {
 	read, _ := readBeforeUpdateCopy("web")
 	assert.Equal(t, read.From, m.From)
 	assert.Equal(t, read.From, "img:2")
+}
+
+func TestACoveredSymlinkToAFolderIsCopiedThrough(t *testing.T) {
+	f := newCopyFixture(t)
+	real := filepath.Join(filepath.Dir(f.data), "..", "disk2", "web")
+	assert.NilError(t, os.MkdirAll(real, 0o755))
+	assert.NilError(t, os.WriteFile(filepath.Join(real, "a.txt"), []byte("one"), 0o644))
+	assert.NilError(t, os.Remove(f.data))
+	assert.NilError(t, os.Symlink(real, f.data))
+
+	m, err := take(t, f, false)
+	assert.NilError(t, err)
+	assert.Equal(t, m.Bytes, int64(3))
+
+	assert.NilError(t, os.WriteFile(filepath.Join(real, "a.txt"), []byte("changed"), 0o644))
+	assert.NilError(t, os.WriteFile(filepath.Join(real, "added.txt"), []byte("x"), 0o644))
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+
+	info, err := os.Lstat(f.data)
+	assert.NilError(t, err)
+	assert.Assert(t, info.Mode()&fs.ModeSymlink != 0)
+	text, _ := os.ReadFile(filepath.Join(real, "a.txt"))
+	assert.Equal(t, string(text), "one")
+	_, err = os.Stat(filepath.Join(real, "added.txt"))
+	assert.Assert(t, errors.Is(err, fs.ErrNotExist))
+}
+
+func TestAMissingFolderComesBackReadableByOthers(t *testing.T) {
+	f := newCopyFixture(t)
+	assert.NilError(t, os.RemoveAll(f.data))
+
+	m, err := take(t, f, false)
+	assert.NilError(t, err)
+	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), m))
+
+	info, err := os.Stat(f.data)
+	assert.NilError(t, err)
+	assert.Equal(t, info.Mode().Perm(), os.FileMode(0o755))
+}
+
+// both complete, no <app>: a stop between the two renames of the swap
+func TestTheSweepKeepsACompleteCopyLeftByASwap(t *testing.T) {
+	f := newCopyFixture(t)
+	assert.NilError(t, os.WriteFile(filepath.Join(f.data, "a.txt"), []byte("one"), 0o644))
+	_, err := take(t, f, false)
+	assert.NilError(t, err)
+	dir := beforeUpdateDir("web")
+	assert.NilError(t, os.Rename(dir, dir+".old"))
+	f.app.ComposeFiles = f.app.ComposeFiles[:1]
+	m, err := takeBeforeUpdateCopy(context.Background(), nil, f.app, f.covered, nil, "img:2", "img:3", nil, false)
+	assert.NilError(t, err)
+	assert.NilError(t, os.Rename(dir, dir+".new")) // newer one, as the swap leaves it
+
+	sweepBeforeUpdateCopies([]string{"web"})
+
+	got, _ := readBeforeUpdateCopy("web")
+	assert.Assert(t, got != nil)
+	assert.Equal(t, got.From, m.From)
+	_, err = os.Stat(dir + ".old")
+	assert.Assert(t, errors.Is(err, fs.ErrNotExist))
+
+	// only .old complete
+	assert.NilError(t, os.Rename(dir, dir+".old"))
+	sweepBeforeUpdateCopies([]string{"web"})
+	got, _ = readBeforeUpdateCopy("web")
+	assert.Assert(t, got != nil)
+}
+
+func TestAManifestPointingOutsideIsRefused(t *testing.T) {
+	f := newCopyFixture(t)
+	victim := filepath.Join(filepath.Dir(f.data), "victim")
+	assert.NilError(t, os.MkdirAll(victim, 0o755))
+	assert.NilError(t, os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("keep"), 0o644))
+	good, err := take(t, f, false)
+	assert.NilError(t, err)
+
+	cases := map[string]func(m *BeforeUpdateManifest){
+		"path outside the app":  func(m *BeforeUpdateManifest) { m.Entries[0].Path = victim },
+		"path climbing out":     func(m *BeforeUpdateManifest) { m.Entries[0].Path = f.data + "/../victim" },
+		"another app's data":    func(m *BeforeUpdateManifest) { m.Entries[0].Path = f.data + "-other" },
+		"copy climbing out":     func(m *BeforeUpdateManifest) { m.Entries[0].Copy = "../../x" },
+		"compose path relative": func(m *BeforeUpdateManifest) { m.Files[0].Path = "docker-compose.yml" },
+		"compose copy absolute": func(m *BeforeUpdateManifest) { m.Files[0].Copy = "/etc/passwd" },
+		"app name with a slash": func(m *BeforeUpdateManifest) { m.App = "../web" },
+	}
+	for name, change := range cases {
+		m := good
+		m.Entries = append([]BeforeUpdateEntry(nil), good.Entries...)
+		m.Files = append([]BeforeUpdateEntry(nil), good.Files...)
+		change(&m)
+
+		assert.Assert(t, putBeforeUpdateDataBack(context.Background(), m) != nil, name)
+	}
+	text, _ := os.ReadFile(filepath.Join(victim, "keep.txt"))
+	assert.Equal(t, string(text), "keep")
+}
+
+func TestACopyOfAnotherAppIsNotRead(t *testing.T) {
+	f := newCopyFixture(t)
+	_, err := take(t, f, false)
+	assert.NilError(t, err)
+	assert.NilError(t, os.Rename(beforeUpdateDir("web"), beforeUpdateDir("other")))
+
+	m, _ := readBeforeUpdateCopy("other")
+
+	assert.Assert(t, m == nil)
 }
