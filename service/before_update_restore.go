@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -19,6 +21,17 @@ import (
 // uses it again.
 
 var ErrNoCopyBeforeUpdate = errors.New("there is no copy of the app from before its update")
+
+// ErrImageHeldByOtherApp refuses a go-back whose tag cannot go back: another app runs the
+// image it points at now, and the old data would start on that new image. The API answers 409.
+type ErrImageHeldByOtherApp struct {
+	Image string
+	Apps  []string
+}
+
+func (e ErrImageHeldByOtherApp) Error() string {
+	return fmt.Sprintf("%s is also run by %s: stop or update it first", e.Image, strings.Join(e.Apps, ", "))
+}
 
 // claimCopyBeforeUpdate holds the app for a go-back and reads its copy. end releases the app.
 func (a *ComposeApp) claimCopyBeforeUpdate() (end func(), m *BeforeUpdateManifest, err error) {
@@ -56,6 +69,11 @@ func (a *ComposeApp) StartRestoreBeforeUpdate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// what refuses before anything is stopped is told now, not in the journal
+	if err := a.checkGoBack(ctx, m); err != nil {
+		end()
+		return err
+	}
 	go func() {
 		defer end()
 		if err := a.goBackBeforeUpdate(ctx, m); err != nil {
@@ -82,11 +100,8 @@ func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateMani
 	}
 	defer cli.Close()
 
-	// an image gone since: the old compose file would start the new image on the old data
-	for name, id := range m.Images {
-		if _, err := cli.ImageInspect(ctx, id); err != nil {
-			return fmt.Errorf("the image %s of %s ran before its update is no longer on this box, so it was not touched: %w", id, name, err)
-		}
+	if err := checkGoBackWith(ctx, cli, a, m); err != nil {
+		return err
 	}
 
 	// read before the tags go back: the image the app runs now is the one the owner leaves
@@ -138,6 +153,78 @@ func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateMani
 	RecordAppEvent(a.Name, "went-back-before-update", m.To, m.From, "")
 
 	return nil
+}
+
+// checkGoBack is checkGoBackWith on a client of its own.
+func (a *ComposeApp) checkGoBack(ctx context.Context, m *BeforeUpdateManifest) error {
+	_, cli, err := applyDocker()
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	return checkGoBackWith(ctx, cli, a, m)
+}
+
+// checkGoBackWith refuses, before anything is stopped, a go-back that would start the old data
+// on a new image: an image the copy held is gone, or a tag cannot be pointed back at it because
+// another app runs the image it points at now (pointTagsBack would leave it there).
+func checkGoBackWith(ctx context.Context, cli imageTagger, a *ComposeApp, m *BeforeUpdateManifest) error {
+	for name, id := range m.Images {
+		if _, err := cli.ImageInspect(ctx, id); err != nil {
+			return fmt.Errorf("the image %s of %s ran before its update is no longer on this box, so it was not touched: %w", id, name, err)
+		}
+	}
+
+	// the tags the old compose file names, as it sits in the copy
+	old := a
+	if len(m.Files) > 0 {
+		// shortcut: the first compose file only, uninterpolated; an override naming images is read from the app now
+		if text, err := os.ReadFile(filepath.Join(beforeUpdateDir(m.App), m.Files[0].Copy)); err == nil {
+			if parsed, err := NewComposeAppFromYAML(text, true, true); err == nil {
+				old = parsed
+			}
+		}
+	}
+	for ref, id := range imagesByTag(old, m.Images) {
+		now, err := cli.ImageInspect(ctx, ref)
+		if err != nil || now.ID == id {
+			continue
+		}
+		others, err := otherAppsRunning(ctx, cli, a.Name, now.ID)
+		if err != nil {
+			return fmt.Errorf("whether another app runs %s cannot be told, so the app was not touched: %w", ref, err)
+		}
+		if len(others) > 0 {
+			return ErrImageHeldByOtherApp{Image: ref, Apps: others}
+		}
+	}
+
+	return nil
+}
+
+// otherAppsRunning names the apps other than app whose containers run image; a container of no
+// app is named by itself.
+func otherAppsRunning(ctx context.Context, cli imageTagger, app, image string) ([]string, error) {
+	listed, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		return nil, err
+	}
+	others := []string{}
+	for _, c := range listed.Items {
+		if c.ImageID != image {
+			continue
+		}
+		name := c.Labels[api.ProjectLabel]
+		if name == "" && len(c.Names) > 0 {
+			name = strings.TrimPrefix(c.Names[0], "/")
+		}
+		if name != app && !slices.Contains(others, name) {
+			others = append(others, name)
+		}
+	}
+
+	return others, nil
 }
 
 // rolledBackRef is what the night compares an update with (rolledBackStill): ref pinned to the

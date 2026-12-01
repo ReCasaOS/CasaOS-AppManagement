@@ -3331,6 +3331,8 @@ paths:
         in the background: the app's journal says how it went (`went-back-before-update`, or
         `went-back-before-update-failed` with the error). The copy is kept. The nights leave
         the app while the update they would apply brings back the main image it went back from.
+        409 when another operation holds the app, or when another app runs the new image under
+        the same tag (it cannot go back without starting the old data on the new image).
       operationId: restoreBeforeUpdate
       tags:
         - Compose methods

@@ -355,3 +355,25 @@ func TestTheStartKeepsTheCopiesOfAppsDockerDoesNotList(t *testing.T) {
 		assert.Equal(t, m != nil, kept, app)
 	}
 }
+
+// Another app runs the new image under the same tag: the tag cannot go back, and the old data
+// would start on the new image. Refused before anything is stopped, at once for the route.
+func TestAGoBackIsRefusedWhileAnotherAppRunsTheNewImage(t *testing.T) {
+	r, updated := updatedRig(t)
+	r.daemon.containers = append(r.daemon.containers, aContainer("other", "app", "sha256:new"))
+
+	err := updated.RestoreBeforeUpdate(context.Background())
+	var held ErrImageHeldByOtherApp
+	assert.Assert(t, errors.As(err, &held), "%v", err)
+	assert.ErrorContains(t, err, "app:latest is also run by other: stop or update it first")
+
+	err = updated.StartRestoreBeforeUpdate(context.Background())
+	assert.Assert(t, errors.As(err, &held), "%v", err)
+	untilIdle(t, "web")
+
+	assert.Equal(t, len(r.compose.calls), 0)
+	assert.Equal(t, r.read(t, r.db), "v2")
+	assert.Equal(t, r.read(t, r.composeFile), r.newCompose)
+	assert.Equal(t, r.daemon.tags["app:latest"], "sha256:new")
+	assert.Equal(t, rolledBackFrom(t, "web"), "")
+}
