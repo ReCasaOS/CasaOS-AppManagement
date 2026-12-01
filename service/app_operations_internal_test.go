@@ -67,7 +67,8 @@ func TestAnUpdateIsRefusedWhileTheAppIsBusy(t *testing.T) {
 	holding(t, "jarvis")
 
 	assertBusy(t, app.Update(context.Background(), false, false))
-	assertBusy(t, app.UpdateNow(context.Background(), false))
+	_, err := app.UpdateNow(context.Background(), false)
+	assertBusy(t, err)
 }
 
 func TestAnInstallIsRefusedWhileTheAppIsBusy(t *testing.T) {

@@ -169,3 +169,23 @@ func (a *ComposeApp) putCopyBackAfterUpdate(ctx context.Context, compose api.Com
 
 	return nil
 }
+
+// beforeUpdateRoomFor says whether the copy an update of the app would take fits on the disk,
+// and its size, for the plan of an update of every app. An app updated without a copy fits
+// with 0 bytes; a size that cannot be told does not fit: the owner is asked.
+func beforeUpdateRoomFor(app *ComposeApp) (fits bool, bytes int64) {
+	if app.beforeUpdatePolicy(false) == copyNone {
+		return true, 0
+	}
+	covered, _, err := app.beforeUpdateCovered(context.Background())
+	if err != nil {
+		return false, 0
+	}
+	oldCopy, _ := dirSize(beforeUpdateDir(app.Name))
+	room, err := checkBeforeUpdateRoom(covered, oldCopy, dirSize, diskOf)
+	if err != nil {
+		return false, 0
+	}
+
+	return room.Fits, room.Need
+}

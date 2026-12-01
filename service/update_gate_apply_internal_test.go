@@ -312,7 +312,7 @@ func TestBlockedUpdateIsNotAnError(t *testing.T) {
 	withUpdateService(t)
 	heard := hearUpdate(t)
 
-	err := r.app.UpdateNow(common.WithProperties(context.Background(), map[string]string{}), false)
+	_, err := r.app.UpdateNow(common.WithProperties(context.Background(), map[string]string{}), false)
 	var blocked *UpdateBlockedError
 	assert.Assert(t, errors.As(err, &blocked), "%v", err)
 
@@ -425,23 +425,23 @@ func TestSkipScanBypassesTheGate(t *testing.T) {
 // The update of every app names the images an app's update was blocked on, and goes on.
 func TestUpdateAllReportsBlocked(t *testing.T) {
 	blocked := blockedByTheScan()
-	state, message, images := updateOutcome(fmt.Errorf("update: %w", blocked))
+	state, message, images := updateOutcome(nil, fmt.Errorf("update: %w", blocked))
 	assert.Equal(t, state, codegen.ComposeAppUpdateRunAppStateBlocked)
 	assert.Equal(t, message, blocked.Error())
 	assert.DeepEqual(t, images, blocked.Images)
 
-	state, message, images = updateOutcome(errors.New("the registry said no"))
+	state, message, images = updateOutcome(nil, errors.New("the registry said no"))
 	assert.Equal(t, state, codegen.ComposeAppUpdateRunAppStateFailed)
 	assert.Equal(t, message, "the registry said no")
 	assert.Assert(t, images == nil)
 
 	updateAll.run = nil
 	t.Cleanup(func() { updateAll.run = nil })
-	_, err := StartUpdateAll([]string{"immich", "jellyfin"}, func(_ context.Context, id string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
+	_, err := StartUpdateAll([]string{"immich", "jellyfin"}, nil, func(_ context.Context, id string, _ bool) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
 		if id == "immich" {
-			return updateOutcome(blocked)
+			return updateOutcome(nil, blocked)
 		}
-		return updateOutcome(nil)
+		return updateOutcome(nil, nil)
 	})
 	assert.NilError(t, err)
 
@@ -469,7 +469,7 @@ func TestUpdateAllReportsBlocked(t *testing.T) {
 
 // An app held by something else -- the automatic restart -- is not tried: no failure.
 func TestUpdateOfABusyAppIsNoFailure(t *testing.T) {
-	state, message, images := updateOutcome(ErrAppBusy{App: "jarvis", Running: "auto-restart"})
+	state, message, images := updateOutcome(nil, ErrAppBusy{App: "jarvis", Running: "auto-restart"})
 	assert.Equal(t, state, codegen.ComposeAppUpdateRunAppStateQueued)
 	assert.Equal(t, message, "busy: tried again at the next run")
 	assert.Assert(t, images == nil)

@@ -68,7 +68,7 @@ func TestTheRunGoesOneAppAtATimeAndOnlyOneRunAtATime(t *testing.T) {
 
 	order := []string{}
 	release := make(chan struct{})
-	update := func(_ context.Context, id string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
+	update := func(_ context.Context, id string, _ bool) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
 		order = append(order, id)
 		<-release
 		if id == "two" {
@@ -78,7 +78,7 @@ func TestTheRunGoesOneAppAtATimeAndOnlyOneRunAtATime(t *testing.T) {
 		return codegen.ComposeAppUpdateRunAppStateUpdated, "", nil
 	}
 
-	run, err := StartUpdateAll([]string{"one", "two", "three"}, update)
+	run, err := StartUpdateAll([]string{"one", "two", "three"}, nil, update)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestTheRunGoesOneAppAtATimeAndOnlyOneRunAtATime(t *testing.T) {
 		t.Fatalf("the run starts with the list, queued: %+v", run.Apps)
 	}
 
-	if _, err := StartUpdateAll([]string{"four"}, update); !errors.Is(err, ErrUpdateAllRunning) {
+	if _, err := StartUpdateAll([]string{"four"}, nil, update); !errors.Is(err, ErrUpdateAllRunning) {
 		t.Fatalf("a second run while one is going is refused, got %v", err)
 	}
 
@@ -117,7 +117,7 @@ func TestTheRunGoesOneAppAtATimeAndOnlyOneRunAtATime(t *testing.T) {
 		t.Fatalf("a failure keeps its reason and the run goes on: %+v", run.Apps[1])
 	}
 
-	if _, err := StartUpdateAll([]string{"four"}, update); err != nil {
+	if _, err := StartUpdateAll([]string{"four"}, nil, update); err != nil {
 		t.Fatalf("a finished run makes way for the next: %v", err)
 	}
 	release <- struct{}{}

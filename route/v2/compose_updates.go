@@ -67,7 +67,7 @@ func (a *AppManagement) UpdateComposeApps(ctx echo.Context) error {
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 	}
 
-	run, err := service.StartUpdateAll(request.Ids, service.UpdateOneForRun)
+	run, err := service.StartUpdateAll(request.Ids, lo.FromPtr(request.WithoutCopy), service.UpdateOneForRun)
 	if err != nil {
 		message := err.Error()
 		if errors.Is(err, service.ErrUpdateAllRunning) {

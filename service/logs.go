@@ -317,6 +317,11 @@ func RecordAppEvent(app, kind, fromImage, toImage, detail string) {
 
 // mainImage is the image of the service x-casaos names main, "" when unknown.
 func mainImage(a *ComposeApp) string {
+	return a.Services[mainService(a)].Image
+}
+
+// mainService is the service x-casaos names main, "" when unknown.
+func mainService(a *ComposeApp) string {
 	ex, ok := a.Extensions[common.ComposeExtensionNameXCasaOS]
 	if !ok {
 		return ""
@@ -325,7 +330,7 @@ func mainImage(a *ComposeApp) string {
 	if err := loader.Transform(ex, &info); err != nil || info.Main == nil {
 		return ""
 	}
-	return a.Services[*info.Main].Image
+	return *info.Main
 }
 
 type LogsSettings struct {
