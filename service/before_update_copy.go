@@ -106,7 +106,7 @@ func takeBeforeUpdateCopy(
 			if err := copyTree(ctx, real, filepath.Join(newDir, rel)); err != nil {
 				return m, err
 			}
-			if size, err = dirSize(real); err != nil {
+			if size, err = dirSize(ctx, real); err != nil {
 				return m, err
 			}
 		case errors.Is(statErr, fs.ErrNotExist):

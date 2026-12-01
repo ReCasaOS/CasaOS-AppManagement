@@ -36,7 +36,10 @@ var ErrUpdateAllRunning = errors.New("an update of every app is already running"
 // known: the catalogue, and the last image check. It asks no registry; the caller
 // does first, if it wants the answer fresh. `available` is the update button's own
 // answer for an app, `storeCompose` the catalogue's compose file for a store app.
-func PlanUpdateAll(apps map[string]*ComposeApp, available func(*ComposeApp) bool, storeCompose func(string) (*ComposeApp, error)) []codegen.ComposeAppUpdatePlanApp {
+//
+// measureCopy measures each app's copy before the update, a walk of its data that ctx stops:
+// without it, every app says it has room.
+func PlanUpdateAll(ctx context.Context, apps map[string]*ComposeApp, available func(*ComposeApp) bool, storeCompose func(string) (*ComposeApp, error), measureCopy bool) []codegen.ComposeAppUpdatePlanApp {
 	plan := []codegen.ComposeAppUpdatePlanApp{}
 
 	names := make([]string, 0, len(apps))
@@ -56,8 +59,11 @@ func PlanUpdateAll(apps map[string]*ComposeApp, available func(*ComposeApp) bool
 			Title:    name,
 			Kind:     codegen.Image,
 			Services: []codegen.ComposeAppUpdatePlanService{},
+			CopyRoom: true,
 		}
-		entry.CopyRoom, entry.CopyBytes = planCopyRoom(app)
+		if measureCopy {
+			entry.CopyRoom, entry.CopyBytes = planCopyRoom(ctx, app)
+		}
 
 		var store *ComposeApp
 		if info, err := app.StoreInfo(false); err == nil && info != nil {

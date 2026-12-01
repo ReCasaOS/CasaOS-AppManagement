@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -75,10 +76,10 @@ func TestDirSizeCountsFilesNotLinksAndAMissingPathIsZero(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if n, err := dirSize(dir); err != nil || n != 100 {
+	if n, err := dirSize(context.Background(), dir); err != nil || n != 100 {
 		t.Errorf("dirSize = %d, %v, want 100", n, err)
 	}
-	if n, err := dirSize(filepath.Join(dir, "nope")); err != nil || n != 0 {
+	if n, err := dirSize(context.Background(), filepath.Join(dir, "nope")); err != nil || n != 0 {
 		t.Errorf("missing dirSize = %d, %v, want 0", n, err)
 	}
 }
@@ -110,7 +111,7 @@ func TestAFileThatVanishesDuringTheWalkOnlyLeavesItOut(t *testing.T) {
 	}
 	defer func() { beforeStat = func(string) {} }()
 
-	if n, err := dirSize(dir); err != nil || n != 100 {
+	if n, err := dirSize(context.Background(), dir); err != nil || n != 100 {
 		t.Errorf("dirSize = %d, %v, want 100", n, err)
 	}
 }

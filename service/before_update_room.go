@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -66,13 +67,16 @@ var beforeStat = func(string) {}
 // dirSize adds up the regular files under path without following symlinks. A
 // path that does not exist counts 0; a file that vanishes during the walk (a
 // running app's temp file) is just left out.
-var dirSize = func(path string) (int64, error) {
+var dirSize = func(ctx context.Context, path string) (int64, error) {
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	}
 
 	var sum int64
 	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if errors.Is(err, fs.ErrNotExist) && p != path {
 			return nil
 		}

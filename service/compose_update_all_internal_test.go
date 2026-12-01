@@ -40,7 +40,7 @@ func TestThePlanSaysWhatMovesAndWhy(t *testing.T) {
 		return nil, errors.New("not in the catalogue")
 	}
 
-	plan := PlanUpdateAll(installed, available, storeCompose)
+	plan := PlanUpdateAll(context.Background(), installed, available, storeCompose, true)
 	if len(plan) != 2 {
 		t.Fatalf("two apps have an update on offer, got %+v", plan)
 	}

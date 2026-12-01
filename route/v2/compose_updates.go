@@ -51,7 +51,8 @@ func (a *AppManagement) ComposeAppUpdatePlan(ctx echo.Context, params codegen.Co
 		}
 	}
 
-	plan := service.PlanUpdateAll(apps, store.IsUpdateAvailable, store.ComposeApp)
+	// measuring the copies walks every app's data: the owner's plan only, the one asked
+	plan := service.PlanUpdateAll(requestCtx, apps, store.IsUpdateAvailable, store.ComposeApp, isOwner(ctx))
 
 	return ctx.JSON(http.StatusOK, codegen.ComposeAppUpdatePlanOK{Data: &codegen.ComposeAppUpdatePlan{Apps: plan}})
 }

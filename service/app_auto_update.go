@@ -231,6 +231,7 @@ func SetAppAutoUpdate(app string, on bool, now time.Time) (*codegen.AutoUpdate, 
 		delete(state.Seen, app)
 		delete(state.Blocked, app)
 		delete(state.NoRoom, app)
+		delete(state.RolledBackFrom, app)
 	default:
 		// nothing changes: nothing is written
 		return autoUpdateOf(state, now), nil
@@ -392,6 +393,32 @@ var updateTargetMainImage = func(ctx context.Context, app string) (string, error
 	}
 
 	return images[mainService(running)], nil
+}
+
+// rolledBackStill says the update the night would apply brings back the main image the owner
+// rolled back from: "<ref>@sha256:<digest>" when that image had a repo digest, then the registry
+// still publishes that digest under the ref (a floating tag moves), else "<ref>". A target or
+// a registry that cannot be read holds the app: trying would bring back what the owner left.
+func rolledBackStill(ctx context.Context, app, from string) bool {
+	target, err := updateTargetMainImage(ctx, app)
+	if err != nil {
+		logger.Error("automatic updates: the update's image cannot be read, the app stays at the version its owner went back to", zap.Error(err), zap.String("app", app))
+		return true
+	}
+	i := strings.LastIndex(from, "@sha256:")
+	if i < 0 {
+		return target == from
+	}
+	if target != from[:i] {
+		return false
+	}
+	digest, err := registryDigestOf(target)
+	if err != nil {
+		logger.Error("automatic updates: the registry does not answer, the app stays at the version its owner went back to", zap.Error(err), zap.String("app", app))
+		return true
+	}
+
+	return digest == from[i+1:]
 }
 
 // stillBlocked says tonight's update would pull, for every service that blocked it, the
@@ -605,8 +632,8 @@ func runAutoUpdates(ctx context.Context, slot, now time.Time) {
 		}
 		// rolled back by its owner: left while the update would bring back the main image they
 		// left, a doubt included. The wait of a newer one counts from the night it is found.
-		if from, ok := current.RolledBackFrom[app]; ok {
-			if target, err := updateTargetMainImage(ctx, app); err != nil || target == from {
+		if from, ok := current.RolledBackFrom[app]; ok && from != "" {
+			if rolledBackStill(ctx, app, from) {
 				left := "left at the version the owner went back to"
 				entry.State, entry.Message = codegen.ComposeAppUpdateRunAppStateCurrent, &left
 				run.Apps = append(run.Apps, entry)

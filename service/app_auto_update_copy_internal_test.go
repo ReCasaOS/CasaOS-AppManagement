@@ -137,8 +137,8 @@ func TestUpdateAllPlanSaysWhichAppsHaveNoRoom(t *testing.T) {
 	r := newCopyRig(t)
 	plan := func() codegen.ComposeAppUpdatePlanApp {
 		t.Helper()
-		got := PlanUpdateAll(map[string]*ComposeApp{"web": r.app}, func(*ComposeApp) bool { return true },
-			func(string) (*ComposeApp, error) { return nil, os.ErrNotExist })
+		got := PlanUpdateAll(context.Background(), map[string]*ComposeApp{"web": r.app}, func(*ComposeApp) bool { return true },
+			func(string) (*ComposeApp, error) { return nil, os.ErrNotExist }, true)
 		assert.Equal(t, len(got), 1)
 		return got[0]
 	}
@@ -210,4 +210,84 @@ func TestNoRoomInAWaitedUpdateIsNotAnError(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	events := heard(common.EventTypeAppUpdateBegin.Name, common.EventTypeAppUpdateEnd.Name)
 	assert.DeepEqual(t, updateEventNames(events), []string{"app:update-begin", "app:update-end"})
+}
+
+// rolledBackNight is the night box with jellyfin turned on, rolled back from `from`, and an
+// update whose main image is *target, published by the registry as *digest.
+func rolledBackNight(t *testing.T, from string) (updated *[]string, target, digest *string) {
+	t.Helper()
+	updated = nightBox(t, map[string]codegen.ComposeAppUpdateRunAppState{"jellyfin": codegen.ComposeAppUpdateRunAppStateUpdated})
+	_, err := SetAppAutoUpdate("jellyfin", true, afternoon)
+	assert.NilError(t, err)
+	state, err := readAutoUpdate()
+	assert.NilError(t, err)
+	state.RolledBackFrom["jellyfin"] = from
+	assert.NilError(t, writeAutoUpdate(state))
+	target, digest = new(string), new(string)
+	wasTarget, wasDigest := updateTargetMainImage, registryDigestOf
+	updateTargetMainImage = func(context.Context, string) (string, error) { return *target, nil }
+	registryDigestOf = func(string) (string, error) { return *digest, nil }
+	t.Cleanup(func() { updateTargetMainImage, registryDigestOf = wasTarget, wasDigest })
+	return updated, target, digest
+}
+
+// A floating tag is the same reference every night: what the registry publishes under it
+// says whether it is still the version the owner left.
+func TestAFloatingRolledBackAppWaitsForANewDigest(t *testing.T) {
+	updated, target, digest := rolledBackNight(t, "x:latest@sha256:aa")
+	*target, *digest = "x:latest", "sha256:aa"
+
+	RunDueAutoUpdates(context.Background(), nightOne)
+	assert.Equal(t, len(*updated), 0)
+
+	*digest = "sha256:bb"
+	RunDueAutoUpdates(context.Background(), nightTwo)
+	assert.DeepEqual(t, *updated, []string{"jellyfin"})
+	state, err := readAutoUpdate()
+	assert.NilError(t, err)
+	_, kept := state.RolledBackFrom["jellyfin"]
+	assert.Assert(t, !kept)
+}
+
+func TestAnEmptyRolledBackEntryIsNoEntry(t *testing.T) {
+	updated, _, _ := rolledBackNight(t, "")
+	RunDueAutoUpdates(context.Background(), nightOne)
+	assert.DeepEqual(t, *updated, []string{"jellyfin"})
+}
+
+func TestTurningTheSwitchOffForgetsTheRollBack(t *testing.T) {
+	rolledBackNight(t, "x:1")
+	_, err := SetAppAutoUpdate("jellyfin", false, afternoon)
+	assert.NilError(t, err)
+	state, err := readAutoUpdate()
+	assert.NilError(t, err)
+	assert.Equal(t, len(state.RolledBackFrom), 0)
+}
+
+// Only the owner's plan measures the copies: anyone else's is never a walk of every app's data.
+func TestAPlanNotMeasuredMeasuresNothing(t *testing.T) {
+	measured := 0
+	was := planCopyRoom
+	planCopyRoom = func(context.Context, *ComposeApp) (bool, int64) { measured++; return false, 9 }
+	t.Cleanup(func() { planCopyRoom = was })
+	apps := map[string]*ComposeApp{"beta": composeFor(t, "name: beta\nservices:\n  app:\n    image: beta:1\n")}
+	available := func(*ComposeApp) bool { return true }
+	noStore := func(string) (*ComposeApp, error) { return nil, os.ErrNotExist }
+
+	plan := PlanUpdateAll(context.Background(), apps, available, noStore, false)
+	assert.Equal(t, measured, 0)
+	assert.Assert(t, plan[0].CopyRoom)
+	assert.Equal(t, plan[0].CopyBytes, int64(0))
+
+	plan = PlanUpdateAll(context.Background(), apps, available, noStore, true)
+	assert.Equal(t, measured, 1)
+	assert.Assert(t, !plan[0].CopyRoom)
+}
+
+// A closed tab stops the walk.
+func TestACancelledMeasureStops(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := dirSize(ctx, t.TempDir())
+	assert.ErrorIs(t, err, context.Canceled)
 }

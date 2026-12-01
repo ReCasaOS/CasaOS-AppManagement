@@ -107,8 +107,7 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 		return nil, fmt.Errorf("the copy before the update cannot be made, so the app was not updated: %w", err)
 	}
 
-	oldCopy, _ := dirSize(beforeUpdateDir(a.Name))
-	room, err := checkBeforeUpdateRoom(covered, oldCopy, dirSize, diskOf)
+	room, err := a.beforeUpdateRoom(ctx, covered)
 	if err == nil && !room.Fits {
 		err = fmt.Errorf("%w: %s needed, %s would have less than 10 %% free",
 			ErrNoRoomForCopy, units.HumanSize(float64(room.Need)), strings.Join(room.Short, ", "))
@@ -170,19 +169,26 @@ func (a *ComposeApp) putCopyBackAfterUpdate(ctx context.Context, compose api.Com
 	return nil
 }
 
+// beforeUpdateRoom is whether the covered entries fit beside the app's current copy. ctx stops
+// the measure.
+func (a *ComposeApp) beforeUpdateRoom(ctx context.Context, covered []BackupEntry) (beforeUpdateRoom, error) {
+	sizeOf := func(path string) (int64, error) { return dirSize(ctx, path) }
+	oldCopy, _ := sizeOf(beforeUpdateDir(a.Name))
+	return checkBeforeUpdateRoom(covered, oldCopy, sizeOf, diskOf)
+}
+
 // beforeUpdateRoomFor says whether the copy an update of the app would take fits on the disk,
 // and its size, for the plan of an update of every app. An app updated without a copy fits
 // with 0 bytes; a size that cannot be told does not fit: the owner is asked.
-func beforeUpdateRoomFor(app *ComposeApp) (fits bool, bytes int64) {
+func beforeUpdateRoomFor(ctx context.Context, app *ComposeApp) (fits bool, bytes int64) {
 	if app.beforeUpdatePolicy(false) == copyNone {
 		return true, 0
 	}
-	covered, _, err := app.beforeUpdateCovered(context.Background())
+	covered, _, err := app.beforeUpdateCovered(ctx)
 	if err != nil {
 		return false, 0
 	}
-	oldCopy, _ := dirSize(beforeUpdateDir(app.Name))
-	room, err := checkBeforeUpdateRoom(covered, oldCopy, dirSize, diskOf)
+	room, err := app.beforeUpdateRoom(ctx, covered)
 	if err != nil {
 		return false, 0
 	}
