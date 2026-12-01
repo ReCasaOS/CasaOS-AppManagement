@@ -778,6 +778,7 @@ paths:
         - $ref: "#/components/parameters/ComposeAppID"
         - $ref: "#/components/parameters/Force"
         - $ref: "#/components/parameters/SkipScan"
+        - $ref: "#/components/parameters/WithoutCopy"
       responses:
         "200":
           $ref: "#/components/responses/ComposeAppUpdateOK"
@@ -3275,6 +3276,115 @@ paths:
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
+  /before-update/{app}:
+    get:
+      summary: The copy of an app taken before its last update, and room for the next one
+      description: |-
+        Owner only. `copy` is absent when the app has no complete copy. `room` measures the
+        copy the next update would take, a walk of the app's data.
+      operationId: getBeforeUpdate
+      tags:
+        - Compose methods
+      parameters:
+        - $ref: "#/components/parameters/VisibilityApp"
+      responses:
+        "200":
+          $ref: "#/components/responses/BeforeUpdateOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+
+    delete:
+      summary: Drop the copy of an app taken before its last update
+      description: Owner only. The copy and the image tags that hold its images go.
+      operationId: deleteBeforeUpdate
+      tags:
+        - Compose methods
+      parameters:
+        - $ref: "#/components/parameters/VisibilityApp"
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "409":
+          $ref: "#/components/responses/ResponseConflict"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+  /before-update/{app}/restore:
+    post:
+      summary: Go back to the version before the last update
+      description: |-
+        Owner only. Puts the copy back (data, compose file, .env, images) and starts the app,
+        in the background: the app's journal says how it went (`went-back-before-update`, or
+        `went-back-before-update-failed` with the error). The copy is kept. The nights leave
+        the app while the update they would apply brings back the main image it went back from.
+      operationId: restoreBeforeUpdate
+      tags:
+        - Compose methods
+      parameters:
+        - $ref: "#/components/parameters/VisibilityApp"
+      responses:
+        "202":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/ResponseConflict"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+  /update-without-copy/{app}:
+    get:
+      summary: Whether an app is updated without a copy of its data
+      description: Owner only.
+      operationId: getUpdateWithoutCopy
+      tags:
+        - Compose methods
+      parameters:
+        - $ref: "#/components/parameters/VisibilityApp"
+      responses:
+        "200":
+          $ref: "#/components/responses/UpdateWithoutCopyOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+
+    put:
+      summary: Update an app without a copy of its data, or with one again
+      description: |-
+        Owner only. On, no update of the app (its button, Update all, the nights) copies its
+        data first. An uninstall turns it off.
+      operationId: setUpdateWithoutCopy
+      tags:
+        - Compose methods
+      parameters:
+        - $ref: "#/components/parameters/VisibilityApp"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWithoutCopy"
+      responses:
+        "200":
+          $ref: "#/components/responses/UpdateWithoutCopyOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
   /visibility/{app}:
     get:
       summary: The accounts an app is hidden from
@@ -3511,6 +3621,15 @@ components:
 
     Force:
       name: force
+      in: query
+      schema:
+        type: boolean
+        default: false
+
+    WithoutCopy:
+      name: without_copy
+      description: |
+        Update without a copy of the app's data when there is no room for one. The owner's only.
       in: query
       schema:
         type: boolean
@@ -3898,6 +4017,28 @@ components:
               - properties:
                   data:
                     $ref: "#/components/schemas/DashboardHidden"
+
+    BeforeUpdateOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    $ref: "#/components/schemas/BeforeUpdate"
+
+    UpdateWithoutCopyOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    $ref: "#/components/schemas/UpdateWithoutCopy"
 
     UpdateChecksOK:
       description: OK
@@ -4819,6 +4960,54 @@ components:
         hidden:
           type: boolean
           description: Whether the dashboard leaves the app's icon out, for every account.
+
+    BeforeUpdate:
+      type: object
+      required: [room]
+      properties:
+        copy:
+          $ref: "#/components/schemas/BeforeUpdateCopy"
+        room:
+          type: object
+          required: [fits, bytes]
+          properties:
+            fits:
+              type: boolean
+              description: Whether the copy the next update takes fits, 10 % of every disk it writes to left free.
+            bytes:
+              type: integer
+              format: int64
+              description: The size of that copy.
+
+    BeforeUpdateCopy:
+      type: object
+      required: [taken_at, from, to, bytes, not_covered]
+      properties:
+        taken_at:
+          type: string
+          format: date-time
+        from:
+          type: string
+          description: The main image before the update.
+        to:
+          type: string
+          description: The main image the update brought.
+        bytes:
+          type: integer
+          format: int64
+        not_covered:
+          type: array
+          description: The folders the app uses that the copy does not hold, and a go-back does not write.
+          items:
+            type: string
+
+    UpdateWithoutCopy:
+      type: object
+      required: [on]
+      properties:
+        on:
+          type: boolean
+          description: Whether the app's updates take no copy of its data.
 
     UpdateChecks:
       type: object
@@ -7291,6 +7480,16 @@ components:
           description: |
             The owner turned this app's update checks off (`PUT /update-checks/{app}`):
             no badge, and no update by Update all or the nights. Absent means checked.
+          type: boolean
+        before_update:
+          description: |
+            A complete copy of the app taken before its last update exists: the owner can go
+            back to the version before. Owner's grid only; absent means none.
+          type: boolean
+        update_without_copy:
+          description: |
+            The owner updates this app without a copy of its data (`PUT /update-without-copy/{app}`).
+            Owner's grid only; absent means with one.
           type: boolean
         store_app_id:
           $ref: "#/components/schemas/StoreAppID"

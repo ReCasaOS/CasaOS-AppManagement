@@ -1,0 +1,273 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"github.com/distribution/reference"
+	"github.com/docker/compose/v5/pkg/api"
+	"github.com/moby/moby/client"
+	"go.uber.org/zap"
+)
+
+// The owner's "go back to the version before": the copy taken before the last update puts the
+// app back as it was, data, compose file, .env and images. The copy is kept: going back twice
+// uses it again.
+
+var ErrNoCopyBeforeUpdate = errors.New("there is no copy of the app from before its update")
+
+// claimCopyBeforeUpdate holds the app for a go-back and reads its copy. end releases the app.
+func (a *ComposeApp) claimCopyBeforeUpdate() (end func(), m *BeforeUpdateManifest, err error) {
+	end, err = Begin(a.Name, "restore")
+	if err != nil {
+		return nil, nil, err
+	}
+	if m, err = readBeforeUpdateCopy(a.Name); err == nil && m == nil {
+		err = ErrNoCopyBeforeUpdate
+	}
+	if err != nil {
+		end()
+		return nil, nil, err
+	}
+
+	return end, m, nil
+}
+
+// RestoreBeforeUpdate goes back to the version before the last update, waited for.
+func (a *ComposeApp) RestoreBeforeUpdate(ctx context.Context) error {
+	end, m, err := a.claimCopyBeforeUpdate()
+	if err != nil {
+		return err
+	}
+	defer end()
+
+	return a.goBackBeforeUpdate(ctx, m)
+}
+
+// StartRestoreBeforeUpdate is RestoreBeforeUpdate in the background: it answers once the app is
+// held and its copy found (ErrAppBusy, ErrNoCopyBeforeUpdate); a failure after that is in the
+// app's journal.
+func (a *ComposeApp) StartRestoreBeforeUpdate(ctx context.Context) error {
+	end, m, err := a.claimCopyBeforeUpdate()
+	if err != nil {
+		return err
+	}
+	go func() {
+		defer end()
+		if err := a.goBackBeforeUpdate(ctx, m); err != nil {
+			logger.Error("failed to go back to the version before the update", zap.Error(err), zap.String("app", a.Name))
+			RecordAppEvent(a.Name, "went-back-before-update-failed", m.To, m.From, err.Error())
+		}
+	}()
+
+	return nil
+}
+
+// goBackBeforeUpdate stops the app, puts the copy back, points the tags at the images it held
+// and starts the old version. Never cut short: an app half put back is worse than none.
+func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateManifest) error {
+	ctx = context.WithoutCancel(ctx)
+	service, cli, err := applyDocker()
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	// an image gone since: the old compose file would start the new image on the old data
+	for name, id := range m.Images {
+		if _, err := cli.ImageInspect(ctx, id); err != nil {
+			return fmt.Errorf("the image %s of %s ran before its update is no longer on this box, so it was not touched: %w", id, name, err)
+		}
+	}
+
+	// read before the tags go back: the image the app runs now is the one the owner leaves
+	running := serviceImagesRunBy(ctx, cli, a)
+	main := mainService(a)
+	leftFrom := ""
+	if id := running[main]; m.To != "" && id != m.Images[main] {
+		leftFrom = rolledBackRef(ctx, cli, m.To, id)
+	}
+
+	if err := service.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
+		return fmt.Errorf("the app would not stop to go back to the version before its update: %w", err)
+	}
+	if err := putBeforeUpdateDataBack(ctx, *m); err != nil {
+		if errors.Is(err, errNothingPutBack) {
+			if upErr := a.up(ctx, service, false); upErr != nil {
+				err = errors.Join(err, upErr)
+			}
+			return err
+		}
+		return fmt.Errorf("the app is left stopped, its data only partly put back from the copy, which is kept: %w", err)
+	}
+
+	old, err := LoadComposeAppFromConfigFile(a.Name, strings.Join(a.ComposeFiles, ","))
+	if err != nil {
+		return fmt.Errorf("the app's data and compose file are back, but the compose file does not load: %w", err)
+	}
+	pointTagsBack(ctx, cli, a.Name, imagesByTag(old, m.Images))
+
+	// what the night must not bring back, once the old files and images are in place
+	if leftFrom != "" {
+		setRolledBackFrom(a.Name, leftFrom)
+	}
+
+	// with RemoveOrphans: the new version may have added a service
+	if err := old.up(ctx, service, true); err != nil {
+		return fmt.Errorf("the app is back as it was before its update but did not start: %w", err)
+	}
+	RecordAppEvent(a.Name, "went-back-before-update", m.To, m.From, "")
+
+	return nil
+}
+
+// rolledBackRef is what the night compares an update with (rolledBackStill): ref pinned to the
+// digest the registry published the image as, ref alone when it has none. A ref pinned by
+// digest already says it.
+func rolledBackRef(ctx context.Context, cli imageTagger, ref, id string) string {
+	if strings.Contains(ref, "@") || id == "" {
+		return ref
+	}
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil {
+		return ref
+	}
+	inspected, err := cli.ImageInspect(ctx, id)
+	if err != nil {
+		return ref
+	}
+	// read as the night reads it (docker.ContainsDigest): whatever follows the "@"
+	for _, rd := range inspected.RepoDigests {
+		name, digest, found := strings.Cut(rd, "@")
+		if d, err := reference.ParseNormalizedNamed(name); found && err == nil && d.Name() == named.Name() {
+			return ref + "@" + digest
+		}
+	}
+
+	return ref
+}
+
+func setRolledBackFrom(app, from string) {
+	autoUpdateLock.Lock()
+	defer autoUpdateLock.Unlock()
+
+	state, err := readAutoUpdate()
+	if err == nil {
+		state.RolledBackFrom[app] = from
+		err = writeAutoUpdate(state)
+	}
+	if err != nil {
+		logger.Error("the night may update again an app its owner went back from", zap.Error(err), zap.String("app", app))
+	}
+}
+
+// forgetBeforeUpdate is what an uninstall drops: the copy and its tags, the owner's "without a
+// copy", and what the night kept of the app's go-back and lack of room.
+func forgetBeforeUpdate(ctx context.Context, cli imageTagger, app string) {
+	if err := dropBeforeUpdateCopy(ctx, cli, app); err != nil {
+		logger.Error("failed to remove the copy of an uninstalled app", zap.Error(err), zap.String("app", app))
+	}
+	if err := UpdateWithoutCopy.Set(app, false); err != nil {
+		logger.Error("failed to forget an uninstalled app's update without a copy", zap.Error(err), zap.String("app", app))
+	}
+
+	autoUpdateLock.Lock()
+	defer autoUpdateLock.Unlock()
+	state, err := readAutoUpdate()
+	if err != nil {
+		return
+	}
+	if _, ok := state.RolledBackFrom[app]; !ok && !state.NoRoom[app] {
+		return
+	}
+	delete(state.RolledBackFrom, app)
+	delete(state.NoRoom, app)
+	if err := writeAutoUpdate(state); err != nil {
+		logger.Error("failed to forget an uninstalled app's update state", zap.Error(err), zap.String("app", app))
+	}
+}
+
+// CleanBeforeUpdateCopies, once at start and before any update can: the copies a stopped
+// update left or an app removed since, and the image tags no complete copy holds.
+func CleanBeforeUpdateCopies(ctx context.Context) {
+	stacks, err := ListComposeStacks(ctx)
+	// shortcut: a Docker that lists no app at all is taken for one not ready, nothing is swept
+	if err != nil || len(stacks) == 0 {
+		logger.Info("the copies before an update are not swept: Docker lists no app", zap.Error(err))
+		return
+	}
+	installed := make([]string, 0, len(stacks))
+	for _, s := range stacks {
+		installed = append(installed, s.ID)
+	}
+	sweepBeforeUpdateCopies(installed)
+
+	_, cli, err := applyDocker()
+	if err != nil {
+		return
+	}
+	defer cli.Close()
+	releaseOrphanBeforeUpdateImages(ctx, cli, installed)
+}
+
+// releaseOrphanBeforeUpdateImages removes the tags of every app's repository that no complete
+// copy of an installed app holds. Never forced: an image a container or another tag uses stays.
+func releaseOrphanBeforeUpdateImages(ctx context.Context, cli imageTagger, installed []string) {
+	held := map[string]bool{} // "<repo>:" + "-<stamp>"
+	for _, app := range installed {
+		if m, _ := readBeforeUpdateCopy(app); m != nil {
+			held[beforeUpdateRepo(app)+":"+"-"+notInATag.ReplaceAllString(m.Stamp, "-")] = true
+		}
+	}
+
+	listed, err := cli.ImageList(ctx, client.ImageListOptions{Filters: make(client.Filters).Add("reference", beforeUpdateRepoRoot+"*")})
+	if err != nil {
+		logger.Error("failed to list the image tags of the copies before an update", zap.Error(err))
+		return
+	}
+	for _, img := range listed.Items {
+		for _, tag := range img.RepoTags {
+			repo, name, ok := strings.Cut(tag, ":")
+			if !ok || !strings.HasPrefix(repo, beforeUpdateRepoRoot) {
+				continue
+			}
+			i := strings.LastIndex(name, "-")
+			if i >= 0 && held[repo+":"+name[i:]] {
+				continue
+			}
+			if _, err := cli.ImageRemove(ctx, tag, client.ImageRemoveOptions{}); err != nil {
+				logger.Info("an image tag no copy holds stays", zap.Error(err), zap.String("tag", tag))
+			}
+		}
+	}
+}
+
+// BeforeUpdateCopy is the app's complete copy from before its last update, nil when none.
+func BeforeUpdateCopy(app string) (*BeforeUpdateManifest, error) {
+	return readBeforeUpdateCopy(app)
+}
+
+// BeforeUpdateRoomFor says whether the copy the app's next update takes fits, and its size.
+func BeforeUpdateRoomFor(ctx context.Context, app *ComposeApp) (fits bool, bytes int64) {
+	return beforeUpdateRoomFor(ctx, app)
+}
+
+// DropBeforeUpdateCopy removes the app's copy and the tags that hold its images; never while
+// an update or a go-back uses it (ErrAppBusy).
+func DropBeforeUpdateCopy(ctx context.Context, app string) error {
+	end, err := Begin(app, "drop copy")
+	if err != nil {
+		return err
+	}
+	defer end()
+	_, cli, err := applyDocker()
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	return dropBeforeUpdateCopy(ctx, cli, app)
+}

@@ -54,6 +54,7 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 
 	dashboardHidden := service.DashboardHidden.List()
 	updateChecksOff := service.UpdateChecksOff.List()
+	updateWithoutCopy := service.UpdateWithoutCopy.List()
 	v2AppGridItems := lo.FilterMap(lo.Values(composeAppsWithStoreInfo), func(app codegen.ComposeAppWithStoreInfo, i int) (codegen.WebAppGridItem, bool) {
 		item, err := WebAppGridItemAdapterV2(&app)
 		if err != nil {
@@ -86,6 +87,15 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 			item.UpdateChecksOff = lo.ToPtr(true)
 			item.UpdateAvailable = lo.ToPtr(false)
 			item.NewerTags = nil
+		}
+		// the owner's menu: go back to the version before, update without a copy
+		if owner && item.Name != nil {
+			if m, _ := service.BeforeUpdateCopy(*item.Name); m != nil {
+				item.BeforeUpdate = lo.ToPtr(true)
+			}
+			if slices.Contains(updateWithoutCopy, *item.Name) {
+				item.UpdateWithoutCopy = lo.ToPtr(true)
+			}
 		}
 
 		return *item, true

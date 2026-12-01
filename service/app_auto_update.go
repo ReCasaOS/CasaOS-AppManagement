@@ -405,8 +405,9 @@ func rolledBackStill(ctx context.Context, app, from string) bool {
 		logger.Error("automatic updates: the update's image cannot be read, the app stays at the version its owner went back to", zap.Error(err), zap.String("app", app))
 		return true
 	}
+	// a reference pinned by digest is the very image whatever the registry says
 	i := strings.LastIndex(from, "@sha256:")
-	if i < 0 {
+	if i < 0 || target == from {
 		return target == from
 	}
 	if target != from[:i] {

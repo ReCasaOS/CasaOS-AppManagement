@@ -97,6 +97,10 @@ func main() {
 		// same reason as above: an operation running now would be taken for one to undo.
 		service.RecoverGitApps(ctx)
 
+		// The copies a stopped update left, or an app removed since, and the image tags no copy
+		// holds. Once, here, before the nights and the routes can start an update.
+		service.CleanBeforeUpdateCopies(ctx)
+
 		config.RemoveRuntimeIfNoNvidiaGPUFlag = *removeRuntimeIfNoNvidiaGPUFlag
 	}
 

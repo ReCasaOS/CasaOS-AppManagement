@@ -1,0 +1,109 @@
+package v2
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
+	"github.com/ReCasaOS/CasaOS-AppManagement/service"
+	"github.com/docker/compose/v5/pkg/api"
+	"github.com/labstack/echo/v4"
+	"gotest.tools/v3/assert"
+)
+
+// callAs runs route on a request of the owner, or of the account 2 from outside.
+func callAs(t *testing.T, owner bool, method, body string, route func(echo.Context) error) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(method, "/", strings.NewReader(body))
+	if owner {
+		request = internalRequest(t, request)
+	} else {
+		request.RemoteAddr = "203.0.113.5:40000"
+		request.Header.Set("user_id", "2")
+	}
+	recorder := httptest.NewRecorder()
+	assert.NilError(t, route(echo.New().NewContext(request, recorder)))
+
+	return recorder
+}
+
+func TestOnlyTheOwnerSeesOrUsesTheCopy(t *testing.T) {
+	wasList, wasRoot := service.UpdateWithoutCopyPath, service.BeforeUpdateRoot
+	t.Cleanup(func() { service.UpdateWithoutCopyPath, service.BeforeUpdateRoot = wasList, wasRoot })
+	service.UpdateWithoutCopyPath = filepath.Join(t.TempDir(), "update-without-copy.json")
+	root := t.TempDir()
+	service.BeforeUpdateRoot = filepath.Join(root, "before-update")
+	assert.NilError(t, os.MkdirAll(filepath.Join(service.BeforeUpdateRoot, "web"), 0o700))
+	t.Setenv("DOCKER_HOST", "unix:///nonexistent/docker.sock")
+
+	a := &AppManagement{}
+	routes := func(app string) map[string]func(echo.Context) error {
+		return map[string]func(echo.Context) error{
+			"GET copy":         func(c echo.Context) error { return a.GetBeforeUpdate(c, app) },
+			"POST restore":     func(c echo.Context) error { return a.RestoreBeforeUpdate(c, app) },
+			"DELETE copy":      func(c echo.Context) error { return a.DeleteBeforeUpdate(c, app) },
+			"GET without copy": func(c echo.Context) error { return a.GetUpdateWithoutCopy(c, app) },
+			"PUT without copy": func(c echo.Context) error { return a.SetUpdateWithoutCopy(c, app) },
+		}
+	}
+	for name, route := range routes("web") {
+		assert.Equal(t, callAs(t, false, http.MethodPut, `{"on":true}`, route).Code, http.StatusForbidden, name)
+	}
+	assert.Assert(t, !service.UpdateWithoutCopy.Has("web"))
+
+	// a name that is no app's never reaches the copies' root
+	for name, route := range routes("..") {
+		if name == "GET without copy" {
+			continue
+		}
+		assert.Equal(t, callAs(t, true, http.MethodPut, `{"on":true}`, route).Code, http.StatusBadRequest, name)
+	}
+	_, err := os.Stat(filepath.Join(service.BeforeUpdateRoot, "web"))
+	assert.NilError(t, err)
+
+	set := routes("web")["PUT without copy"]
+	assert.Equal(t, callAs(t, true, http.MethodPut, `{}`, set).Code, http.StatusBadRequest)
+	answer := callAs(t, true, http.MethodPut, `{"on":true}`, set)
+	assert.Equal(t, answer.Code, http.StatusOK)
+	assert.Assert(t, strings.Contains(answer.Body.String(), `"on":true`), answer.Body.String())
+	assert.Assert(t, service.UpdateWithoutCopy.Has("web"))
+
+	assert.Equal(t, callAs(t, true, http.MethodDelete, "", routes("web")["DELETE copy"]).Code, http.StatusOK)
+	_, err = os.Stat(filepath.Join(service.BeforeUpdateRoot, "web"))
+	assert.Assert(t, os.IsNotExist(err), "the copy is still there")
+}
+
+// planServices is what the plan of an update of every app reaches.
+type planServices struct {
+	service.Services
+	compose *service.ComposeService
+	store   *service.AppStoreManagement
+}
+
+func (s planServices) Compose() *service.ComposeService               { return s.compose }
+func (s planServices) AppStoreManagement() *service.AppStoreManagement { return s.store }
+
+// Measuring the copies walks every app's data: only the owner's plan does.
+func TestANonOwnersPlanIsNotMeasured(t *testing.T) {
+	previous, wasStacks, wasPlan := service.MyService, service.ListComposeStacks, planUpdateAll
+	t.Cleanup(func() { service.MyService, service.ListComposeStacks, planUpdateAll = previous, wasStacks, wasPlan })
+	service.MyService = planServices{compose: service.NewComposeService(), store: service.NewAppStoreManagement()}
+	service.ListComposeStacks = func(context.Context) ([]api.Stack, error) { return nil, nil }
+	measured := []bool{}
+	planUpdateAll = func(_ context.Context, _ map[string]*service.ComposeApp, _ func(*service.ComposeApp) bool, _ func(string) (*service.ComposeApp, error), measure bool) []codegen.ComposeAppUpdatePlanApp {
+		measured = append(measured, measure)
+		return nil
+	}
+
+	plan := func(c echo.Context) error {
+		return (&AppManagement{}).ComposeAppUpdatePlan(c, codegen.ComposeAppUpdatePlanParams{})
+	}
+	assert.Equal(t, callAs(t, false, http.MethodGet, "", plan).Code, http.StatusOK)
+	assert.Equal(t, callAs(t, true, http.MethodGet, "", plan).Code, http.StatusOK)
+	assert.DeepEqual(t, measured, []bool{false, true})
+}

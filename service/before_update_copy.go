@@ -351,32 +351,10 @@ func checkBeforeUpdateManifest(ctx context.Context, m BeforeUpdateManifest) erro
 // at is filled. Folders the copy does not hold are not touched. The compose files and .env
 // go back where they were.
 func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error {
-	if err := checkBeforeUpdateManifest(ctx, m); err != nil {
-		return err
-	}
 	dir := beforeUpdateDir(m.App)
-
-	// every target is settled before the first one is touched: a link swapped since the
-	// copy was taken (by a container that mounts a parent folder) must empty nothing
-	roots := &beforeUpdateRoots{app: m.App}
-	targets := make([]string, len(m.Entries))
-	for i, e := range m.Entries {
-		// a link made, swapped or lost since (a disk not mounted), here or in a parent, empties and makes nothing
-		real, err := resolveAsFarAsItGoes(e.Path)
-		if err != nil {
-			return err
-		}
-		if real != e.Resolved {
-			return fmt.Errorf("%q now leads to %q, not %q: it is left alone", e.Path, real, e.Resolved)
-		}
-		if err := roots.checkResolved(ctx, real); err != nil {
-			return err
-		}
-		targets[i] = real
-		// a link that leads to "/" must never be emptied
-		if !filepath.IsAbs(targets[i]) || filepath.Dir(targets[i]) == targets[i] {
-			return fmt.Errorf("copy names a path it must not empty: %q", e.Path)
-		}
+	targets, err := beforeUpdateTargets(ctx, m)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errNothingPutBack, err)
 	}
 
 	for i, e := range m.Entries {
@@ -414,6 +392,40 @@ func putBeforeUpdateDataBack(ctx context.Context, m BeforeUpdateManifest) error 
 	}
 
 	return nil
+}
+
+// errNothingPutBack: the put back refused before it wrote anything.
+var errNothingPutBack = errors.New("nothing was put back")
+
+// beforeUpdateTargets settles where each entry of the copy goes, before the first one is
+// touched: a link swapped since the copy was taken (by a container that mounts a parent
+// folder) must empty nothing.
+func beforeUpdateTargets(ctx context.Context, m BeforeUpdateManifest) ([]string, error) {
+	if err := checkBeforeUpdateManifest(ctx, m); err != nil {
+		return nil, err
+	}
+	roots := &beforeUpdateRoots{app: m.App}
+	targets := make([]string, len(m.Entries))
+	for i, e := range m.Entries {
+		// a link made, swapped or lost since (a disk not mounted), here or in a parent, empties and makes nothing
+		real, err := resolveAsFarAsItGoes(e.Path)
+		if err != nil {
+			return nil, err
+		}
+		if real != e.Resolved {
+			return nil, fmt.Errorf("%q now leads to %q, not %q: it is left alone", e.Path, real, e.Resolved)
+		}
+		if err := roots.checkResolved(ctx, real); err != nil {
+			return nil, err
+		}
+		targets[i] = real
+		// a link that leads to "/" must never be emptied
+		if !filepath.IsAbs(targets[i]) || filepath.Dir(targets[i]) == targets[i] {
+			return nil, fmt.Errorf("copy names a path it must not empty: %q", e.Path)
+		}
+	}
+
+	return targets, nil
 }
 
 func emptyDir(dir string) error {

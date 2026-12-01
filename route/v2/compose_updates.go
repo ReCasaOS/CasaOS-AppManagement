@@ -20,6 +20,9 @@ import (
 // CheckImageUpdates is the registry sweep `check=true` asks for; a var so a test can see it run.
 var CheckImageUpdates = service.CheckImageUpdates
 
+// planUpdateAll is the plan; a var so a test sees whose plan measures the copies.
+var planUpdateAll = service.PlanUpdateAll
+
 func (a *AppManagement) ComposeAppUpdatePlan(ctx echo.Context, params codegen.ComposeAppUpdatePlanParams) error {
 	requestCtx := ctx.Request().Context()
 	// a sweep acts on every app and writes the shared cache: only the owner starts one
@@ -52,7 +55,7 @@ func (a *AppManagement) ComposeAppUpdatePlan(ctx echo.Context, params codegen.Co
 	}
 
 	// measuring the copies walks every app's data: the owner's plan only, the one asked
-	plan := service.PlanUpdateAll(requestCtx, apps, store.IsUpdateAvailable, store.ComposeApp, isOwner(ctx))
+	plan := planUpdateAll(requestCtx, apps, store.IsUpdateAvailable, store.ComposeApp, isOwner(ctx))
 
 	return ctx.JSON(http.StatusOK, codegen.ComposeAppUpdatePlanOK{Data: &codegen.ComposeAppUpdatePlan{Apps: plan}})
 }

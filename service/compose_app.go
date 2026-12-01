@@ -1332,6 +1332,8 @@ func (a *ComposeApp) Uninstall(ctx context.Context, deleteConfigFolder bool) err
 	}
 
 	a.removeUninstalledFolders(ctx, deleteConfigFolder)
+	// a later install of the same name starts with no copy, and is copied before its updates
+	forgetBeforeUpdate(ctx, dockerClient, a.Name)
 
 	// a schedule of an app that is gone fails every night; its backups stay where they went
 	if err := forgetBackupSchedules(a.Name); err != nil {
