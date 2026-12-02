@@ -126,7 +126,11 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 	previous, _ := readBeforeUpdateCopy(a.Name)
 
 	// before the stop: a power cut from here brings back the files before the update
-	a.noteInterrupted(notePhaseCopy, before, images)
+	paths := make([]string, 0, len(before))
+	for p := range before {
+		paths = append(paths, p)
+	}
+	a.noteInterrupted(interruptedNote{Phase: notePhaseCopy, Files: before, Images: images, Sums: sumsOnDisk(paths)})
 	if err := compose.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
 		// a stop that failed part-way may have put containers down: they come back with the rest
 		return nil, fmt.Errorf("the app could not be stopped for the copy before the update: %w", err)
@@ -144,7 +148,7 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 	}
 
 	// complete: a power cut from here starts the app as it is, the copy kept
-	a.noteInterrupted(notePhaseUpdate, nil, nil)
+	a.noteInterrupted(interruptedNote{Phase: notePhaseUpdate})
 
 	// the previous copy's tags go only now the new one is complete; a drop first released them already
 	if previous != nil && !room.DropOldFirst {
@@ -168,7 +172,7 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 func (a *ComposeApp) putCopyBackAfterUpdate(ctx context.Context, compose api.Compose, m *BeforeUpdateManifest) error {
 	ctx = context.WithoutCancel(ctx)
 	// a power cut from here runs the put back again
-	a.noteInterrupted(notePhasePutBack, nil, nil)
+	a.noteInterrupted(interruptedNote{Phase: notePhasePutBack, Stamp: m.Stamp})
 	if err := compose.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
 		return fmt.Errorf("the app's data could not be put back as it was before the update, the new version would not stop: %w", err)
 	}

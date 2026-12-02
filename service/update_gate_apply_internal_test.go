@@ -35,20 +35,24 @@ const (
 // createRecorder is compose's Up as pullAndApply drives it, recording each definition created.
 type createRecorder struct {
 	api.Compose
-	created  []*types.Project
-	started  int
-	stops    int
-	calls    []string // "stop", "create next", "create old", "start", in order
-	failNext error    // what a create of the update's definition answers
-	onNext   func()   // what the update's definition does as it is created: writes its data
-	stopErr  error    // what a stop answers
-	onStop   func()   // what is looked at as the app is stopped
+	created   []*types.Project
+	started   int
+	stops     int
+	calls     []string // "stop", "create next", "create old", "start", in order
+	failNext  error    // what a create of the update's definition answers
+	onNext    func()   // what the update's definition does as it is created: writes its data
+	stopErr   error    // what a stop answers
+	onStop    func()   // what is looked at as the app is stopped
+	createErr error    // what any create answers, the old definition's too
 }
 
 func (c *createRecorder) Create(_ context.Context, project *types.Project, _ api.CreateOptions) error {
 	c.created = append(c.created, project)
 	_, next := project.Services["app"].Environment["VERSION"]
 	c.calls = append(c.calls, map[bool]string{true: "create next", false: "create old"}[next])
+	if c.createErr != nil {
+		return c.createErr
+	}
 	if next {
 		if c.onNext != nil {
 			c.onNext()
@@ -125,7 +129,9 @@ func newGateRig(t *testing.T, verdict error) *gateRig {
 	// a copy before the update lands in the test's own folder, on a disk with room, and
 	// the folders the box leaves out are the test's own
 	wasRoot, wasDisk, wasExclusions, wasSums := BeforeUpdateRoot, diskOf, BackupExclusionsPath, BeforeUpdateSumRoot
-	t.Cleanup(func() { BeforeUpdateRoot, diskOf, BackupExclusionsPath, BeforeUpdateSumRoot = wasRoot, wasDisk, wasExclusions, wasSums })
+	t.Cleanup(func() {
+		BeforeUpdateRoot, diskOf, BackupExclusionsPath, BeforeUpdateSumRoot = wasRoot, wasDisk, wasExclusions, wasSums
+	})
 	BeforeUpdateRoot = filepath.Join(t.TempDir(), "before-update")
 	BeforeUpdateSumRoot = filepath.Join(t.TempDir(), "sums")
 	diskOf = func(string) (string, int64, int64, error) { return "/DATA", 90 << 30, 100 << 30, nil }

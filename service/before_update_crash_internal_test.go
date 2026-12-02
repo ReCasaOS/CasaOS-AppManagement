@@ -28,6 +28,27 @@ func phaseOf(t *testing.T, app string) string {
 	return ""
 }
 
+// copyNote is the note an update of the rig writes as its copy starts: the update's own
+// compose file and .env already on disk, the old ones kept.
+func copyNote(r copyRig) interruptedNote {
+	env := r.app.EnvFile()
+	return interruptedNote{
+		App: "web", Phase: notePhaseCopy, ComposeFiles: []string{r.composeFile},
+		Files:  map[string][]byte{r.composeFile: []byte(r.oldCompose), env: []byte("OLD=1\n")},
+		Images: map[string]string{"app": "sha256:old"},
+		Sums:   sumsOnDisk([]string{r.composeFile, env}),
+	}
+}
+
+// putBackNote is the note of a put back of the app's copy as it is now.
+func putBackNote(t *testing.T, r copyRig) interruptedNote {
+	t.Helper()
+	m, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.Assert(t, m != nil)
+	return interruptedNote{App: "web", Phase: notePhasePutBack, ComposeFiles: []string{r.composeFile}, Stamp: m.Stamp}
+}
+
 func contains(calls []string, want ...string) bool {
 	for _, w := range want {
 		if !slices.Contains(calls, w) {
@@ -42,13 +63,9 @@ func contains(calls []string, want ...string) bool {
 func TestAnUpdateCutDuringItsCopyBringsTheOldVersionBack(t *testing.T) {
 	r := newCopyRig(t)
 	env := r.app.EnvFile()
-	assert.NilError(t, writeInterruptedNote(interruptedNote{
-		App: "web", Phase: notePhaseCopy, ComposeFiles: []string{r.composeFile},
-		Files:  map[string][]byte{r.composeFile: []byte(r.oldCompose), env: []byte("OLD=1\n")},
-		Images: map[string]string{"app": "sha256:old"},
-	}))
 	assert.NilError(t, os.WriteFile(r.composeFile, []byte(r.newCompose), 0o600))
 	assert.NilError(t, os.WriteFile(env, []byte("NEW=1\n"), 0o600))
+	assert.NilError(t, writeInterruptedNote(copyNote(r)))
 	half := filepath.Join(BeforeUpdateRoot, "web.new", "data", "0")
 	assert.NilError(t, os.MkdirAll(half, 0o700))
 
@@ -86,7 +103,7 @@ func TestAnUpdateCutAfterItsCopyStartsTheAppAsItIs(t *testing.T) {
 // Stopped while a put back ran: it runs again from the copy, then the old version starts.
 func TestAPutBackCutHalfwayRunsAgain(t *testing.T) {
 	r, _ := updatedRig(t)
-	assert.NilError(t, writeInterruptedNote(interruptedNote{App: "web", Phase: notePhasePutBack, ComposeFiles: []string{r.composeFile}}))
+	assert.NilError(t, writeInterruptedNote(putBackNote(t, r)))
 
 	RecoverInterruptedUpdates(context.Background())
 
@@ -102,8 +119,8 @@ func TestAPutBackCutOnACopyThatChangedTouchesNothing(t *testing.T) {
 	r, _ := updatedRig(t)
 	m, err := readBeforeUpdateCopy("web")
 	assert.NilError(t, err)
+	assert.NilError(t, writeInterruptedNote(putBackNote(t, r)))
 	assert.NilError(t, os.WriteFile(filepath.Join(beforeUpdateDir("web"), m.Files[0].Copy), []byte(r.newCompose+"# edited\n"), 0o600))
-	assert.NilError(t, writeInterruptedNote(interruptedNote{App: "web", Phase: notePhasePutBack, ComposeFiles: []string{r.composeFile}}))
 
 	RecoverInterruptedUpdates(context.Background())
 

@@ -44,6 +44,32 @@ type interruptedNote struct {
 	Files map[string][]byte `json:"files,omitempty"`
 	// copy: the image each service ran before the update
 	Images map[string]string `json:"images,omitempty"`
+	// copy: the SHA-256 of the files on disk as the note was written, "" for one not there
+	Sums map[string]string `json:"sums,omitempty"`
+	// putback: the stamp of the copy being put back
+	Stamp string `json:"stamp,omitempty"`
+	// putback: a go-back by the owner (not the put back after a failed update), and the image it left
+	GoBack   bool   `json:"go_back,omitempty"`
+	LeftFrom string `json:"left_from,omitempty"`
+}
+
+// ErrInterruptedUpdate refuses an update of an app an interrupted update or go-back left: its
+// note is acted on at the next start, or by a go-back.
+var ErrInterruptedUpdate = errors.New("this app was left by an interrupted update or go-back; restart the service or go back first")
+
+// sumsOnDisk is the SHA-256 of each file as it is now, "" for one not there.
+func sumsOnDisk(paths []string) map[string]string {
+	sums := map[string]string{}
+	for _, p := range paths {
+		text, err := os.ReadFile(p)
+		if err != nil {
+			sums[p] = ""
+			continue
+		}
+		sums[p] = sumOf(text)
+	}
+
+	return sums
 }
 
 func interruptedNotePath(app string) string {
@@ -76,7 +102,16 @@ func writeInterruptedNote(n interruptedNote) error {
 		return err
 	}
 
-	return os.Rename(tmp, interruptedNotePath(n.App))
+	if err := os.Rename(tmp, interruptedNotePath(n.App)); err != nil {
+		return err
+	}
+	// the rename itself reaches the disk
+	d, err := os.Open(BeforeUpdateSumRoot)
+	if err != nil {
+		return err
+	}
+
+	return errors.Join(d.Sync(), d.Close())
 }
 
 // readInterruptedNote is the app's note, nil when there is none.
@@ -102,13 +137,43 @@ func forgetInterruptedNote(app string) {
 	}
 }
 
-// noteInterrupted writes where the app's update or go-back stands. A note that cannot be written
-// does not stop the flow: what it lacks is only the recovery after a power cut.
-func (a *ComposeApp) noteInterrupted(phase string, files map[string][]byte, images map[string]string) {
-	n := interruptedNote{App: a.Name, Phase: phase, ComposeFiles: a.ComposeFiles, Files: files, Images: images}
+// noteInterrupted writes where the app's update or go-back stands, n's phase and what it binds
+// the note to. A note that cannot be written does not stop the flow: what it lacks is only the
+// recovery after a power cut.
+func (a *ComposeApp) noteInterrupted(n interruptedNote) {
+	n.App, n.ComposeFiles = a.Name, a.ComposeFiles
 	if err := writeInterruptedNote(n); err != nil {
-		logger.Error("could not write down where the app's update stands", zap.Error(err), zap.String("app", a.Name), zap.String("phase", phase))
+		logger.Error("could not write down where the app's update stands", zap.Error(err), zap.String("app", a.Name), zap.String("phase", n.Phase))
 	}
+}
+
+// errNoteOutdated: what the note is about is not what is on the box now; acting on it would
+// undo something newer.
+var errNoteOutdated = errors.New("the app changed since; nothing done")
+
+func sumsOfFiles(files map[string][]byte) map[string]string {
+	sums := map[string]string{}
+	for p, text := range files {
+		sums[p] = ""
+		if text != nil {
+			sums[p] = sumOf(text)
+		}
+	}
+
+	return sums
+}
+
+func sameSums(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for p, s := range a {
+		if other, ok := b[p]; !ok || other != s {
+			return false
+		}
+	}
+
+	return true
 }
 
 // filesBeforeUpdate are the app's compose files and .env as they are now, before an update
@@ -132,6 +197,9 @@ func (a *ComposeApp) filesBeforeUpdate() (map[string][]byte, error) {
 func RecoverInterruptedUpdates(ctx context.Context) {
 	entries, err := os.ReadDir(BeforeUpdateSumRoot)
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			logger.Error("the notes of interrupted updates cannot be read: no app is brought back", zap.Error(err))
+		}
 		return
 	}
 	apps := []string{}
@@ -150,7 +218,14 @@ func RecoverInterruptedUpdates(ctx context.Context) {
 		}
 		logger.Error("an update or a go-back of the app did not finish; bringing it back",
 			zap.String("app", app), zap.String("phase", n.Phase), zap.Time("since", n.Since))
-		if err := recoverInterrupted(ctx, *n); err != nil {
+		err = recoverInterrupted(ctx, *n)
+		if errors.Is(err, errNoteOutdated) {
+			logger.Error("the note of an interrupted update is not about the app as it is now; nothing done",
+				zap.Error(err), zap.String("app", app), zap.String("phase", n.Phase))
+			forgetInterruptedNote(app)
+			continue
+		}
+		if err != nil {
 			logger.Error("the app could not be brought back after an interrupted update; tried again at the next start",
 				zap.Error(err), zap.String("app", app), zap.String("phase", n.Phase))
 			continue
@@ -177,6 +252,14 @@ func recoverInterrupted(ctx context.Context, n interruptedNote) error {
 
 	switch n.Phase {
 	case notePhaseCopy:
+		// as the note left them, or as an earlier recovery already put them back
+		paths := make([]string, 0, len(n.Files))
+		for p := range n.Files {
+			paths = append(paths, p)
+		}
+		if now := sumsOnDisk(paths); !sameSums(now, n.Sums) && !sameSums(now, sumsOfFiles(n.Files)) {
+			return errNoteOutdated
+		}
 		// the files as they were before the update; the data was never touched
 		for p, text := range n.Files {
 			if err := putFileBack(p, text); err != nil {
@@ -188,7 +271,7 @@ func recoverInterrupted(ctx context.Context, n interruptedNote) error {
 			return err
 		}
 		pointTagsBack(ctx, cli, n.App, imagesByTag(a, n.Images))
-		if err := a.up(ctx, service, true); err != nil {
+		if err := a.up(ctx, service, true); !keepNewDefinition(err) {
 			return err
 		}
 		// the copy never completed: the sweep would remove it too
@@ -204,7 +287,7 @@ func recoverInterrupted(ctx context.Context, n interruptedNote) error {
 		if err != nil {
 			return err
 		}
-		if err := a.up(ctx, service, true); err != nil {
+		if err := a.up(ctx, service, true); !keepNewDefinition(err) {
 			return err
 		}
 		RecordAppEvent(n.App, "brought-back-after-interrupted-update", "", "", "brought back after an interrupted update")
@@ -216,9 +299,16 @@ func recoverInterrupted(ctx context.Context, n interruptedNote) error {
 		if err != nil {
 			return fmt.Errorf("the put back is not run again: %w", err)
 		}
+		if m.Stamp != n.Stamp {
+			return fmt.Errorf("%w: the copy there now is not the one being put back", errNoteOutdated)
+		}
 		a, err := load()
 		if err != nil {
 			return err
+		}
+		// what a go-back refuses before it stops the app is refused here too
+		if err := checkGoBackWith(ctx, cli, a, m); err != nil {
+			return fmt.Errorf("the put back is not run again: %w", err)
 		}
 		if err := service.Stop(ctx, n.App, api.StopOptions{}); err != nil {
 			return err
@@ -231,10 +321,19 @@ func recoverInterrupted(ctx context.Context, n interruptedNote) error {
 			return err
 		}
 		pointTagsBack(ctx, cli, n.App, imagesByTag(old, m.Images))
-		if err := old.up(ctx, service, true); err != nil {
+		// what the night must not bring back, as the go-back would have said
+		if n.LeftFrom != "" {
+			setRolledBackFrom(n.App, n.LeftFrom)
+		}
+		if err := old.up(ctx, service, true); !keepNewDefinition(err) {
 			return err
 		}
-		RecordAppEvent(n.App, "brought-back-after-interrupted-go-back", m.To, m.From, "brought back after an interrupted go-back")
+		// a put back after a failed update is part of that update
+		if n.GoBack {
+			RecordAppEvent(n.App, "brought-back-after-interrupted-go-back", m.To, m.From, "brought back after an interrupted go-back")
+		} else {
+			RecordAppEvent(n.App, "brought-back-after-interrupted-update", m.To, m.From, "brought back after an interrupted update")
+		}
 	default:
 		return fmt.Errorf("a note of a phase that does not exist: %q", n.Phase)
 	}

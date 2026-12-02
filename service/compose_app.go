@@ -1044,6 +1044,14 @@ func (a *ComposeApp) pullAndApply(ctx context.Context, newComposeYAML []byte, ne
 // pullAndApplyCopy is pullAndApply that also says which copy of the app's data it took: nil
 // for none. On a failure the copy has been put back already.
 func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte, newEnv *[]byte, gate bool, policy beforeUpdatePolicy) (copied *BeforeUpdateManifest, retErr error) {
+	// an update takes over only a note it writes itself: one already there is for the next start
+	// or a go-back to act on
+	if policy != copyNone {
+		if n, err := readInterruptedNote(a.Name); err != nil || n != nil {
+			return copied, errors.Join(ErrInterruptedUpdate, err)
+		}
+	}
+
 	// backup current compose file
 	currentComposeFile := a.ComposeFiles[0]
 
@@ -1074,10 +1082,16 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 		if before, err = a.filesBeforeUpdate(); err != nil {
 			return copied, err
 		}
-		defer forgetInterruptedNote(a.Name)
 	}
 
 	success := false
+	// after the defer below: an update ends its own note either way; any apply that worked ends
+	// a note an earlier one left, the app being what the owner just applied
+	defer func() {
+		if policy != copyNone || success {
+			forgetInterruptedNote(a.Name)
+		}
+	}()
 	var blocked *UpdateBlockedError
 	noRoom := false // stopped before anything was touched, like a blocked update
 

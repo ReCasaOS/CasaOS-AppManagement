@@ -122,7 +122,7 @@ func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateMani
 	}
 
 	// a power cut from here runs the put back again; the note goes once the go-back ends either way
-	a.noteInterrupted(notePhasePutBack, nil, nil)
+	a.noteInterrupted(interruptedNote{Phase: notePhasePutBack, Stamp: m.Stamp, GoBack: true, LeftFrom: leftFrom})
 	defer forgetInterruptedNote(a.Name)
 	if err := service.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
 		err = fmt.Errorf("the app would not stop to go back to the version before its update: %w", err)
@@ -299,6 +299,7 @@ func (a *ComposeApp) dropCopyBehind(ctx context.Context) {
 // forgetBeforeUpdate is what an uninstall drops: the copy and its tags, the owner's "without a
 // copy", and what the night kept of the app's go-back and lack of room.
 func forgetBeforeUpdate(ctx context.Context, cli imageTagger, app string) {
+	forgetInterruptedNote(app)
 	if err := dropBeforeUpdateCopy(ctx, cli, app); err != nil {
 		logger.Error("failed to remove the copy of an uninstalled app", zap.Error(err), zap.String("app", app))
 	}
