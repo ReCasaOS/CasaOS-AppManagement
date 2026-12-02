@@ -80,8 +80,14 @@ type autoUpdateState struct {
 	// the apps whose update the scan stopped, and on what; the owner was told when it was written
 	Blocked map[string]blockedUpdate `json:"blocked,omitempty"`
 	// whether an update is checked by the scan module before it is applied; nil is yes
-	ScanBeforeUpdate *bool                   `json:"scan_before_update,omitempty"`
-	Runs             []codegen.AutoUpdateRun `json:"runs"`
+	ScanBeforeUpdate *bool `json:"scan_before_update,omitempty"`
+	// the apps left as they are because the copy before their update does not fit; the
+	// owner was told the night it was written
+	NoRoom map[string]bool `json:"no_room,omitempty"`
+	// the main image each app was rolled back from by its owner: the night leaves the app
+	// while the update it would apply has that main image
+	RolledBackFrom map[string]string       `json:"rolled_back_from,omitempty"`
+	Runs           []codegen.AutoUpdateRun `json:"runs"`
 }
 
 func (s autoUpdateState) scanBeforeUpdate() bool { return s.ScanBeforeUpdate == nil || *s.ScanBeforeUpdate }
@@ -103,7 +109,10 @@ var autoUpdateLock sync.Mutex
 var autoUpdateNight sync.Mutex
 
 func readAutoUpdate() (autoUpdateState, error) {
-	state := autoUpdateState{Apps: []string{}, Runs: []codegen.AutoUpdateRun{}, Failures: map[string]int{}, Seen: map[string]time.Time{}, Blocked: map[string]blockedUpdate{}}
+	state := autoUpdateState{
+		Apps: []string{}, Runs: []codegen.AutoUpdateRun{}, Failures: map[string]int{}, Seen: map[string]time.Time{},
+		Blocked: map[string]blockedUpdate{}, NoRoom: map[string]bool{}, RolledBackFrom: map[string]string{},
+	}
 	content, err := os.ReadFile(AutoUpdatePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
@@ -128,6 +137,12 @@ func readAutoUpdate() (autoUpdateState, error) {
 	}
 	if state.Blocked == nil {
 		state.Blocked = map[string]blockedUpdate{}
+	}
+	if state.NoRoom == nil {
+		state.NoRoom = map[string]bool{}
+	}
+	if state.RolledBackFrom == nil {
+		state.RolledBackFrom = map[string]string{}
 	}
 
 	return state, nil
@@ -215,6 +230,8 @@ func SetAppAutoUpdate(app string, on bool, now time.Time) (*codegen.AutoUpdate, 
 		delete(state.Failures, app)
 		delete(state.Seen, app)
 		delete(state.Blocked, app)
+		delete(state.NoRoom, app)
+		delete(state.RolledBackFrom, app)
 	default:
 		// nothing changes: nothing is written
 		return autoUpdateOf(state, now), nil
@@ -359,6 +376,52 @@ func targetImages(running, written, store *ComposeApp) map[string]string {
 	return images
 }
 
+// updateTargetMainImage is the main image an update run now would give the app. A variable so
+// a test asks no catalogue.
+var updateTargetMainImage = func(ctx context.Context, app string) (string, error) {
+	apps, err := MyService.Compose().List(ctx)
+	if err != nil {
+		return "", err
+	}
+	running, ok := apps[app]
+	if !ok {
+		return "", fmt.Errorf("%s is not installed", app)
+	}
+	images, err := updateTargetImages(ctx, app)
+	if err != nil {
+		return "", err
+	}
+
+	return images[mainService(running)], nil
+}
+
+// rolledBackStill says the update the night would apply brings back the main image the owner
+// rolled back from: "<ref>@sha256:<digest>" when that image had a repo digest, then the registry
+// still publishes that digest under the ref (a floating tag moves), else "<ref>". A target or
+// a registry that cannot be read holds the app: trying would bring back what the owner left.
+func rolledBackStill(ctx context.Context, app, from string) bool {
+	target, err := updateTargetMainImage(ctx, app)
+	if err != nil {
+		logger.Error("automatic updates: the update's image cannot be read, the app stays at the version its owner went back to", zap.Error(err), zap.String("app", app))
+		return true
+	}
+	// a reference pinned by digest is the very image whatever the registry says
+	i := strings.LastIndex(from, "@sha256:")
+	if i < 0 || target == from {
+		return target == from
+	}
+	if target != from[:i] {
+		return false
+	}
+	digest, err := registryDigestOf(target)
+	if err != nil {
+		logger.Error("automatic updates: the registry does not answer, the app stays at the version its owner went back to", zap.Error(err), zap.String("app", app))
+		return true
+	}
+
+	return digest == from[i+1:]
+}
+
 // stillBlocked says tonight's update would pull, for every service that blocked it, the
 // very reference that was blocked, and the registry still publishes the very image that
 // blocked it: trying again would be refused again. Any doubt, a registry that does not
@@ -400,7 +463,10 @@ func sameBlock(a, b []BlockedImage) bool {
 
 // autoUpdateOne updates one app as the run of every app does. A variable so a test runs
 // no update.
-var autoUpdateOne = UpdateOneForRun
+var autoUpdateOne = func(ctx context.Context, app string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
+	// with a copy, always: no room leaves the app as it is
+	return UpdateOneForRun(ctx, app, false)
+}
 
 // installedApps is the apps the night can update: the compose apps, without the ones
 // built from a repository, which deploy by themselves already. A variable so a test
@@ -463,7 +529,7 @@ func RunDueAutoUpdates(ctx context.Context, now time.Time) {
 	// Past its window, a night is skipped rather than run in the day.
 	if !now.Before(slot.Add(autoUpdateWindow)) {
 		logger.Info("automatic updates: the night was missed, the box was off or busy", zap.Time("night", slot))
-		finishAutoUpdateNight(slot, nil, nil, nil, nil, nil, nil)
+		finishAutoUpdateNight(slot, nil, autoUpdateNightChanges{})
 		return
 	}
 	// The night waits, slot undone, for what must not be crossed: an upgrade of the
@@ -508,15 +574,13 @@ func runAutoUpdates(ctx context.Context, slot, now time.Time) {
 	}
 
 	run := codegen.AutoUpdateRun{At: now, Apps: []codegen.ComposeAppUpdateRunApp{}}
-	removed := []string{}
-	failures := map[string]int{}
-	// the apps blocked tonight; newlyBlocked is the ones whose block is new: the owner is told those
-	blocks := map[string]blockedUpdate{}
-	newlyBlocked := []string{}
-	// the apps whose earlier block is lifted
-	unblocked := map[string]bool{}
-	// when each app's update was first found; a zero time forgets it
-	seen := map[string]time.Time{}
+	changes := autoUpdateNightChanges{
+		failures: map[string]int{}, seen: map[string]time.Time{}, blocks: map[string]blockedUpdate{},
+		unblocked: map[string]bool{}, noRoom: map[string]bool{}, rolledBackLeft: map[string]string{},
+	}
+	removed, failures, seen, blocks, unblocked := []string{}, changes.failures, changes.seen, changes.blocks, changes.unblocked
+	// newlyBlocked and newlyNoRoom are the apps whose block, or lack of room, is new: the owner is told those
+	newlyBlocked, newlyNoRoom := []string{}, []string{}
 	wait := time.Duration(state.minDays()) * 24 * time.Hour
 	for _, app := range state.Apps {
 		autoUpdateLock.Lock()
@@ -567,6 +631,18 @@ func runAutoUpdates(ctx context.Context, slot, now time.Time) {
 			}
 			continue
 		}
+		// rolled back by its owner: left while the update would bring back the main image they
+		// left, a doubt included. The wait of a newer one counts from the night it is found.
+		if from, ok := current.RolledBackFrom[app]; ok && from != "" {
+			if rolledBackStill(ctx, app, from) {
+				left := "left at the version the owner went back to"
+				entry.State, entry.Message = codegen.ComposeAppUpdateRunAppStateCurrent, &left
+				run.Apps = append(run.Apps, entry)
+				seen[app] = time.Time{}
+				continue
+			}
+			changes.rolledBackLeft[app] = from
+		}
 		// The wait counts from the night that first found the update: the box cannot
 		// tell when the image was published, only when it saw it.
 		first, known := current.Seen[app]
@@ -596,7 +672,7 @@ func runAutoUpdates(ctx context.Context, slot, now time.Time) {
 		}
 
 		var blocked []BlockedImage
-		result, message, blocked = autoUpdateOne(ctx, app)
+		result, message, blocked = autoUpdateOne(withNightRolledBack(ctx, current.RolledBackFrom[app]), app)
 		entry.State = result
 		if message != "" {
 			entry.Message = &message
@@ -614,20 +690,29 @@ func runAutoUpdates(ctx context.Context, slot, now time.Time) {
 			}
 		case codegen.ComposeAppUpdateRunAppStateQueued:
 			// taken by something else between appBusy and the update: as busy, nothing changes
+		case codegen.ComposeAppUpdateRunAppStateNoCopyRoom:
+			// not a failure, and the wait is not restarted: the app stays on its switch
+			changes.noRoom[app] = true
+			if !current.NoRoom[app] {
+				newlyNoRoom = append(newlyNoRoom, app)
+			}
 		case codegen.ComposeAppUpdateRunAppStateFailed:
 			failures[app] = current.Failures[app] + 1
 			unblocked[app] = true
 		default:
 			failures[app] = 0
 			unblocked[app] = true
+			// the copy found room, or none was needed
+			changes.noRoom[app] = false
 			// updated, or up to date by the time it ran: the next update waits afresh
 			seen[app] = time.Time{}
 		}
 		logger.Info("automatic update", zap.String("app", app), zap.String("state", string(result)), zap.String("message", message))
 	}
 
-	finishAutoUpdateNight(slot, &run, removed, failures, seen, blocks, unblocked)
-	tellAutoUpdateNight(ctx, run, newlyBlocked)
+	changes.removed = removed
+	finishAutoUpdateNight(slot, &run, changes)
+	tellAutoUpdateNight(ctx, run, newlyBlocked, newlyNoRoom)
 }
 
 // publishEvent is how the night, the newer versions, the cleanup and an app's update and
@@ -636,8 +721,9 @@ func runAutoUpdates(ctx context.Context, slot, now time.Time) {
 var publishEvent = PublishEventWrapper
 
 // tellAutoUpdateNight says what the night did, for the alerts: the apps it updated and the
-// ones whose update failed. A night that changed nothing says nothing.
-func tellAutoUpdateNight(ctx context.Context, run codegen.AutoUpdateRun, blocked []string) {
+// ones whose update failed; blocked and noRoom are the apps newly blocked, or newly left for
+// lack of room for the copy before the update. A night that changed nothing says nothing.
+func tellAutoUpdateNight(ctx context.Context, run codegen.AutoUpdateRun, blocked, noRoom []string) {
 	var updated, failed []string
 	for _, app := range run.Apps {
 		switch app.State {
@@ -650,19 +736,34 @@ func tellAutoUpdateNight(ctx context.Context, run codegen.AutoUpdateRun, blocked
 			}
 		}
 	}
-	if len(updated) == 0 && len(failed) == 0 && len(blocked) == 0 {
+	if len(updated) == 0 && len(failed) == 0 && len(blocked) == 0 && len(noRoom) == 0 {
 		return
 	}
 	publishEvent(ctx, common.EventTypeAutoUpdateNightEnd, map[string]string{
 		common.PropertyTypeAutoUpdateUpdated.Name: strings.Join(updated, ","),
 		common.PropertyTypeAutoUpdateFailed.Name:  strings.Join(failed, ","),
 		common.PropertyTypeAutoUpdateBlocked.Name: strings.Join(blocked, ","),
+		common.PropertyTypeAutoUpdateNoRoom.Name:  strings.Join(noRoom, ","),
 	})
+}
+
+// autoUpdateNightChanges is what a night changes in the state, app by app.
+type autoUpdateNightChanges struct {
+	removed   []string
+	failures  map[string]int
+	seen      map[string]time.Time
+	blocks    map[string]blockedUpdate
+	unblocked map[string]bool
+	// true: left for lack of room; false: that is over
+	noRoom map[string]bool
+	// the rolled-back-from entries a newer update made obsolete, with the image read
+	rolledBackLeft map[string]string
 }
 
 // finishAutoUpdateNight writes that the night is done, with its run when there was one,
 // the apps that are gone forgotten, and the count of failures of each app updated.
-func finishAutoUpdateNight(slot time.Time, run *codegen.AutoUpdateRun, removed []string, failures map[string]int, seen map[string]time.Time, blocks map[string]blockedUpdate, unblocked map[string]bool) {
+func finishAutoUpdateNight(slot time.Time, run *codegen.AutoUpdateRun, c autoUpdateNightChanges) {
+	removed, failures, seen, blocks, unblocked := c.removed, c.failures, c.seen, c.blocks, c.unblocked
 	autoUpdateLock.Lock()
 	defer autoUpdateLock.Unlock()
 
@@ -696,10 +797,26 @@ func finishAutoUpdateNight(slot time.Time, run *codegen.AutoUpdateRun, removed [
 			state.Blocked[app] = block
 		}
 	}
+	// not for an app turned off while the night ran
+	for app, left := range c.noRoom {
+		if left && slices.Contains(state.Apps, app) {
+			state.NoRoom[app] = true
+		} else {
+			delete(state.NoRoom, app)
+		}
+	}
+	// unless the owner rolled back again while the night ran
+	for app, from := range c.rolledBackLeft {
+		if state.RolledBackFrom[app] == from {
+			delete(state.RolledBackFrom, app)
+		}
+	}
 	for _, app := range removed {
 		delete(state.Failures, app)
 		delete(state.Seen, app)
 		delete(state.Blocked, app)
+		delete(state.NoRoom, app)
+		delete(state.RolledBackFrom, app)
 	}
 	if run != nil {
 		state.Runs = append(state.Runs, *run)

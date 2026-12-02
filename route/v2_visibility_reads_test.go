@@ -63,6 +63,11 @@ func (d readsDocker) SampleContainerStats(context.Context, []string) map[string]
 	return map[string]*container.StatsResponse{}
 }
 
+// VolumeMountpoints places no volume: the plan of an update says the copy's room cannot be told.
+func (d readsDocker) VolumeMountpoints(context.Context, []string) map[string]string {
+	return map[string]string{}
+}
+
 func (d readsDocker) GetContainerAppList(_, _, _ *string) (*[]model.MyAppList, *[]model.MyAppList) {
 	v1, loose := []model.MyAppList{}, slices.Clone(d.loose)
 	return &v1, &loose
@@ -575,7 +580,7 @@ func TestAnIdBelowOneIsABadRequest(t *testing.T) {
 
 func TestTheUpdateRunNamesNoHiddenApp(t *testing.T) {
 	r := newReadsRig(t)
-	_, err := service.StartUpdateAll([]string{shownApp, hiddenApp}, func(context.Context, string) (codegen.ComposeAppUpdateRunAppState, string, []service.BlockedImage) {
+	_, err := service.StartUpdateAll([]string{shownApp, hiddenApp}, nil, func(context.Context, string, bool) (codegen.ComposeAppUpdateRunAppState, string, []service.BlockedImage) {
 		return codegen.ComposeAppUpdateRunAppStateUpdated, "done", nil
 	})
 	assert.NilError(t, err)

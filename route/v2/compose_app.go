@@ -554,6 +554,12 @@ func (a *AppManagement) UpdateComposeApp(ctx echo.Context, id codegen.ComposeApp
 		message := "only the owner can update without the vulnerability check"
 		return ctx.JSON(http.StatusForbidden, codegen.ResponseForbidden{Message: &message})
 	}
+	// and going on without a copy of the app's data
+	withoutCopy := params.WithoutCopy != nil && *params.WithoutCopy
+	if withoutCopy && !isOwner(ctx) {
+		message := "only the owner can update without a copy of the app's data"
+		return ctx.JSON(http.StatusForbidden, codegen.ResponseForbidden{Message: &message})
+	}
 
 	composeApps, err := service.MyService.Compose().List(ctx.Request().Context())
 	if err != nil {
@@ -613,7 +619,7 @@ func (a *AppManagement) UpdateComposeApp(ctx echo.Context, id codegen.ComposeApp
 
 	backgroundCtx := common.WithProperties(context.Background(), PropertiesFromQueryParams(ctx))
 
-	if err := composeApp.Update(backgroundCtx, skipScan); err != nil {
+	if err := composeApp.Update(backgroundCtx, skipScan, withoutCopy); err != nil {
 		logger.Error("failed to update compose app", zap.Error(err), zap.String("appID", id))
 		return conflictOrServerError(ctx, err)
 	}

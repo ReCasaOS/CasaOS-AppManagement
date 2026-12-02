@@ -20,12 +20,19 @@ var DashboardHiddenPath = "/var/lib/casaos/dashboard-hidden.json"
 // nights leave them alone.
 var UpdateChecksOffPath = "/var/lib/casaos/update-checks-off.json"
 
+// UpdateWithoutCopyPath lists the apps the owner updates without a copy of their data first.
+var UpdateWithoutCopyPath = "/var/lib/casaos/update-without-copy.json"
+
 // DashboardHidden is the box's one list.
 var DashboardHidden = &appList{path: &DashboardHiddenPath, what: "the list of apps hidden from the dashboard cannot be read, so none is hidden"}
 
 // UpdateChecksOff is the apps whose updates are not checked. A file that cannot be read
 // turns no check off: a badge shown again is the safe side.
 var UpdateChecksOff = &appList{path: &UpdateChecksOffPath, what: "the list of apps whose update checks are off cannot be read, so every app is checked"}
+
+// UpdateWithoutCopy is the apps updated without a copy first. A file that cannot be read
+// turns no copy off: a copy taken is the safe side.
+var UpdateWithoutCopy = &appList{path: &UpdateWithoutCopyPath, what: "the list of apps updated without a copy cannot be read, so every app is copied"}
 
 // appList is a box-wide list of app names kept in one file.
 type appList struct {

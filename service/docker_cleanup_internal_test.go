@@ -79,6 +79,8 @@ func TestLeftoverImagesAreWhatNoContainerHoldsAndNoAppNames(t *testing.T) {
 		"the digest an app pins":                      {image.Summary{RepoTags: []string{"postgres:16"}, RepoDigests: []string{"postgres@sha256:" + sha}}, false},
 		"what compose built for a service":            {image.Summary{RepoTags: []string{"jellyfin-proxy:latest"}}, false},
 		"a deployment from a repository":              {image.Summary{RepoTags: []string{"myapp-web:git-0123456789ab"}}, false},
+		// the image an app ran before its update, held for going back
+		"held by a copy before an update": {image.Summary{RepoTags: []string{"recasaos-before-update/web:app-20261201T100000.000Z"}}, false},
 		"a container holds it":                        {image.Summary{RepoTags: []string{"alpine:3.20"}, Containers: 1}, false},
 		// -1 is "not counted", which is not zero
 		"a count the daemon did not give": {image.Summary{RepoTags: []string{"alpine:3.20"}, Containers: -1}, false},

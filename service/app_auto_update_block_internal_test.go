@@ -256,7 +256,7 @@ func TestSwitchOffSkipsTheGate(t *testing.T) {
 	assert.NilError(t, err)
 	heard := hearUpdate(t)
 
-	err = r.app.pullAndApply(context.Background(), []byte(gatedNext), nil, true)
+	err = r.app.pullAndApply(context.Background(), []byte(gatedNext), nil, true, copyNone)
 	var blocked *UpdateBlockedError
 	assert.Assert(t, !errors.As(err, &blocked), "%v", err)
 	assert.Equal(t, r.checks(), 0)

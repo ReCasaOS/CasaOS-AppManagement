@@ -243,7 +243,7 @@ func (a *ComposeApp) SetTitle(title, lang string) {
 
 // Update is what the update button does: the app is replaced in the background
 // and the request returns at once; the events of the update say the rest.
-func (a *ComposeApp) Update(ctx context.Context, skipScan bool) error {
+func (a *ComposeApp) Update(ctx context.Context, skipScan, withoutCopy bool) error {
 	end, err := Begin(a.Name, "update")
 	if err != nil {
 		return err
@@ -257,27 +257,32 @@ func (a *ComposeApp) Update(ctx context.Context, skipScan bool) error {
 
 	go func() {
 		defer end()
-		_ = a.applyUpdate(ctx, newComposeYAML, !skipScan)
+		_, _ = a.applyUpdate(ctx, newComposeYAML, !skipScan, a.beforeUpdatePolicy(withoutCopy), false)
 	}()
 
 	return nil
 }
 
 // UpdateNow is Update waited for: the run of every app at once does them one
-// after another (compose_update_all.go).
-func (a *ComposeApp) UpdateNow(ctx context.Context) error {
+// after another (compose_update_all.go). copied is the copy of the app's data the update
+// took, nil when it took none.
+func (a *ComposeApp) UpdateNow(ctx context.Context, withoutCopy bool) (copied *BeforeUpdateManifest, err error) {
 	end, err := Begin(a.Name, "update")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer end()
+	// the night read its state before: a go-back since, now that the app is held, is seen here
+	if err := checkNightRolledBack(ctx, a.Name); err != nil {
+		return nil, err
+	}
 
 	newComposeYAML, ctx, err := a.prepareUpdate(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return a.applyUpdate(ctx, newComposeYAML, true)
+	return a.applyUpdate(ctx, newComposeYAML, true, a.beforeUpdatePolicy(withoutCopy), true)
 }
 
 // prepareUpdate is the compose file the update writes, and the context its events
@@ -339,8 +344,11 @@ func (a *ComposeApp) storeComposeAppForUpdate() (*ComposeApp, error) {
 }
 
 // applyUpdate replaces the app with the compose file given and says so on the
-// bus, begin to end, error included. gate asks the scan module first (update_gate.go).
-func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gate bool) error {
+// bus, begin to end, error included. gate asks the scan module first (update_gate.go);
+// policy says whether the app's data is copied first (before_update_apply.go), and copied is
+// that copy, nil when none was taken. waited is the night and the update of every app, which
+// say no room for the copy in their run: not an error of the app's.
+func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gate bool, policy beforeUpdatePolicy, waited bool) (*BeforeUpdateManifest, error) {
 	go publishEvent(ctx, common.EventTypeAppUpdateBegin, nil)
 
 	defer publishEvent(ctx, common.EventTypeAppUpdateEnd, nil)
@@ -349,7 +357,8 @@ func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gat
 	defer MyService.AppStoreManagement().FinishUpgrade(a.Name)
 
 	before := mainImage(a)
-	if err := a.PullAndApply(ctx, newComposeYAML, gate); err != nil {
+	copied, err := a.pullAndApplyCopy(ctx, newComposeYAML, nil, gate, policy)
+	if err != nil {
 		// not a failure: the app runs what it ran before, and the owner is told why
 		var blocked *UpdateBlockedError
 		if errors.As(err, &blocked) {
@@ -360,7 +369,11 @@ func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gat
 			})
 
 			logger.Info("update blocked: the new images are worse", zap.Error(err), zap.String("name", a.Name))
-			return err
+			return nil, err
+		}
+		if waited && errors.Is(err, ErrNoRoomForCopy) {
+			logger.Info("update left: no room for the copy before it", zap.Error(err), zap.String("name", a.Name))
+			return nil, err
 		}
 
 		go publishEvent(ctx, common.EventTypeAppUpdateError, map[string]string{
@@ -368,7 +381,7 @@ func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gat
 		})
 
 		logger.Error("failed to update compose app", zap.Error(err), zap.String("name", a.Name))
-		return err
+		return nil, err
 	}
 	// a is still the app before the update: the image after is the one in the files just applied
 	after := ""
@@ -376,6 +389,11 @@ func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gat
 		after = mainImage(updated)
 	}
 	RecordAppEvent(a.Name, "updated", before, after, "")
+
+	// an update that took no copy leaves none: a go-back would skip this version and its data
+	if copied == nil {
+		a.dropCopyBehind(ctx)
+	}
 
 	// The update applied. app:update-end is published whether this succeeded or
 	// failed, so without this it says nothing at all and the dashboard has no
@@ -386,7 +404,7 @@ func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gat
 	// `offered` left at true keeps badging an app that has just been updated
 	forgetImageUpdates(a.Name)
 
-	return nil
+	return copied, nil
 }
 
 // composeYAMLForUpdate is the docker-compose.yml an update writes, which depends on
@@ -1004,8 +1022,10 @@ func (a *ComposeApp) reapplyGlobals(ctx context.Context, service composeCreateSt
 	return a.Create(ctx, api.CreateOptions{}, service)
 }
 
+// PullAndApply applies a compose file without a copy of the app's data: an update goes
+// through applyUpdate, which takes one.
 func (a *ComposeApp) PullAndApply(ctx context.Context, newComposeYAML []byte, gate bool) error {
-	return a.pullAndApply(ctx, newComposeYAML, nil, gate)
+	return a.pullAndApply(ctx, newComposeYAML, nil, gate, copyNone)
 }
 
 // applyDocker is the daemon pullAndApply works with, a variable so a test gives it a fake one.
@@ -1014,47 +1034,100 @@ var applyDocker = apiService
 // pullAndApply writes the new compose file and, when newEnv is not nil, the new `.env` (empty
 // removes it), then pulls and (re)creates the app; both files are put back if that fails, so disk
 // and running state never diverge. gate asks the scan module about the pulled images before
-// anything is recreated: an update it blocks is undone like a failed one.
-func (a *ComposeApp) pullAndApply(ctx context.Context, newComposeYAML []byte, newEnv *[]byte, gate bool) error {
+// anything is recreated: an update it blocks is undone like a failed one. policy may copy the
+// app's data before anything is recreated: a failed apply then puts it back too.
+func (a *ComposeApp) pullAndApply(ctx context.Context, newComposeYAML []byte, newEnv *[]byte, gate bool, policy beforeUpdatePolicy) error {
+	_, err := a.pullAndApplyCopy(ctx, newComposeYAML, newEnv, gate, policy)
+	return err
+}
+
+// pullAndApplyCopy is pullAndApply that also says which copy of the app's data it took: nil
+// for none. On a failure the copy has been put back already.
+func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte, newEnv *[]byte, gate bool, policy beforeUpdatePolicy) (copied *BeforeUpdateManifest, retErr error) {
+	// an update takes over only a note it writes itself: one already there is for the next start
+	// or a go-back to act on
+	if policy != copyNone {
+		if n, err := readInterruptedNote(a.Name); err != nil || n != nil {
+			return copied, errors.Join(ErrInterruptedUpdate, err)
+		}
+	}
+
 	// backup current compose file
 	currentComposeFile := a.ComposeFiles[0]
 
 	backupComposeFile := currentComposeFile + "." + "bak"
 	if err := file.CopySingleFile(currentComposeFile, backupComposeFile, ""); err != nil {
-		return err
+		return copied, err
 	}
 
 	var oldEnv []byte // nil when there was none: WriteEnvFile(nil) removes
 	if newEnv != nil {
 		var err error
 		if oldEnv, err = a.EnvFileText(); err != nil {
-			return err
+			return copied, err
 		}
 	}
 
 	// start compose app
 	service, dockerClient, err := applyDocker()
 	if err != nil {
-		return err
+		return copied, err
 	}
 	defer dockerClient.Close()
 
-	success := false
-	var blocked *UpdateBlockedError
+	// the files as they are before the update writes its own: what a power cut during the copy
+	// brings back. The note goes once the update ends either way, after the defer below.
+	var before map[string][]byte
+	if policy != copyNone {
+		if before, err = a.filesBeforeUpdate(); err != nil {
+			return copied, err
+		}
+	}
 
-	// the images the app runs now, by tag: a pull that keeps a tag moves it
-	held := imagesRunBy(ctx, dockerClient, a)
+	success := false
+	// after the defer below: an update ends its own note either way; any apply that worked ends
+	// a note an earlier one left, the app being what the owner just applied
+	defer func() {
+		if policy != copyNone || success {
+			forgetInterruptedNote(a.Name)
+		}
+	}()
+	var blocked *UpdateBlockedError
+	noRoom := false // stopped before anything was touched, like a blocked update
+
+	// the images the app runs now, by service (the copy's manifest and tags) and by tag: a
+	// pull that keeps a tag moves it
+	heldByService := serviceImagesRunBy(ctx, dockerClient, a)
+	held := imagesByTag(a, heldByService)
 
 	defer func() {
 		if !success {
+			if copied != nil {
+				// the data first: the old app must start on what it left
+				if err := a.putCopyBackAfterUpdate(ctx, service, copied); err != nil {
+					logger.Error("failed to put the app's data back after a failed update", zap.Error(err), zap.String("name", a.Name))
+					retErr = errors.Join(retErr, err)
+				}
+			}
+
+			// what the pull brought in, read before the tags go back: a disk too short for the
+			// copy is the last place to leave them
+			var pulled []string
+			if noRoom {
+				pulled = pulledSince(ctx, dockerClient, held)
+			}
+
 			pointTagsBack(ctx, dockerClient, a.Name, held)
 
 			// the images the gate refused, now that no tag of this app names them. Never
 			// forced: Docker keeps one a container or another tag holds, another app's included.
 			if blocked != nil {
 				for _, image := range blocked.Images {
-					_, _ = dockerClient.ImageRemove(ctx, image.ID, client.ImageRemoveOptions{})
+					pulled = append(pulled, image.ID)
 				}
+			}
+			for _, id := range pulled {
+				_, _ = dockerClient.ImageRemove(ctx, id, client.ImageRemoveOptions{})
 			}
 
 			if err := file.CopySingleFile(backupComposeFile, currentComposeFile, ""); err != nil {
@@ -1071,13 +1144,18 @@ func (a *ComposeApp) pullAndApply(ctx context.Context, newComposeYAML []byte, ne
 
 			// a blocked update stopped before any container was touched: re-upping would only
 			// start what was stopped, drop orphans, or recreate on a tag left on the blocked image
-			if blocked != nil {
+			if blocked != nil || noRoom {
 				return
 			}
 
 			// with RemoveOrphans: the new file may have added a service, and its container
 			// is not in the definition we just restored
-			if err := a.up(ctx, service, true); err != nil {
+			// data put back must not be left with the app stopped by a cancelled update
+			upCtx := ctx
+			if copied != nil {
+				upCtx = context.WithoutCancel(ctx)
+			}
+			if err := a.up(upCtx, service, true); err != nil {
 				logger.Error("failed to start original compose app", zap.Error(err), zap.String("name", a.Name))
 				return
 			}
@@ -1087,12 +1165,12 @@ func (a *ComposeApp) pullAndApply(ctx context.Context, newComposeYAML []byte, ne
 
 	// save new compose file
 	if err := file.WriteToFullPath(newComposeYAML, currentComposeFile, 0o600); err != nil {
-		return err
+		return copied, err
 	}
 
 	if newEnv != nil {
 		if err := a.WriteEnvFile(*newEnv); err != nil {
-			return err
+			return copied, err
 		}
 	}
 
@@ -1100,19 +1178,26 @@ func (a *ComposeApp) pullAndApply(ctx context.Context, newComposeYAML []byte, ne
 	// part of what docker runs
 	newComposeApp, err := LoadComposeAppFromConfigFile(a.Name, strings.Join(a.ComposeFiles, ","))
 	if err != nil {
-		return err
+		return copied, err
 	}
 
 	if err := newComposeApp.Pull(ctx); err != nil {
-		return err
+		return copied, err
 	}
 
 	// nil or *UpdateBlockedError: nothing has been recreated yet, the defer undoes the rest
 	if gate && ScanBeforeUpdate() {
 		if err := checkCandidates(ctx, dockerClient, a, newComposeApp); err != nil {
 			errors.As(err, &blocked)
-			return err
+			return copied, err
 		}
+	}
+
+	// after the gate, before anything is recreated; an error here brings the old app back up
+	copied, err = a.takeCopyBeforeUpdate(ctx, service, dockerClient, newComposeApp, policy, heldByService, backupComposeFile, before)
+	if err != nil {
+		noRoom = errors.Is(err, ErrNoRoomForCopy)
+		return copied, err
 	}
 
 	go publishEvent(ctx, common.EventTypeContainerStartBegin, nil)
@@ -1124,7 +1209,7 @@ func (a *ComposeApp) pullAndApply(ctx context.Context, newComposeYAML []byte, ne
 	// previous app started from them, so disk and running state never diverge
 	err = newComposeApp.UpWithCheckRequire(ctx, service)
 	success = keepNewDefinition(err)
-	return err
+	return copied, err
 }
 
 // keepNewDefinition reports whether an apply that ended with err must leave the new
@@ -1280,6 +1365,8 @@ func (a *ComposeApp) Uninstall(ctx context.Context, deleteConfigFolder bool) err
 	}
 
 	a.removeUninstalledFolders(ctx, deleteConfigFolder)
+	// a later install of the same name starts with no copy, and is copied before its updates
+	forgetBeforeUpdate(ctx, dockerClient, a.Name)
 
 	// a schedule of an app that is gone fails every night; its backups stay where they went
 	if err := forgetBackupSchedules(a.Name); err != nil {
@@ -1429,7 +1516,7 @@ func (a *ComposeApp) apply(ctx context.Context, newComposeYAML []byte, newEnv *[
 
 		defer publishEvent(ctx, common.EventTypeAppApplyChangesEnd, nil)
 
-		if err := a.pullAndApply(ctx, newComposeYAML, newEnv, false); err != nil {
+		if err := a.pullAndApply(ctx, newComposeYAML, newEnv, false, copyNone); err != nil {
 			go publishEvent(ctx, common.EventTypeAppApplyChangesError, map[string]string{
 				common.PropertyTypeMessage.Name: err.Error(),
 			})

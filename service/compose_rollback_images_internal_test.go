@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/compose-spec/compose-go/v2/types"
@@ -75,8 +76,25 @@ func (d *fakeTagger) ImageTag(_ context.Context, options client.ImageTagOptions)
 func (d *fakeTagger) ImageRemove(_ context.Context, id string, options client.ImageRemoveOptions) (client.ImageRemoveResult, error) {
 	d.removed = append(d.removed, options)
 	d.calls = append(d.calls, "remove "+id)
+	delete(d.tags, id) // removing by tag name drops that tag
 
 	return client.ImageRemoveResult{}, errors.New("image is being used by a stopped container") // the outcome is ignored
+}
+
+// ImageList answers the "reference" filter, a prefix and a star, from the tags it holds.
+func (d *fakeTagger) ImageList(_ context.Context, options client.ImageListOptions) (client.ImageListResult, error) {
+	prefix := ""
+	for pattern := range options.Filters["reference"] {
+		prefix = strings.TrimSuffix(pattern, "*")
+	}
+	items := []image.Summary{}
+	for tag, id := range d.tags {
+		if strings.HasPrefix(tag, prefix) {
+			items = append(items, image.Summary{ID: id, RepoTags: []string{tag}})
+		}
+	}
+
+	return client.ImageListResult{Items: items}, nil
 }
 
 func (d *fakeTagger) Close() error { return nil }
@@ -135,4 +153,53 @@ func TestATagAnotherAppRunsIsLeftWhereItIs(t *testing.T) {
 
 	assert.Equal(t, len(daemon.tagged), 0)
 	assert.Equal(t, daemon.tags["redis:7"], "sha256:y")
+}
+func TestHeldImagesGetTheirTag(t *testing.T) {
+	daemon := &fakeTagger{tags: map[string]string{}}
+
+	err := holdBeforeUpdateImages(context.Background(), daemon, "web", map[string]string{"app": "sha256:aaa", "DB/1": "sha256:bbb"}, "20261201T100000.000Z")
+
+	assert.NilError(t, err)
+	assert.DeepEqual(t, daemon.tags, map[string]string{
+		"recasaos-before-update/web:app-20261201T100000.000Z":  "sha256:aaa",
+		"recasaos-before-update/web:DB-1-20261201T100000.000Z": "sha256:bbb",
+	})
+}
+
+func TestAnAppNameThatIsNotARepositoryIsSanitized(t *testing.T) {
+	daemon := &fakeTagger{tags: map[string]string{}}
+
+	assert.NilError(t, holdBeforeUpdateImages(context.Background(), daemon, "My App", map[string]string{"-.svc": "sha256:aaa"}, "s1"))
+
+	assert.DeepEqual(t, daemon.tags, map[string]string{"recasaos-before-update/my-app:_-.svc-s1": "sha256:aaa"})
+}
+
+func TestReleaseRemovesOnlyThisAppsTags(t *testing.T) {
+	daemon := &fakeTagger{tags: map[string]string{
+		"recasaos-before-update/web:app-s1":   "sha256:aaa",
+		"recasaos-before-update/web:db-s1":    "sha256:bbb",
+		"recasaos-before-update/web-x:app-s1": "sha256:ccc",
+		"nginx:latest":                        "sha256:aaa",
+	}}
+
+	_ = releaseBeforeUpdateImages(context.Background(), daemon, "web", "s1")
+
+	assert.DeepEqual(t, daemon.tags, map[string]string{
+		"recasaos-before-update/web-x:app-s1": "sha256:ccc",
+		"nginx:latest":                        "sha256:aaa",
+	})
+	for _, o := range daemon.removed {
+		assert.Assert(t, !o.Force)
+	}
+}
+
+func TestReleaseKeepsTheOtherStampsTags(t *testing.T) {
+	daemon := &fakeTagger{tags: map[string]string{
+		"recasaos-before-update/web:app-s1": "sha256:aaa",
+		"recasaos-before-update/web:app-s2": "sha256:bbb",
+	}}
+
+	_ = releaseBeforeUpdateImages(context.Background(), daemon, "web", "s1")
+
+	assert.DeepEqual(t, daemon.tags, map[string]string{"recasaos-before-update/web:app-s2": "sha256:bbb"})
 }

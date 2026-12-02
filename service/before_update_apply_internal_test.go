@@ -1,0 +1,324 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/moby/moby/client"
+	"gotest.tools/v3/assert"
+)
+
+// copyRig is the gate rig's app "web" with one covered bind, data/db reading v1.
+type copyRig struct {
+	*gateRig
+	db         string
+	oldCompose string
+	newCompose string
+}
+
+func newCopyRig(t *testing.T) copyRig {
+	t.Helper()
+	r := newGateRig(t, nil)
+
+	root := t.TempDir()
+	wasData, wasLinks, wasVolumes := appDataRoot, beforeUpdateLinkRoots, dockerVolumesRoot
+	t.Cleanup(func() { appDataRoot, beforeUpdateLinkRoots, dockerVolumesRoot = wasData, wasLinks, wasVolumes })
+	appDataRoot = filepath.Join(root, "AppData")
+	beforeUpdateLinkRoots = []string{filepath.Join(root, "mnt")}
+	dockerVolumesRoot = func(context.Context) (string, error) { return filepath.Join(root, "docker", "volumes"), nil }
+
+	data := filepath.Join(appDataRoot, "web", "data")
+	assert.NilError(t, os.MkdirAll(data, 0o755))
+	db := filepath.Join(data, "db")
+	assert.NilError(t, os.WriteFile(db, []byte("v1"), 0o600))
+
+	volumes := "    volumes:\n      - " + data + ":/data\n"
+	c := copyRig{
+		gateRig:    r,
+		db:         db,
+		oldCompose: "name: web\nservices:\n  app:\n    image: app:latest\n" + volumes,
+		newCompose: "name: web\nservices:\n  app:\n    image: app:latest\n" + volumes + "    environment:\n      VERSION: \"2\"\n",
+	}
+	assert.NilError(t, os.WriteFile(r.composeFile, []byte(c.oldCompose), 0o600))
+	app, err := LoadComposeAppFromConfigFile("web", r.composeFile)
+	assert.NilError(t, err)
+	r.app = app
+	// the new version writes its data as it starts
+	r.compose.onNext = func() { assert.NilError(t, os.WriteFile(db, []byte("v2"), 0o600)) }
+
+	return c
+}
+
+func (c copyRig) read(t *testing.T, path string) string {
+	t.Helper()
+	text, err := os.ReadFile(path)
+	assert.NilError(t, err)
+	return string(text)
+}
+
+func TestAFailedUpdatePutsTheDataBack(t *testing.T) {
+	r := newCopyRig(t)
+	r.compose.failNext = errors.New("the new version would not start")
+	// the put back, in the order of the compose calls
+	wasCopy := copyTreeInto
+	t.Cleanup(func() { copyTreeInto = wasCopy })
+	copyTreeInto = func(ctx context.Context, src, dst string, dir int, name string) error {
+		if dst == filepath.Dir(r.db) {
+			r.compose.calls = append(r.compose.calls, "put back")
+		}
+		return wasCopy(ctx, src, dst, dir, name)
+	}
+
+	err := r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	assert.ErrorContains(t, err, "would not start")
+
+	assert.DeepEqual(t, r.compose.calls, []string{"stop", "create next", "stop", "put back", "create old", "start"})
+	assert.Equal(t, r.read(t, r.db), "v1")
+	assert.Equal(t, r.read(t, r.composeFile), r.oldCompose)
+	// stopped for the copy, then the new version stopped for the put back
+	assert.Equal(t, r.compose.stops, 2)
+	last := r.compose.created[len(r.compose.created)-1]
+	_, next := last.Services["app"].Environment["VERSION"]
+	assert.Assert(t, !next, "the old definition was not brought back")
+	assert.Equal(t, r.compose.started, 1)
+}
+
+func TestAnUpdateNotConfirmedKeepsItsData(t *testing.T) {
+	r := newCopyRig(t)
+	r.compose.failNext = fmt.Errorf("compose app `web` was started but %w", errUpNotConfirmed)
+
+	err := r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	assert.Assert(t, errors.Is(err, errUpNotConfirmed), "%v", err)
+
+	assert.Equal(t, r.read(t, r.db), "v2")
+	assert.Equal(t, r.read(t, r.composeFile), r.newCompose)
+	m, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.Assert(t, m != nil, "no copy kept")
+	assert.Equal(t, r.read(t, filepath.Join(beforeUpdateDir("web"), m.Entries[0].Copy, "db")), "v1")
+	// the compose file it keeps is the one the update replaced, not the update's
+	assert.Equal(t, r.read(t, filepath.Join(beforeUpdateDir("web"), m.Files[0].Copy)), r.oldCompose)
+	// the image the app ran is held for the copy, by service
+	assert.DeepEqual(t, m.Images, map[string]string{"app": "sha256:old"})
+	assert.Equal(t, r.daemon.tags["recasaos-before-update/web:app-"+m.Stamp], "sha256:old")
+}
+
+// A second update releases the first copy's tags once its own copy is complete.
+func TestAnUpdateReleasesThePreviousCopysTags(t *testing.T) {
+	r := newCopyRig(t)
+	first, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false, "")
+	assert.NilError(t, err)
+	assert.NilError(t, holdBeforeUpdateImages(context.Background(), r.daemon, "web", map[string]string{"app": "sha256:older"}, first.Stamp))
+	wasClock := backupClock
+	t.Cleanup(func() { backupClock = wasClock })
+	later := first.TakenAt.Add(time.Second)
+	backupClock = func() time.Time { return later }
+
+	assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired))
+
+	m, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.Assert(t, m.Stamp != first.Stamp)
+	held := []string{}
+	for tag := range r.daemon.tags {
+		if strings.HasPrefix(tag, "recasaos-before-update/") {
+			held = append(held, tag)
+		}
+	}
+	assert.DeepEqual(t, held, []string{"recasaos-before-update/web:app-" + m.Stamp})
+}
+
+func TestNoRoomStopsAnUpdateThatNeedsACopy(t *testing.T) {
+	r := newCopyRig(t)
+	diskOf = func(string) (string, int64, int64, error) { return "/DATA", 5 << 30, 100 << 30, nil }
+
+	err := r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	assert.Assert(t, errors.Is(err, ErrNoRoomForCopy), "%v", err)
+	assert.ErrorContains(t, err, "/DATA")
+
+	assert.Equal(t, len(r.compose.created), 0)
+	assert.Equal(t, r.compose.started, 0)
+	assert.Equal(t, r.compose.stops, 0)
+	assert.Equal(t, r.read(t, r.composeFile), r.oldCompose)
+	_, statErr := os.Stat(beforeUpdateDir("web"))
+	assert.Assert(t, os.IsNotExist(statErr), "a copy was made")
+	// the pulled image goes, never forced; the one the app runs stays
+	assert.DeepEqual(t, r.daemon.calls, []string{"tag app:latest sha256:old", "remove sha256:new"})
+	assert.DeepEqual(t, r.daemon.removed, []client.ImageRemoveOptions{{}})
+	assert.Equal(t, r.daemon.tags["app:latest"], "sha256:old")
+}
+
+// The old compose file goes into the copy before it is complete: when that write fails, the
+// previous copy is still the app's, its tags with it.
+func TestACopyThatCannotKeepTheOldComposeKeepsThePreviousOne(t *testing.T) {
+	r := newCopyRig(t)
+	previous, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false, "")
+	assert.NilError(t, err)
+	assert.NilError(t, holdBeforeUpdateImages(context.Background(), r.daemon, "web", map[string]string{"app": "sha256:older"}, previous.Stamp))
+	wasClock := backupClock
+	t.Cleanup(func() { backupClock = wasClock })
+	backupClock = func() time.Time { return previous.TakenAt.Add(time.Second) }
+
+	wasCopy := copyTree
+	t.Cleanup(func() { copyTree = wasCopy })
+	copyTree = func(ctx context.Context, src, dst string) error {
+		// the data goes first: a file where the compose files go stops their write
+		newDir := filepath.Dir(filepath.Dir(dst))
+		assert.NilError(t, os.WriteFile(filepath.Join(newDir, "compose"), nil, 0o600))
+		return wasCopy(ctx, src, dst)
+	}
+
+	err = r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	assert.ErrorContains(t, err, "the copy before the update could not be made")
+
+	kept, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.Equal(t, kept.Stamp, previous.Stamp)
+	assert.Equal(t, r.daemon.tags["recasaos-before-update/web:app-"+previous.Stamp], "sha256:older")
+	assert.Equal(t, r.read(t, r.composeFile), r.oldCompose)
+	assert.DeepEqual(t, r.compose.calls, []string{"stop", "create old", "start"})
+}
+
+func TestNoRoomGoesOnWhenTheOwnerSaidSo(t *testing.T) {
+	r := newCopyRig(t)
+	diskOf = func(string) (string, int64, int64, error) { return "/DATA", 5 << 30, 100 << 30, nil }
+
+	assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyIfRoom))
+
+	assert.Assert(t, r.compose.createdNext())
+	assert.Equal(t, r.read(t, r.composeFile), r.newCompose)
+	assert.Equal(t, r.compose.stops, 0)
+	_, statErr := os.Stat(beforeUpdateDir("web"))
+	assert.Assert(t, os.IsNotExist(statErr), "a copy was made")
+}
+
+func TestACopyThatFailsRestartsTheAppAsItWas(t *testing.T) {
+	r := newCopyRig(t)
+	previous, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false, "")
+	assert.NilError(t, err)
+
+	wasCopy := copyTree
+	t.Cleanup(func() { copyTree = wasCopy })
+	copyTree = func(context.Context, string, string) error { return errors.New("disk full") }
+
+	err = r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	assert.ErrorContains(t, err, "the copy before the update could not be made")
+	assert.ErrorContains(t, err, "disk full")
+
+	assert.Equal(t, r.read(t, r.composeFile), r.oldCompose)
+	assert.Equal(t, r.read(t, r.db), "v1")
+	// stopped for the copy, then brought back up on the old definition only
+	assert.Equal(t, r.compose.stops, 1)
+	assert.Equal(t, len(r.compose.created), 1)
+	_, next := r.compose.created[0].Services["app"].Environment["VERSION"]
+	assert.Assert(t, !next)
+	assert.Equal(t, r.compose.started, 1)
+
+	kept, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.Equal(t, kept.Stamp, previous.Stamp)
+}
+
+// The checksums of the new copy cannot be put in place: told as such, and the previous copy is
+// the app's again, not a new one without its checksums.
+func TestACheckFileThatCannotBeWrittenKeepsThePreviousCopy(t *testing.T) {
+	r := newCopyRig(t)
+	previous, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false, "")
+	assert.NilError(t, err)
+	wasClock := backupClock
+	t.Cleanup(func() { backupClock = wasClock })
+	backupClock = func() time.Time { return previous.TakenAt.Add(time.Second) }
+	// a folder where the checksums go: they cannot be renamed there
+	sum := beforeUpdateSumPath("web")
+	assert.NilError(t, os.Remove(sum))
+	assert.NilError(t, os.MkdirAll(filepath.Join(sum, "x"), 0o700))
+
+	err = r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	assert.ErrorContains(t, err, "the copy's check file could not be written")
+	assert.Assert(t, !strings.Contains(err.Error(), "could not be made"), "%v", err)
+
+	kept, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.Assert(t, kept != nil)
+	assert.Equal(t, kept.Stamp, previous.Stamp)
+	assert.Equal(t, r.read(t, r.composeFile), r.oldCompose)
+}
+
+func TestASettingsSaveTakesNoCopy(t *testing.T) {
+	r := newCopyRig(t)
+	copies := 0
+	wasCopy := copyTree
+	t.Cleanup(func() { copyTree = wasCopy })
+	copyTree = func(ctx context.Context, src, dst string) error { copies++; return wasCopy(ctx, src, dst) }
+
+	assert.NilError(t, r.app.Apply(context.Background(), []byte(r.newCompose)))
+	untilIdle(t, "web")
+
+	assert.Assert(t, r.compose.createdNext(), "the settings were not applied")
+	assert.Equal(t, copies, 0)
+	assert.Equal(t, r.compose.stops, 0)
+}
+
+// A named volume is copied from where Docker keeps it, and put back there.
+func TestANamedVolumeIsCopiedAndPutBack(t *testing.T) {
+	r := newCopyRig(t)
+	volumes, err := dockerVolumesRoot(context.Background())
+	assert.NilError(t, err)
+	data := filepath.Join(volumes, "web_db", "_data")
+	assert.NilError(t, os.MkdirAll(data, 0o755))
+	assert.NilError(t, os.WriteFile(filepath.Join(data, "db"), []byte("v1"), 0o600))
+
+	r.oldCompose = "name: web\nservices:\n  app:\n    image: app:latest\n    volumes:\n      - db:/data\nvolumes:\n  db: {}\n"
+	r.newCompose = "name: web\nservices:\n  app:\n    image: app:latest\n    volumes:\n      - db:/data\n    environment:\n      VERSION: \"2\"\nvolumes:\n  db: {}\n"
+	assert.NilError(t, os.WriteFile(r.composeFile, []byte(r.oldCompose), 0o600))
+	app, err := LoadComposeAppFromConfigFile("web", r.composeFile)
+	assert.NilError(t, err)
+	r.app = app
+	r.compose.onNext = func() { assert.NilError(t, os.WriteFile(filepath.Join(data, "db"), []byte("v2"), 0o600)) }
+	r.compose.failNext = errors.New("the new version would not start")
+
+	asked := []string{}
+	was := beforeUpdateVolumeMountpoints
+	t.Cleanup(func() { beforeUpdateVolumeMountpoints = was })
+	beforeUpdateVolumeMountpoints = func(_ context.Context, names []string) map[string]string {
+		asked = append(asked, names...)
+		return map[string]string{"web_db": data}
+	}
+
+	err = r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	assert.ErrorContains(t, err, "would not start")
+	assert.DeepEqual(t, asked, []string{"web_db"})
+	assert.Equal(t, r.read(t, filepath.Join(data, "db")), "v1")
+
+	// a volume Docker cannot place: no copy, and the app is never stopped for one
+	beforeUpdateVolumeMountpoints = func(context.Context, []string) map[string]string { return map[string]string{} }
+	r.compose.stops = 0
+	err = r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyIfRoom)
+	assert.ErrorContains(t, err, "Docker cannot say where the volume")
+	assert.Assert(t, !errors.Is(err, ErrNoRoomForCopy))
+	assert.Equal(t, r.compose.stops, 0)
+}
+
+func TestThePolicyOfAnUpdate(t *testing.T) {
+	wasList, wasGit := UpdateWithoutCopyPath, gitAppsDir
+	t.Cleanup(func() { UpdateWithoutCopyPath, gitAppsDir = wasList, wasGit })
+	UpdateWithoutCopyPath = filepath.Join(t.TempDir(), "update-without-copy.json")
+	gitAppsDir = t.TempDir()
+
+	app := &ComposeApp{Name: "web"}
+	assert.Equal(t, app.beforeUpdatePolicy(false), copyRequired)
+	assert.Equal(t, app.beforeUpdatePolicy(true), copyIfRoom)
+
+	assert.NilError(t, UpdateWithoutCopy.Set("web", true))
+	assert.Equal(t, app.beforeUpdatePolicy(false), copyNone)
+	assert.NilError(t, UpdateWithoutCopy.Set("web", false))
+
+	assert.NilError(t, os.WriteFile(gitAppFile("web", ".json"), []byte("{}"), 0o600))
+	assert.Equal(t, app.beforeUpdatePolicy(false), copyNone)
+}

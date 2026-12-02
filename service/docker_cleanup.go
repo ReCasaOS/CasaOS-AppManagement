@@ -270,6 +270,10 @@ func imageClaimed(refs []string, protection cleanupProtection) bool {
 		if strings.Contains(ref, "<none>") {
 			continue
 		}
+		// the image an app ran before its update, held for going back to it
+		if strings.HasPrefix(strings.TrimPrefix(ref, "docker.io/"), beforeUpdateRepoRoot) {
+			return true
+		}
 		repo, keys, err := imageKeys(ref)
 		if err != nil {
 			return true

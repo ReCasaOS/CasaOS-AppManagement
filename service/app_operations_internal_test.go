@@ -66,8 +66,9 @@ func TestAnUpdateIsRefusedWhileTheAppIsBusy(t *testing.T) {
 	app := &ComposeApp{Name: "jarvis", ComposeFiles: []string{"/nonexistent/docker-compose.yml"}}
 	holding(t, "jarvis")
 
-	assertBusy(t, app.Update(context.Background(), false))
-	assertBusy(t, app.UpdateNow(context.Background()))
+	assertBusy(t, app.Update(context.Background(), false, false))
+	_, err := app.UpdateNow(context.Background(), false)
+	assertBusy(t, err)
 }
 
 func TestAnInstallIsRefusedWhileTheAppIsBusy(t *testing.T) {

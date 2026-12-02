@@ -20,6 +20,9 @@ import (
 // CheckImageUpdates is the registry sweep `check=true` asks for; a var so a test can see it run.
 var CheckImageUpdates = service.CheckImageUpdates
 
+// planUpdateAll is the plan; a var so a test sees whose plan measures the copies.
+var planUpdateAll = service.PlanUpdateAll
+
 func (a *AppManagement) ComposeAppUpdatePlan(ctx echo.Context, params codegen.ComposeAppUpdatePlanParams) error {
 	requestCtx := ctx.Request().Context()
 	// a sweep acts on every app and writes the shared cache: only the owner starts one
@@ -51,7 +54,8 @@ func (a *AppManagement) ComposeAppUpdatePlan(ctx echo.Context, params codegen.Co
 		}
 	}
 
-	plan := service.PlanUpdateAll(apps, store.IsUpdateAvailable, store.ComposeApp)
+	// measuring the copies walks every app's data: the owner's plan only, the one asked
+	plan := planUpdateAll(requestCtx, apps, store.IsUpdateAvailable, store.ComposeApp, isOwner(ctx))
 
 	return ctx.JSON(http.StatusOK, codegen.ComposeAppUpdatePlanOK{Data: &codegen.ComposeAppUpdatePlan{Apps: plan}})
 }
@@ -67,7 +71,12 @@ func (a *AppManagement) UpdateComposeApps(ctx echo.Context) error {
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 	}
 
-	run, err := service.StartUpdateAll(request.Ids, service.UpdateOneForRun)
+	// updating without a copy is the owner's to say, as for one app
+	if len(lo.FromPtr(request.WithoutCopy)) > 0 && !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+
+	run, err := service.StartUpdateAll(request.Ids, lo.FromPtr(request.WithoutCopy), service.UpdateOneForRun)
 	if err != nil {
 		message := err.Error()
 		if errors.Is(err, service.ErrUpdateAllRunning) {

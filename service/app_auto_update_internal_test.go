@@ -325,7 +325,7 @@ func TestTheNightAndAnUpdateOfEveryAppExcludeEachOther(t *testing.T) {
 
 	// the night runs: an update of every app is refused
 	autoUpdateOne = func(context.Context, string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
-		_, err := StartUpdateAll([]string{"immich"}, func(context.Context, string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
+		_, err := StartUpdateAll([]string{"immich"}, nil, func(context.Context, string, bool) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
 			return codegen.ComposeAppUpdateRunAppStateUpdated, "", nil
 		})
 		assert.ErrorIs(t, err, ErrUpdateAllRunning)
@@ -433,7 +433,7 @@ func TestAnAppTakenWhenItsUpdateStartsIsNoFailure(t *testing.T) {
 
 	autoUpdateOne = func(_ context.Context, app string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
 		*updated = append(*updated, app)
-		return updateOutcome(ErrAppBusy{App: app, Running: "auto-restart"})
+		return updateOutcome(nil, ErrAppBusy{App: app, Running: "auto-restart"})
 	}
 	RunDueAutoUpdates(context.Background(), tonight.AddDate(0, 0, 1).Add(time.Minute))
 	assert.Equal(t, len(*updated), 2)

@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -25,6 +28,7 @@ type imageTagger interface {
 	ImageInspect(ctx context.Context, imageID string, inspectOpts ...client.ImageInspectOption) (client.ImageInspectResult, error)
 	ImageTag(ctx context.Context, options client.ImageTagOptions) (client.ImageTagResult, error)
 	ImageRemove(ctx context.Context, imageID string, options client.ImageRemoveOptions) (client.ImageRemoveResult, error)
+	ImageList(ctx context.Context, options client.ImageListOptions) (client.ImageListResult, error)
 }
 
 // imagesRunBy is, for each tag the app names, the image its containers run: not where the
@@ -32,6 +36,24 @@ type imageTagger interface {
 // container falls back on where the tag points. A reference pinned by digest is left
 // out: a digest does not move. So is one the daemon does not hold.
 func imagesRunBy(ctx context.Context, cli imageTagger, app *ComposeApp) map[string]string {
+	return imagesByTag(app, serviceImagesRunBy(ctx, cli, app))
+}
+
+// imagesByTag is imagesRunBy from what serviceImagesRunBy found.
+func imagesByTag(app *ComposeApp, byService map[string]string) map[string]string {
+	held := map[string]string{}
+	for name, id := range byService {
+		if ref := app.Services[name].Image; !strings.Contains(ref, "@") {
+			held[ref] = id
+		}
+	}
+
+	return held
+}
+
+// serviceImagesRunBy is imagesRunBy by service: the image ID each service of the app runs,
+// or the one its tag points at when it has no container.
+func serviceImagesRunBy(ctx context.Context, cli imageTagger, app *ComposeApp) map[string]string {
 	running := map[string]string{}
 	if listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
@@ -44,22 +66,22 @@ func imagesRunBy(ctx context.Context, cli imageTagger, app *ComposeApp) map[stri
 		}
 	}
 
-	held := map[string]string{}
+	images := map[string]string{}
 	for name, service := range app.Services {
 		ref := service.Image
-		if ref == "" || strings.Contains(ref, "@") {
+		if ref == "" {
 			continue
 		}
 		if id := running[name]; id != "" {
-			held[ref] = id
+			images[name] = id
 			continue
 		}
 		if inspected, err := cli.ImageInspect(ctx, ref); err == nil && inspected.ID != "" {
-			held[ref] = inspected.ID
+			images[name] = inspected.ID
 		}
 	}
 
-	return held
+	return images
 }
 
 // pointTagsBack makes each tag point at the image the app ran before the update. A tag
@@ -82,6 +104,19 @@ func pointTagsBack(ctx context.Context, cli imageTagger, app string, held map[st
 	}
 }
 
+// pulledSince is the images the app's tags point at now that they did not before: what a pull
+// brought in. Read before pointTagsBack.
+func pulledSince(ctx context.Context, cli imageTagger, held map[string]string) []string {
+	pulled := []string{}
+	for ref, id := range held {
+		if now, err := cli.ImageInspect(ctx, ref); err == nil && now.ID != "" && now.ID != id {
+			pulled = append(pulled, now.ID)
+		}
+	}
+
+	return pulled
+}
+
 // usedByAnotherApp: a container of another compose project, or of none, runs the image.
 // A daemon that cannot list its containers counts as yes: the tag is then left alone.
 func usedByAnotherApp(ctx context.Context, cli imageTagger, app, image string) bool {
@@ -96,4 +131,80 @@ func usedByAnotherApp(ctx context.Context, cli imageTagger, app, image string) b
 	}
 
 	return false
+}
+
+// beforeUpdateRepoRoot starts the repository of every tag that keeps an image the app ran
+// before an update: one repository per app, "<root><app>", and a tag "<service>-<stamp>".
+const beforeUpdateRepoRoot = "recasaos-before-update/"
+
+var (
+	validRepoName  = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+	notInARepoName = regexp.MustCompile(`[^a-z0-9]+`)
+	notInATag      = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
+)
+
+// beforeUpdateRepo is the repository of an app's held images. A compose project name
+// already fits; anything else is lowercased and its other characters become "-" (two
+// names can then share a repository, the stamp still tells the copies apart).
+func beforeUpdateRepo(app string) string {
+	if validRepoName.MatchString(app) {
+		return beforeUpdateRepoRoot + app
+	}
+	name := strings.Trim(notInARepoName.ReplaceAllString(strings.ToLower(app), "-"), "-")
+	if name == "" {
+		name = "app"
+	}
+
+	return beforeUpdateRepoRoot + name
+}
+
+// holdBeforeUpdateImages gives each image the app ran before the update a tag of its own,
+// so that pulling the new image, or pruning, cannot delete it while a copy exists.
+// held maps a SERVICE name to an image ID; stamp is the copy's (BeforeUpdateManifest.Stamp).
+func holdBeforeUpdateImages(ctx context.Context, cli imageTagger, app string, held map[string]string, stamp string) error {
+	stamp = notInATag.ReplaceAllString(stamp, "-")
+
+	var errs []error
+	for service, id := range held {
+		service = notInATag.ReplaceAllString(service, "-")
+		if service == "" || service[0] == '.' || service[0] == '-' { // a tag cannot start with those
+			service = "_" + service
+		}
+		if room := max(128-len(stamp)-1, 1); len(service) > room { // a tag is 128 characters at most
+			service = service[:room]
+		}
+
+		target := beforeUpdateRepo(app) + ":" + service + "-" + stamp
+		if _, err := cli.ImageTag(ctx, client.ImageTagOptions{Source: id, Target: target}); err != nil {
+			errs = append(errs, fmt.Errorf("tag %s: %w", target, err))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// releaseBeforeUpdateImages removes the tags that hold the images of one copy: those of
+// the app's repository that end with its stamp. Only the tag goes: an image a container
+// still uses, or another tag still names, stays.
+func releaseBeforeUpdateImages(ctx context.Context, cli imageTagger, app, stamp string) error {
+	repo := beforeUpdateRepo(app) + ":"
+	suffix := "-" + notInATag.ReplaceAllString(stamp, "-")
+	listed, err := cli.ImageList(ctx, client.ImageListOptions{Filters: make(client.Filters).Add("reference", repo+"*")})
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+	for _, img := range listed.Items {
+		for _, tag := range img.RepoTags {
+			if !strings.HasPrefix(tag, repo) || !strings.HasSuffix(tag, suffix) {
+				continue
+			}
+			if _, err := cli.ImageRemove(ctx, tag, client.ImageRemoveOptions{}); err != nil {
+				errs = append(errs, fmt.Errorf("untag %s: %w", tag, err))
+			}
+		}
+	}
+
+	return errors.Join(errs...)
 }

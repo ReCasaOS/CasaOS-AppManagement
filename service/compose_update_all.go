@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	units "github.com/docker/go-units"
 	"go.uber.org/zap"
 )
 
@@ -34,7 +36,10 @@ var ErrUpdateAllRunning = errors.New("an update of every app is already running"
 // known: the catalogue, and the last image check. It asks no registry; the caller
 // does first, if it wants the answer fresh. `available` is the update button's own
 // answer for an app, `storeCompose` the catalogue's compose file for a store app.
-func PlanUpdateAll(apps map[string]*ComposeApp, available func(*ComposeApp) bool, storeCompose func(string) (*ComposeApp, error)) []codegen.ComposeAppUpdatePlanApp {
+//
+// measureCopy measures each app's copy before the update, a walk of its data that ctx stops:
+// without it, every app says it has room.
+func PlanUpdateAll(ctx context.Context, apps map[string]*ComposeApp, available func(*ComposeApp) bool, storeCompose func(string) (*ComposeApp, error), measureCopy bool) []codegen.ComposeAppUpdatePlanApp {
 	plan := []codegen.ComposeAppUpdatePlanApp{}
 
 	names := make([]string, 0, len(apps))
@@ -54,6 +59,10 @@ func PlanUpdateAll(apps map[string]*ComposeApp, available func(*ComposeApp) bool
 			Title:    name,
 			Kind:     codegen.Image,
 			Services: []codegen.ComposeAppUpdatePlanService{},
+			CopyRoom: true,
+		}
+		if measureCopy {
+			entry.CopyRoom, entry.CopyBytes = planCopyRoom(ctx, app)
 		}
 
 		var store *ComposeApp
@@ -100,6 +109,10 @@ func PlanUpdateAll(apps map[string]*ComposeApp, available func(*ComposeApp) bool
 	return plan
 }
 
+// planCopyRoom is whether the copy before the app's update fits, and its size. A variable
+// so a test measures no disk.
+var planCopyRoom = beforeUpdateRoomFor
+
 // The run in progress, or the last one. One at a time: a second list while the
 // first is going would only queue behind it, and two lists is what a person clicked
 // twice, not what they meant.
@@ -144,9 +157,14 @@ func copyOfUpdateAllRun() *codegen.ComposeAppUpdateRun {
 	return &run
 }
 
+// updateOneApp does one app of a run and says what became of it. withoutCopy is the owner's
+// "update without a copy if there is no room".
+type updateOneApp func(ctx context.Context, id string, withoutCopy bool) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage)
+
 // StartUpdateAll runs the apps named, in that order, one after another, and returns
-// the run as it starts. `update` does one app and says what became of it.
-func StartUpdateAll(ids []string, update func(ctx context.Context, id string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage)) (*codegen.ComposeAppUpdateRun, error) {
+// the run as it starts. The apps in withoutCopy are updated without a copy of their data
+// when there is no room for one.
+func StartUpdateAll(ids, withoutCopy []string, update updateOneApp) (*codegen.ComposeAppUpdateRun, error) {
 	updateAll.Lock()
 	defer updateAll.Unlock()
 
@@ -163,15 +181,16 @@ func StartUpdateAll(ids []string, update func(ctx context.Context, id string) (c
 	}
 	updateAll.run = run
 
-	go runUpdateAll(run, update)
+	go runUpdateAll(run, withoutCopy, update)
 
 	return copyOfUpdateAllRun(), nil
 }
 
-func runUpdateAll(run *codegen.ComposeAppUpdateRun, update func(ctx context.Context, id string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage)) {
+func runUpdateAll(run *codegen.ComposeAppUpdateRun, withoutCopy []string, update updateOneApp) {
 	for i := range run.Apps {
 		setUpdateAllState(run, i, codegen.ComposeAppUpdateRunAppStateUpdating, "", nil)
-		state, message, blocked := update(context.Background(), run.Apps[i].Id)
+		id := run.Apps[i].Id
+		state, message, blocked := update(context.Background(), id, slices.Contains(withoutCopy, id))
 		setUpdateAllState(run, i, state, message, blocked)
 	}
 
@@ -243,7 +262,7 @@ func UpdateAvailableForRun(ctx context.Context, id string) (bool, codegen.Compos
 	return true, "", ""
 }
 
-func UpdateOneForRun(ctx context.Context, id string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
+func UpdateOneForRun(ctx context.Context, id string, withoutCopy bool) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
 	apps, err := MyService.Compose().List(ctx)
 	if err != nil {
 		return codegen.ComposeAppUpdateRunAppStateFailed, err.Error(), nil
@@ -265,12 +284,13 @@ func UpdateOneForRun(ctx context.Context, id string) (codegen.ComposeAppUpdateRu
 	}
 
 	// the events of this update name the app, as the update button's do
-	return updateOutcome(app.UpdateNow(common.WithProperties(ctx, map[string]string{})))
+	return updateOutcome(app.UpdateNow(common.WithProperties(ctx, map[string]string{}), withoutCopy))
 }
 
-// updateOutcome is what the run says of an update that ended with err. A busy app and a blocked update are
-// not failures: the app runs what it ran before, and the run names the images it stopped on.
-func updateOutcome(err error) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
+// updateOutcome is what the run says of an update that took the copy copied (nil: none) and
+// ended with err. A busy app, a blocked update and no room for the copy are not failures:
+// the app runs what it ran before, and the run names the images it stopped on.
+func updateOutcome(copied *BeforeUpdateManifest, err error) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
 	// held by something else -- an automatic restart, a backup: not tried, so not a failure
 	if errors.As(err, new(ErrAppBusy)) {
 		return codegen.ComposeAppUpdateRunAppStateQueued, "busy: tried again at the next run", nil
@@ -279,9 +299,15 @@ func updateOutcome(err error) (codegen.ComposeAppUpdateRunAppState, string, []Bl
 	if errors.As(err, &blocked) {
 		return codegen.ComposeAppUpdateRunAppStateBlocked, blocked.Error(), blocked.Images
 	}
+	if errors.Is(err, ErrNoRoomForCopy) {
+		return codegen.ComposeAppUpdateRunAppStateNoCopyRoom, "left as it is: not enough room for the copy before the update", nil
+	}
 	if err != nil {
 		return codegen.ComposeAppUpdateRunAppStateFailed, err.Error(), nil
 	}
+	if copied == nil {
+		return codegen.ComposeAppUpdateRunAppStateUpdated, "updated without a copy", nil
+	}
 
-	return codegen.ComposeAppUpdateRunAppStateUpdated, "", nil
+	return codegen.ComposeAppUpdateRunAppStateUpdated, "copy before the update kept (" + units.HumanSize(float64(copied.Bytes)) + ")", nil
 }

@@ -35,21 +35,45 @@ const (
 // createRecorder is compose's Up as pullAndApply drives it, recording each definition created.
 type createRecorder struct {
 	api.Compose
-	created  []*types.Project
-	started  int
-	failNext error // what a create of the update's definition answers
+	created   []*types.Project
+	started   int
+	stops     int
+	calls     []string // "stop", "create next", "create old", "start", in order
+	failNext  error    // what a create of the update's definition answers
+	onNext    func()   // what the update's definition does as it is created: writes its data
+	stopErr   error    // what a stop answers
+	onStop    func()   // what is looked at as the app is stopped
+	createErr error    // what any create answers, the old definition's too
 }
 
 func (c *createRecorder) Create(_ context.Context, project *types.Project, _ api.CreateOptions) error {
 	c.created = append(c.created, project)
-	if _, next := project.Services["app"].Environment["VERSION"]; next {
+	_, next := project.Services["app"].Environment["VERSION"]
+	c.calls = append(c.calls, map[bool]string{true: "create next", false: "create old"}[next])
+	if c.createErr != nil {
+		return c.createErr
+	}
+	if next {
+		if c.onNext != nil {
+			c.onNext()
+		}
 		return c.failNext
 	}
 	return nil
 }
 
+func (c *createRecorder) Stop(context.Context, string, api.StopOptions) error {
+	c.stops++
+	c.calls = append(c.calls, "stop")
+	if c.onStop != nil {
+		c.onStop()
+	}
+	return c.stopErr
+}
+
 func (c *createRecorder) Start(context.Context, string, api.StartOptions) error {
 	c.started++
+	c.calls = append(c.calls, "start")
 	return nil
 }
 
@@ -102,6 +126,16 @@ func newGateRig(t *testing.T, verdict error) *gateRig {
 	wasPublish := publishEvent
 	t.Cleanup(func() { publishEvent = wasPublish })
 	publishEvent = func(context.Context, message_bus.EventType, map[string]string) {}
+	// a copy before the update lands in the test's own folder, on a disk with room, and
+	// the folders the box leaves out are the test's own
+	wasRoot, wasDisk, wasExclusions, wasSums := BeforeUpdateRoot, diskOf, BackupExclusionsPath, BeforeUpdateSumRoot
+	t.Cleanup(func() {
+		BeforeUpdateRoot, diskOf, BackupExclusionsPath, BeforeUpdateSumRoot = wasRoot, wasDisk, wasExclusions, wasSums
+	})
+	BeforeUpdateRoot = filepath.Join(t.TempDir(), "before-update")
+	BeforeUpdateSumRoot = filepath.Join(t.TempDir(), "sums")
+	diskOf = func(string) (string, int64, int64, error) { return "/DATA", 90 << 30, 100 << 30, nil }
+	BackupExclusionsPath = filepath.Join(t.TempDir(), "exclusions.json")
 
 	dir := t.TempDir()
 	composeFile := filepath.Join(dir, common.ComposeYAMLFileName)
@@ -228,7 +262,7 @@ func TestBlockedUpdatePutsEverythingBack(t *testing.T) {
 	r := newGateRig(t, blockedByTheScan())
 
 	newEnv := []byte("NEW=1\n")
-	err := r.app.pullAndApply(context.Background(), []byte(gatedNext), &newEnv, true)
+	err := r.app.pullAndApply(context.Background(), []byte(gatedNext), &newEnv, true, copyNone)
 
 	var blocked *UpdateBlockedError
 	assert.Assert(t, errors.As(err, &blocked), "%v", err)
@@ -262,7 +296,7 @@ func TestFailedUpdateStillRestartsTheOldApp(t *testing.T) {
 	r.compose.failNext = errors.New("manifest for app:latest not found")
 	heard := hearUpdate(t)
 
-	err := r.app.pullAndApply(context.Background(), []byte(gatedNext), nil, true)
+	err := r.app.pullAndApply(context.Background(), []byte(gatedNext), nil, true, copyNone)
 	assert.ErrorContains(t, err, "manifest")
 	assert.Equal(t, r.checks(), 1)
 
@@ -290,7 +324,7 @@ func TestBlockedUpdateIsNotAnError(t *testing.T) {
 	withUpdateService(t)
 	heard := hearUpdate(t)
 
-	err := r.app.UpdateNow(common.WithProperties(context.Background(), map[string]string{}))
+	_, err := r.app.UpdateNow(common.WithProperties(context.Background(), map[string]string{}), false)
 	var blocked *UpdateBlockedError
 	assert.Assert(t, errors.As(err, &blocked), "%v", err)
 
@@ -385,7 +419,7 @@ func TestSkipScanBypassesTheGate(t *testing.T) {
 	withUpdateService(t)
 	heard := hearUpdate(t)
 
-	assert.NilError(t, r.app.Update(common.WithProperties(context.Background(), map[string]string{}), true))
+	assert.NilError(t, r.app.Update(common.WithProperties(context.Background(), map[string]string{}), true, false))
 	untilIdle(t, "web")
 	events := heard(common.EventTypeAppUpdateEnd.Name)
 	assert.Equal(t, r.checks(), 0)
@@ -394,7 +428,7 @@ func TestSkipScanBypassesTheGate(t *testing.T) {
 	assert.Equal(t, end.properties[common.PropertyTypeAppUpdated.Name], "true")
 	assert.Equal(t, len(r.daemon.removed), 0)
 
-	assert.NilError(t, r.app.Update(common.WithProperties(context.Background(), map[string]string{}), false))
+	assert.NilError(t, r.app.Update(common.WithProperties(context.Background(), map[string]string{}), false, false))
 	untilIdle(t, "web")
 	heard(common.EventTypeAppUpdateBlocked.Name)
 	assert.Equal(t, r.checks(), 1)
@@ -403,23 +437,23 @@ func TestSkipScanBypassesTheGate(t *testing.T) {
 // The update of every app names the images an app's update was blocked on, and goes on.
 func TestUpdateAllReportsBlocked(t *testing.T) {
 	blocked := blockedByTheScan()
-	state, message, images := updateOutcome(fmt.Errorf("update: %w", blocked))
+	state, message, images := updateOutcome(nil, fmt.Errorf("update: %w", blocked))
 	assert.Equal(t, state, codegen.ComposeAppUpdateRunAppStateBlocked)
 	assert.Equal(t, message, blocked.Error())
 	assert.DeepEqual(t, images, blocked.Images)
 
-	state, message, images = updateOutcome(errors.New("the registry said no"))
+	state, message, images = updateOutcome(nil, errors.New("the registry said no"))
 	assert.Equal(t, state, codegen.ComposeAppUpdateRunAppStateFailed)
 	assert.Equal(t, message, "the registry said no")
 	assert.Assert(t, images == nil)
 
 	updateAll.run = nil
 	t.Cleanup(func() { updateAll.run = nil })
-	_, err := StartUpdateAll([]string{"immich", "jellyfin"}, func(_ context.Context, id string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
+	_, err := StartUpdateAll([]string{"immich", "jellyfin"}, nil, func(_ context.Context, id string, _ bool) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
 		if id == "immich" {
-			return updateOutcome(blocked)
+			return updateOutcome(nil, blocked)
 		}
-		return updateOutcome(nil)
+		return updateOutcome(nil, nil)
 	})
 	assert.NilError(t, err)
 
@@ -447,7 +481,7 @@ func TestUpdateAllReportsBlocked(t *testing.T) {
 
 // An app held by something else -- the automatic restart -- is not tried: no failure.
 func TestUpdateOfABusyAppIsNoFailure(t *testing.T) {
-	state, message, images := updateOutcome(ErrAppBusy{App: "jarvis", Running: "auto-restart"})
+	state, message, images := updateOutcome(nil, ErrAppBusy{App: "jarvis", Running: "auto-restart"})
 	assert.Equal(t, state, codegen.ComposeAppUpdateRunAppStateQueued)
 	assert.Equal(t, message, "busy: tried again at the next run")
 	assert.Assert(t, images == nil)

@@ -175,6 +175,10 @@ var (
 		Name:        "auto-update:blocked",
 		Description: utils.Ptr("the apps whose update the night undid because its new image carries more critical vulnerabilities, by name, comma-separated; each runs the version it had"),
 	}
+	PropertyTypeAutoUpdateNoRoom = message_bus.PropertyType{
+		Name:        "auto-update:no-room",
+		Description: utils.Ptr("the apps the night no longer updates because the copy of their data before the update does not fit on the disk, by name, comma-separated; told the first night only. Alert: \"<app> is no longer updated at night: not enough room for the copy before the update\""),
+	}
 	PropertyTypeNewerTags = message_bus.PropertyType{
 		Name:        "newer-tags:found",
 		Description: utils.Ptr("the newer versions found since the last time they were told, as JSON [{app, image, current, tag, level}]"),
@@ -191,7 +195,7 @@ var (
 	EventTypeAutoUpdateNightEnd = message_bus.EventType{
 		SourceID:         AppManagementServiceName,
 		Name:             "auto-update:night-end",
-		PropertyTypeList: []message_bus.PropertyType{PropertyTypeAutoUpdateUpdated, PropertyTypeAutoUpdateFailed, PropertyTypeAutoUpdateBlocked},
+		PropertyTypeList: []message_bus.PropertyType{PropertyTypeAutoUpdateUpdated, PropertyTypeAutoUpdateFailed, PropertyTypeAutoUpdateBlocked, PropertyTypeAutoUpdateNoRoom},
 	}
 	EventTypeNewerTagsFound = message_bus.EventType{
 		SourceID:         AppManagementServiceName,
