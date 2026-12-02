@@ -530,6 +530,10 @@ func dropBeforeUpdateCopy(ctx context.Context, cli imageTagger, app string) erro
 	if sumErr := os.Remove(beforeUpdateSumPath(app)); sumErr != nil && !errors.Is(sumErr, fs.ErrNotExist) {
 		err = errors.Join(err, sumErr)
 	}
+	// the copy a put-back note would run again is gone: the note goes with it
+	if n, _ := readInterruptedNote(app); err == nil && n != nil && n.Phase == notePhasePutBack {
+		forgetInterruptedNote(app)
+	}
 	// a tag that stays only holds an image and the next release takes it: it does not fail the drop
 	if cli != nil && m != nil {
 		if relErr := releaseBeforeUpdateImages(ctx, cli, app, m.Stamp); relErr != nil {

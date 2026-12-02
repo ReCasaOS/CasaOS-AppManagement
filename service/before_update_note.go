@@ -53,9 +53,9 @@ type interruptedNote struct {
 	LeftFrom string `json:"left_from,omitempty"`
 }
 
-// ErrInterruptedUpdate refuses an update of an app an interrupted update or go-back left: its
-// note is acted on at the next start, or by a go-back.
-var ErrInterruptedUpdate = errors.New("this app was left by an interrupted update or go-back; restart the service or go back first")
+// ErrInterruptedUpdate refuses an update of an app an interrupted update or go-back left: a save
+// of its settings or a delete of its copy ends the note; the next start acts on it too.
+var ErrInterruptedUpdate = errors.New("This app was left by an interrupted update or go-back. Save its settings, or delete its copy before the update, then try again.")
 
 // sumsOnDisk is the SHA-256 of each file as it is now, "" for one not there.
 func sumsOnDisk(paths []string) map[string]string {

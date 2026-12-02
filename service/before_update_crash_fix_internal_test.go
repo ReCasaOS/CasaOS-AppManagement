@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/logstore"
@@ -165,4 +166,25 @@ func TestARecoveredPutBackIsToldAsWhatItWas(t *testing.T) {
 			assert.Equal(t, len(events), 1, kind)
 		})
 	}
+}
+
+// A put-back note whose copy no longer passes its check refuses updates, and says the way out:
+// once the copy is deleted the note goes with it, and the update goes on.
+func TestDeletingTheCopyEndsAPutBackNoteItCannotReplay(t *testing.T) {
+	r, updated := updatedRig(t)
+	m, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.NilError(t, writeInterruptedNote(putBackNote(t, r)))
+	assert.NilError(t, os.WriteFile(filepath.Join(beforeUpdateDir("web"), m.Files[0].Copy), []byte(r.newCompose+"# edited\n"), 0o600))
+	RecoverInterruptedUpdates(context.Background())
+	assert.Equal(t, phaseOf(t, "web"), notePhasePutBack)
+
+	err = updated.pullAndApply(context.Background(), []byte(r.newCompose+"# again\n"), nil, true, copyRequired)
+	assert.Assert(t, errors.Is(err, ErrInterruptedUpdate), "%v", err)
+	assert.ErrorContains(t, err, "delete its copy before the update")
+
+	assert.NilError(t, DropBeforeUpdateCopy(context.Background(), "web"))
+	assert.Assert(t, noteOf(t, "web") == nil)
+
+	assert.NilError(t, updated.pullAndApply(context.Background(), []byte(r.newCompose+"# again\n"), nil, true, copyRequired))
 }
