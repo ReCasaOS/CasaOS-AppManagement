@@ -224,7 +224,11 @@ func TestGoingBackNamesTheImageTheAppRunsNotTheCopysTo(t *testing.T) {
 	assert.NilError(t, err)
 	assert.NilError(t, os.WriteFile(filepath.Join(beforeUpdateDir("web"), beforeUpdateManifestFile), text, 0o600))
 	// the copy as an update would have taken it: its checksums say this manifest
-	commit, err := stageBeforeUpdateSum(beforeUpdateDir("web"), *m)
+	saved := map[string][]byte{beforeUpdateManifestFile: text}
+	for _, f := range m.Files {
+		saved[f.Copy] = []byte(r.read(t, filepath.Join(beforeUpdateDir("web"), f.Copy)))
+	}
+	commit, err := stageBeforeUpdateSum(*m, saved)
 	assert.NilError(t, err)
 	assert.NilError(t, commit())
 

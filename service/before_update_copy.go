@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -15,36 +14,10 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/moby/moby/client"
 	"go.uber.org/zap"
+	"golang.org/x/sys/unix"
 )
 
 const beforeUpdateManifestFile = "manifest.json"
-
-// copyTree copies src onto dst keeping owners, modes and symlinks, sharing blocks when the
-// filesystem can. A directory is copied as its contents into dst; a file as dst itself.
-// A var so tests can make it fail.
-var copyTree = func(ctx context.Context, src, dst string) error {
-	// Stat, not Lstat: a symlink to a folder is copied through, its contents are the data
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-
-	args := []string{"--reflink=auto", "-a", src, dst}
-	if info.IsDir() {
-		if err := os.MkdirAll(dst, 0o755); err != nil {
-			return err
-		}
-		args = []string{"--reflink=auto", "-a", src + "/.", dst + "/"}
-	} else if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-
-	if out, err := exec.CommandContext(ctx, "cp", args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("cp %s: %w: %s", src, err, strings.TrimSpace(string(out)))
-	}
-
-	return nil
-}
 
 // takeBeforeUpdateCopy keeps the app's own data, its compose files and its .env as they are
 // now, so a failed update can put them back. It is written beside the previous copy
@@ -76,9 +49,11 @@ func takeBeforeUpdateCopy(
 		}
 	}()
 
-	if err := os.MkdirAll(newDir, 0o700); err != nil {
+	newFd, err := openDirNoLink(newDir, 0o700)
+	if err != nil {
 		return m, err
 	}
+	defer unix.Close(newFd)
 
 	m = BeforeUpdateManifest{App: app.Name, TakenAt: backupClock(), From: from, To: to, Images: images}
 	m.Stamp = m.TakenAt.UTC().Format("20060102T150405.000Z")
@@ -111,9 +86,11 @@ func takeBeforeUpdateCopy(
 			}
 		case errors.Is(statErr, fs.ErrNotExist):
 			// nothing there yet: putting back will leave an empty folder, as a folder is made
-			if err := os.MkdirAll(filepath.Join(newDir, rel), 0o755); err != nil {
+			made, err := openDirNoLink(filepath.Join(newDir, rel), 0o755)
+			if err != nil {
 				return m, err
 			}
+			unix.Close(made)
 		default:
 			return m, statErr
 		}
@@ -131,14 +108,21 @@ func takeBeforeUpdateCopy(
 	if _, err := os.Stat(app.EnvFile()); err == nil {
 		m.Files = append(m.Files, BeforeUpdateEntry{Path: app.EnvFile(), Copy: "compose/.env"})
 	}
+	// the saved files are written, and summed, from the bytes read here: never read back
+	saved := map[string][]byte{}
 	for i, f := range m.Files {
 		src := f.Path
 		if i == 0 && firstComposeFrom != "" {
 			src = firstComposeFrom
 		}
-		if err := copyTree(ctx, src, filepath.Join(newDir, f.Copy)); err != nil {
+		text, err := os.ReadFile(src)
+		if err != nil {
 			return m, err
 		}
+		if err := writeFileNoLink(newDir, f.Copy, text); err != nil {
+			return m, err
+		}
+		saved[f.Copy] = text
 	}
 
 	// complete goes in last, by rename: a half-written manifest is never read as complete
@@ -147,15 +131,15 @@ func takeBeforeUpdateCopy(
 	if err != nil {
 		return m, err
 	}
-	tmp := filepath.Join(newDir, beforeUpdateManifestFile+".tmp")
-	if err := os.WriteFile(tmp, text, 0o600); err != nil {
+	if err := writeFileAt(newFd, beforeUpdateManifestFile+".tmp", text); err != nil {
 		return m, err
 	}
-	if err := os.Rename(tmp, filepath.Join(newDir, beforeUpdateManifestFile)); err != nil {
+	if err := unix.Renameat(newFd, beforeUpdateManifestFile+".tmp", newFd, beforeUpdateManifestFile); err != nil {
 		return m, err
 	}
+	saved[beforeUpdateManifestFile] = text
 	// the checksums of the copy's own files, kept outside it; in place once the copy is
-	commitSum, err := stageBeforeUpdateSum(newDir, m)
+	commitSum, err := stageBeforeUpdateSum(m, saved)
 	if err != nil {
 		return m, err
 	}
@@ -179,14 +163,22 @@ func takeBeforeUpdateCopy(
 		}
 		return m, err
 	}
-	_ = os.RemoveAll(oldDir)
-	// a stop before this leaves the copy with checksums that are not its own: it is never used
+	// a stop before this leaves the copy with checksums that are not its own: the sweep puts them in place
 	if err := commitSum(); err != nil {
-		return m, err
+		// without its checksums the copy is never used: the previous one is the app's again
+		_ = os.RemoveAll(dir)
+		if hadOld {
+			_ = os.Rename(oldDir, dir)
+		}
+		return m, fmt.Errorf("%w: %w", errBeforeUpdateSumNotWritten, err)
 	}
+	_ = os.RemoveAll(oldDir)
 
 	return m, nil
 }
+
+// errBeforeUpdateSumNotWritten: the copy was made but its checksums could not be put in place.
+var errBeforeUpdateSumNotWritten = errors.New("the copy's check file could not be written")
 
 // readBeforeUpdateCopy gives the app's copy; nil, nil when there is none or it is not complete.
 func readBeforeUpdateCopy(app string) (*BeforeUpdateManifest, error) {
@@ -195,7 +187,7 @@ func readBeforeUpdateCopy(app string) (*BeforeUpdateManifest, error) {
 
 // readCopyAt reads the copy kept in dir, which must be the app's own and complete.
 func readCopyAt(dir, app string) (*BeforeUpdateManifest, error) {
-	text, err := os.ReadFile(filepath.Join(dir, beforeUpdateManifestFile))
+	text, err := readFileNoLink(filepath.Join(dir, beforeUpdateManifestFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -375,23 +367,37 @@ func putBeforeUpdateDataBack(ctx context.Context, a *ComposeApp, m BeforeUpdateM
 	if err := checkPutBackFiles(a, m); err != nil {
 		return fmt.Errorf("%w: %w", errNothingPutBack, err)
 	}
-	if err := checkBeforeUpdateSum(m, nil); err != nil {
-		return fmt.Errorf("%w: %w", errNothingPutBack, err)
+	// the saved files are read once and checked: those bytes are what is written
+	saved := m.saved
+	if saved == nil {
+		var err error
+		if saved, err = readCheckedCopyFiles(m); err != nil {
+			return fmt.Errorf("%w: %w", errNothingPutBack, err)
+		}
 	}
 	targets, err := beforeUpdateTargets(ctx, m)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errNothingPutBack, err)
 	}
+	// each entry of the copy is reached without following a link before anything is emptied
+	folder := make([]bool, len(m.Entries))
+	for i, e := range m.Entries {
+		st, err := statNoLink(filepath.Join(dir, e.Copy))
+		if err != nil {
+			return fmt.Errorf("%w: %w", errNothingPutBack, err)
+		}
+		switch st.Mode & unix.S_IFMT {
+		case unix.S_IFDIR:
+			folder[i] = true
+		case unix.S_IFREG:
+		default:
+			return fmt.Errorf("%w: %s in the copy is neither a folder nor a file", errNothingPutBack, e.Copy)
+		}
+	}
 
 	for i, e := range m.Entries {
 		target := targets[i]
-		src := filepath.Join(dir, e.Copy)
-
-		info, err := os.Lstat(src)
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
+		if folder[i] {
 			if old, err := os.Lstat(target); err == nil && !old.IsDir() {
 				if err := os.Remove(target); err != nil {
 					return err
@@ -406,13 +412,13 @@ func putBeforeUpdateDataBack(ctx context.Context, a *ComposeApp, m BeforeUpdateM
 		} else if err := os.RemoveAll(target); err != nil {
 			return err
 		}
-		if err := copyTree(ctx, src, target); err != nil {
+		if err := copyTree(ctx, filepath.Join(dir, e.Copy), target); err != nil {
 			return err
 		}
 	}
 
 	for _, f := range m.Files {
-		if err := copyTree(ctx, filepath.Join(dir, f.Copy), f.Path); err != nil {
+		if err := os.WriteFile(f.Path, saved[f.Copy], 0o600); err != nil {
 			return err
 		}
 	}
@@ -520,14 +526,14 @@ func sweepBeforeUpdateCopies(installed []string) (listed bool) {
 		keep[a] = true
 
 		dir := beforeUpdateDir(a)
-		if _, err := os.Lstat(dir); err == nil {
-			continue
-		}
-		for _, leftover := range []string{dir + ".new", dir + ".old"} {
-			if m, _ := readCopyAt(leftover, a); m != nil && os.Rename(leftover, dir) == nil {
-				break
+		if _, err := os.Lstat(dir); err != nil {
+			for _, leftover := range []string{dir + ".new", dir + ".old"} {
+				if m, _ := readCopyAt(leftover, a); m != nil && os.Rename(leftover, dir) == nil {
+					break
+				}
 			}
 		}
+		promoteBeforeUpdateSum(a)
 	}
 
 	for _, e := range entries {

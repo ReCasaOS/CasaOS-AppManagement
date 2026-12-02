@@ -168,9 +168,9 @@ func TestACopyThatCannotKeepTheOldComposeKeepsThePreviousOne(t *testing.T) {
 	wasCopy := copyTree
 	t.Cleanup(func() { copyTree = wasCopy })
 	copyTree = func(ctx context.Context, src, dst string) error {
-		if src == r.composeFile+".bak" {
-			return errors.New("disk full")
-		}
+		// the data goes first: a file where the compose files go stops their write
+		newDir := filepath.Dir(filepath.Dir(dst))
+		assert.NilError(t, os.WriteFile(filepath.Join(newDir, "compose"), nil, 0o600))
 		return wasCopy(ctx, src, dst)
 	}
 
@@ -223,6 +223,31 @@ func TestACopyThatFailsRestartsTheAppAsItWas(t *testing.T) {
 	kept, err := readBeforeUpdateCopy("web")
 	assert.NilError(t, err)
 	assert.Equal(t, kept.Stamp, previous.Stamp)
+}
+
+// The checksums of the new copy cannot be put in place: told as such, and the previous copy is
+// the app's again, not a new one without its checksums.
+func TestACheckFileThatCannotBeWrittenKeepsThePreviousCopy(t *testing.T) {
+	r := newCopyRig(t)
+	previous, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false, "")
+	assert.NilError(t, err)
+	wasClock := backupClock
+	t.Cleanup(func() { backupClock = wasClock })
+	backupClock = func() time.Time { return previous.TakenAt.Add(time.Second) }
+	// a folder where the checksums go: they cannot be renamed there
+	sum := beforeUpdateSumPath("web")
+	assert.NilError(t, os.Remove(sum))
+	assert.NilError(t, os.MkdirAll(filepath.Join(sum, "x"), 0o700))
+
+	err = r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	assert.ErrorContains(t, err, "the copy's check file could not be written")
+	assert.Assert(t, !strings.Contains(err.Error(), "could not be made"), "%v", err)
+
+	kept, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.Assert(t, kept != nil)
+	assert.Equal(t, kept.Stamp, previous.Stamp)
+	assert.Equal(t, r.read(t, r.composeFile), r.oldCompose)
 }
 
 func TestASettingsSaveTakesNoCopy(t *testing.T) {

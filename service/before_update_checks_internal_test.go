@@ -67,11 +67,11 @@ func TestACopyWhoseFilesChangedIsNotUsed(t *testing.T) {
 			change(t, m)
 
 			_, err = readCheckedBeforeUpdateCopy("web")
-			assert.Assert(t, errors.Is(err, errCopyChanged), "%v", err)
+			assert.Assert(t, errors.Is(err, ErrCopyChanged), "%v", err)
 			assert.ErrorContains(t, err, "the copy before the update was changed since it was taken")
 			if name != "the manifest edited" {
 				err = putBeforeUpdateDataBack(context.Background(), f.app, m)
-				assert.Assert(t, errors.Is(err, errCopyChanged), "%v", err)
+				assert.Assert(t, errors.Is(err, ErrCopyChanged), "%v", err)
 				assert.Assert(t, errors.Is(err, errNothingPutBack), "%v", err)
 			}
 			assert.Equal(t, readText(t, filepath.Join(f.data, "a.txt")), "two")
@@ -88,9 +88,9 @@ func TestAGoBackToACopyThatChangedTouchesNothing(t *testing.T) {
 	assert.NilError(t, os.WriteFile(filepath.Join(beforeUpdateDir("web"), m.Files[0].Copy), []byte(r.newCompose+"# edited\n"), 0o600))
 
 	err = updated.RestoreBeforeUpdate(context.Background())
-	assert.Assert(t, errors.Is(err, errCopyChanged), "%v", err)
+	assert.Assert(t, errors.Is(err, ErrCopyChanged), "%v", err)
 	err = updated.StartRestoreBeforeUpdate(context.Background())
-	assert.Assert(t, errors.Is(err, errCopyChanged), "%v", err)
+	assert.Assert(t, errors.Is(err, ErrCopyChanged), "%v", err)
 	untilIdle(t, "web")
 
 	assert.Equal(t, len(r.compose.calls), 0)

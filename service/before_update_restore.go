@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -181,11 +180,11 @@ func checkGoBackWith(ctx context.Context, cli imageTagger, a *ComposeApp, m *Bef
 		}
 	}
 
-	// the tags the old compose file names, as it sits in the copy
+	// the tags the old compose file names, as the copy saved it and its read checked it
 	old := a
 	if len(m.Files) > 0 {
 		// shortcut: the first compose file only, uninterpolated; an override naming images is read from the app now
-		if text, err := os.ReadFile(filepath.Join(beforeUpdateDir(m.App), m.Files[0].Copy)); err == nil {
+		if text, ok := m.saved[m.Files[0].Copy]; ok {
 			if parsed, err := NewComposeAppFromYAML(text, true, true); err == nil {
 				old = parsed
 			}

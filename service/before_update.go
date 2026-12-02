@@ -35,6 +35,10 @@ type BeforeUpdateManifest struct {
 	Bytes      int64    `json:"bytes"`
 	// Complete is false until every entry has been copied
 	Complete bool `json:"complete"`
+
+	// saved holds the saved compose files and .env as read and checked, by their path in the
+	// copy: nil until a read checks them
+	saved map[string][]byte
 }
 
 // BeforeUpdateEntry is one copied path.

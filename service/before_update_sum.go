@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,7 +25,8 @@ var BeforeUpdateSumRoot = "/var/lib/casaos/before-update"
 // app's. A var so tests can change it.
 var beforeUpdateStorageRoot = "/DATA"
 
-var errCopyChanged = errors.New("the copy before the update was changed since it was taken")
+// ErrCopyChanged refuses a copy whose own files are not the ones taken. The API answers 409.
+var ErrCopyChanged = errors.New("the copy before the update was changed since it was taken")
 
 // beforeUpdateSum is what "<app>.sum" holds: the copy's stamp and the SHA-256 of each of its
 // own files, by their path in the copy.
@@ -37,45 +37,22 @@ type beforeUpdateSum struct {
 
 func beforeUpdateSumPath(app string) string { return filepath.Join(BeforeUpdateSumRoot, app+".sum") }
 
-// sumOfCopyFile is the SHA-256 of a file of the copy; a link is summed by where it points, as
-// it is put back as a link.
-func sumOfCopyFile(p string) (string, error) {
-	info, err := os.Lstat(p)
-	if err != nil {
-		return "", err
-	}
-	h := sha256.New()
-	switch {
-	case info.Mode()&fs.ModeSymlink != 0:
-		target, err := os.Readlink(p)
-		if err != nil {
-			return "", err
-		}
-		h.Write([]byte("link:" + target))
-	case info.Mode().IsRegular():
-		f, err := os.Open(p)
-		if err != nil {
-			return "", err
-		}
-		defer f.Close()
-		if _, err := io.Copy(h, f); err != nil {
-			return "", err
-		}
-	default:
-		return "", fmt.Errorf("%s is not a file", p)
-	}
-
-	return hex.EncodeToString(h.Sum(nil)), nil
+func sumOf(text []byte) string {
+	sum := sha256.Sum256(text)
+	return hex.EncodeToString(sum[:])
 }
 
-// stageBeforeUpdateSum writes the checksums of the copy in dir beside the app's current ones;
-// commit puts them in place, once the copy is. A copy that fails before keeps its own.
-func stageBeforeUpdateSum(dir string, m BeforeUpdateManifest) (commit func() error, err error) {
+// stageBeforeUpdateSum writes the checksums of the copy's own files, given by their path in the
+// copy as the take wrote them, beside the app's current ones; commit puts them in place, once the
+// copy is. A copy that fails before keeps its own.
+func stageBeforeUpdateSum(m BeforeUpdateManifest, files map[string][]byte) (commit func() error, err error) {
 	s := beforeUpdateSum{Stamp: m.Stamp, SHA256: map[string]string{}}
 	for _, name := range append([]string{beforeUpdateManifestFile}, copyFileNames(m)...) {
-		if s.SHA256[name], err = sumOfCopyFile(filepath.Join(dir, name)); err != nil {
-			return nil, err
+		text, ok := files[name]
+		if !ok {
+			return nil, fmt.Errorf("%s of the copy was not written", name)
 		}
+		s.SHA256[name] = sumOf(text)
 	}
 	text, err := json.Marshal(s)
 	if err != nil {
@@ -101,62 +78,109 @@ func copyFileNames(m BeforeUpdateManifest) []string {
 	return names
 }
 
-// checkBeforeUpdateSum refuses a copy whose own files are not the ones taken: manifest is the
-// manifest's text as read (nil when the caller holds the manifest the take wrote).
-func checkBeforeUpdateSum(m BeforeUpdateManifest, manifest []byte) error {
-	text, err := os.ReadFile(beforeUpdateSumPath(m.App))
-	if err != nil {
-		return fmt.Errorf("%w: its checksums cannot be read: %w", errCopyChanged, err)
-	}
+// readBeforeUpdateSum is the checksums kept at p for the copy of stamp.
+func readBeforeUpdateSum(p, stamp string) (beforeUpdateSum, error) {
 	var s beforeUpdateSum
-	if err := json.Unmarshal(text, &s); err != nil || s.Stamp != m.Stamp {
-		return fmt.Errorf("%w: its checksums are not this copy's", errCopyChanged)
+	text, err := os.ReadFile(p)
+	if err != nil {
+		return s, fmt.Errorf("%w: its checksums cannot be read: %w", ErrCopyChanged, err)
+	}
+	if err := json.Unmarshal(text, &s); err != nil || s.Stamp != stamp {
+		return s, fmt.Errorf("%w: its checksums are not this copy's", ErrCopyChanged)
 	}
 
-	changed := func(name string) bool {
-		want, ok := s.SHA256[name]
-		if !ok {
-			return true
-		}
-		if name == beforeUpdateManifestFile {
-			got := sha256.Sum256(manifest)
-			return hex.EncodeToString(got[:]) != want
-		}
-		got, err := sumOfCopyFile(filepath.Join(beforeUpdateDir(m.App), name))
-		return err != nil || got != want
+	return s, nil
+}
+
+// checkBeforeUpdateSum refuses a copy whose own files are not the ones taken: files are their
+// bytes as read, by their path in the copy; the manifest is checked when it is among them.
+func checkBeforeUpdateSum(m BeforeUpdateManifest, files map[string][]byte) error {
+	s, err := readBeforeUpdateSum(beforeUpdateSumPath(m.App), m.Stamp)
+	if err != nil {
+		return err
 	}
 	names := copyFileNames(m)
-	if manifest != nil {
+	if _, ok := files[beforeUpdateManifestFile]; ok {
 		names = append(names, beforeUpdateManifestFile)
 	}
 	for _, name := range names {
-		if changed(name) {
-			return fmt.Errorf("%w: %s differs", errCopyChanged, name)
+		text, read := files[name]
+		if want, ok := s.SHA256[name]; !ok || !read || sumOf(text) != want {
+			return fmt.Errorf("%w: %s differs", ErrCopyChanged, name)
 		}
 	}
 
 	return nil
 }
 
-// readCheckedBeforeUpdateCopy is readBeforeUpdateCopy for a go-back: the manifest it returns
-// and the files it names are the ones taken. nil, nil when there is no complete copy.
+// readCopyFiles reads each saved compose file and .env of the copy once, without following a link.
+func readCopyFiles(m BeforeUpdateManifest) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	for _, name := range copyFileNames(m) {
+		text, err := readFileNoLink(filepath.Join(beforeUpdateDir(m.App), name))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s cannot be read: %w", ErrCopyChanged, name, err)
+		}
+		files[name] = text
+	}
+
+	return files, nil
+}
+
+// readCheckedCopyFiles is readCopyFiles giving the bytes only when they are the ones taken.
+func readCheckedCopyFiles(m BeforeUpdateManifest) (map[string][]byte, error) {
+	files, err := readCopyFiles(m)
+	if err != nil {
+		return nil, err
+	}
+
+	return files, checkBeforeUpdateSum(m, files)
+}
+
+// readCheckedBeforeUpdateCopy is readBeforeUpdateCopy for a go-back: the manifest it returns is
+// parsed from the bytes checked, and it carries the saved files as checked. nil, nil when there
+// is no complete copy.
 func readCheckedBeforeUpdateCopy(app string) (*BeforeUpdateManifest, error) {
-	text, err := os.ReadFile(filepath.Join(beforeUpdateDir(app), beforeUpdateManifestFile))
+	text, err := readFileNoLink(filepath.Join(beforeUpdateDir(app), beforeUpdateManifestFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrCopyChanged, err)
 	}
 	m := parseCopy(text, app)
 	if m == nil {
 		return nil, nil
 	}
-	if err := checkBeforeUpdateSum(*m, text); err != nil {
+	files, err := readCopyFiles(*m)
+	if err != nil {
 		return nil, err
 	}
+	files[beforeUpdateManifestFile] = text
+	if err := checkBeforeUpdateSum(*m, files); err != nil {
+		return nil, err
+	}
+	delete(files, beforeUpdateManifestFile)
+	m.saved = files
 
 	return m, nil
+}
+
+// promoteBeforeUpdateSum puts in place the checksums a take staged and did not put in place, when
+// they are those of the app's copy now; staged ones of another copy go.
+func promoteBeforeUpdateSum(app string) {
+	staged := beforeUpdateSumPath(app) + ".new"
+	if _, err := os.Stat(staged); err != nil {
+		return
+	}
+	m, _ := readBeforeUpdateCopy(app)
+	if m != nil {
+		if _, err := readBeforeUpdateSum(staged, m.Stamp); err == nil {
+			_ = os.Rename(staged, beforeUpdateSumPath(app))
+			return
+		}
+	}
+	_ = os.Remove(staged)
 }
 
 // checkPutBackFiles refuses a copy that would write a compose file or a .env the app does not

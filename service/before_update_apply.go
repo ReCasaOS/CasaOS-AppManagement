@@ -134,6 +134,9 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 	start := time.Now()
 	// the first compose file is already the update's on disk: the copy keeps the one it replaces
 	taken, err := takeBeforeUpdateCopy(ctx, cli, a, covered, notCovered, from, to, images, room.DropOldFirst, oldComposeFile)
+	if errors.Is(err, errBeforeUpdateSumNotWritten) {
+		return nil, fmt.Errorf("the app was not updated: %w", err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the copy before the update could not be made, so the app was not updated: %w", err)
 	}
