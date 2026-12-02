@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/moby/moby/client"
 	"go.uber.org/zap"
+	"golang.org/x/sys/unix"
 )
 
 // The owner's "go back to the version before": the copy taken before the last update puts the
@@ -333,10 +333,10 @@ func CleanBeforeUpdateCopies(ctx context.Context) {
 		installed = append(installed, s.ID)
 	}
 	// an app Docker does not list but whose folder is still there is not gone: its copy stays
-	if entries, err := os.ReadDir(BeforeUpdateRoot); err == nil {
-		for _, e := range entries {
+	if names, err := listBeforeUpdateCopies(); err == nil {
+		for _, name := range names {
 			// a copy left in the middle of its swap is the app's too
-			name := strings.TrimSuffix(strings.TrimSuffix(e.Name(), ".new"), ".old")
+			name = strings.TrimSuffix(strings.TrimSuffix(name, ".new"), ".old")
 			if !strings.Contains(name, ".") && !appRemoved(name) {
 				installed = append(installed, name)
 			}
@@ -353,6 +353,17 @@ func CleanBeforeUpdateCopies(ctx context.Context) {
 	}
 	defer cli.Close()
 	releaseOrphanBeforeUpdateImages(ctx, cli, installed)
+}
+
+// listBeforeUpdateCopies names what the copies' folder holds, opened without following a link.
+func listBeforeUpdateCopies() ([]string, error) {
+	root, err := openDirNoLink(BeforeUpdateRoot, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(root)
+
+	return folderNames(root)
 }
 
 // releaseOrphanBeforeUpdateImages removes the tags of every app's repository that no complete

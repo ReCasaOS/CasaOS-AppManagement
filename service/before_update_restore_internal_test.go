@@ -315,13 +315,13 @@ func TestAGoBackWithNoContainerNamesTheDigest(t *testing.T) {
 func TestAGoBackThatFailsPartWayLeavesTheAppStopped(t *testing.T) {
 	r, updated := updatedRig(t)
 	store := openLogs(t)
-	wasCopy := copyTree
-	t.Cleanup(func() { copyTree = wasCopy })
-	copyTree = func(ctx context.Context, src, dst string) error {
+	wasCopy := copyTreeInto
+	t.Cleanup(func() { copyTreeInto = wasCopy })
+	copyTreeInto = func(ctx context.Context, src, dst string, dir int, name string) error {
 		if dst == filepath.Dir(r.db) {
 			return errors.New("disk full")
 		}
-		return wasCopy(ctx, src, dst)
+		return wasCopy(ctx, src, dst, dir, name)
 	}
 
 	assert.NilError(t, updated.StartRestoreBeforeUpdate(context.Background()))

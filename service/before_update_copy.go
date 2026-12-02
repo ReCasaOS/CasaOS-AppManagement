@@ -29,27 +29,36 @@ func takeBeforeUpdateCopy(
 	ctx context.Context, cli imageTagger, app *ComposeApp, covered, notCovered []BackupEntry,
 	from, to string, images map[string]string, dropOldFirst bool, firstComposeFrom string,
 ) (m BeforeUpdateManifest, err error) {
-	dir := beforeUpdateDir(app.Name)
-	newDir, oldDir := dir+".new", dir+".old"
-
-	if err := os.RemoveAll(newDir); err != nil {
+	name := app.Name
+	newDir := beforeUpdateDir(name) + ".new"
+	// the copies' folder is opened once: what is listed, renamed or removed in it is from that fd
+	root, err := openDirNoLink(BeforeUpdateRoot, 0o700)
+	if err != nil {
 		return m, err
 	}
-	if err := os.RemoveAll(oldDir); err != nil {
+	defer unix.Close(root)
+
+	if err := removeAllAt(root, name+".new"); err != nil {
+		return m, err
+	}
+	if err := removeAllAt(root, name+".old"); err != nil {
 		return m, err
 	}
 	if dropOldFirst {
-		if err := dropBeforeUpdateCopy(ctx, cli, app.Name); err != nil {
+		if err := dropBeforeUpdateCopy(ctx, cli, name); err != nil {
 			return m, err
 		}
 	}
 	defer func() {
 		if err != nil {
-			_ = os.RemoveAll(newDir)
+			_ = removeAllAt(root, name+".new")
 		}
 	}()
 
-	newFd, err := openDirNoLink(newDir, 0o700)
+	if err := unix.Mkdirat(root, name+".new", 0o700); err != nil {
+		return m, fmt.Errorf("%s: %w", newDir, err)
+	}
+	newFd, err := openFolderAt(root, name+".new")
 	if err != nil {
 		return m, err
 	}
@@ -150,29 +159,29 @@ func takeBeforeUpdateCopy(
 	}()
 
 	// swap
-	_, statErr := os.Lstat(dir)
-	hadOld := statErr == nil
+	var st unix.Stat_t
+	hadOld := unix.Fstatat(root, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil
 	if hadOld {
-		if err := os.Rename(dir, oldDir); err != nil {
+		if err := unix.Renameat(root, name, root, name+".old"); err != nil {
 			return m, err
 		}
 	}
-	if err := os.Rename(newDir, dir); err != nil {
+	if err := unix.Renameat(root, name+".new", root, name); err != nil {
 		if hadOld {
-			err = errors.Join(err, os.Rename(oldDir, dir))
+			err = errors.Join(err, unix.Renameat(root, name+".old", root, name))
 		}
 		return m, err
 	}
 	// a stop before this leaves the copy with checksums that are not its own: the sweep puts them in place
 	if err := commitSum(); err != nil {
 		// without its checksums the copy is never used: the previous one is the app's again
-		_ = os.RemoveAll(dir)
+		_ = removeAllAt(root, name)
 		if hadOld {
-			_ = os.Rename(oldDir, dir)
+			_ = unix.Renameat(root, name+".old", root, name)
 		}
 		return m, fmt.Errorf("%w: %w", errBeforeUpdateSumNotWritten, err)
 	}
-	_ = os.RemoveAll(oldDir)
+	_ = removeAllAt(root, name+".old")
 
 	return m, nil
 }
@@ -396,23 +405,7 @@ func putBeforeUpdateDataBack(ctx context.Context, a *ComposeApp, m BeforeUpdateM
 	}
 
 	for i, e := range m.Entries {
-		target := targets[i]
-		if folder[i] {
-			if old, err := os.Lstat(target); err == nil && !old.IsDir() {
-				if err := os.Remove(target); err != nil {
-					return err
-				}
-			}
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
-			if err := emptyDir(target); err != nil {
-				return err
-			}
-		} else if err := os.RemoveAll(target); err != nil {
-			return err
-		}
-		if err := copyTree(ctx, filepath.Join(dir, e.Copy), target); err != nil {
+		if err := putEntryBack(ctx, filepath.Join(dir, e.Copy), targets[i], folder[i]); err != nil {
 			return err
 		}
 	}
@@ -460,18 +453,48 @@ func beforeUpdateTargets(ctx context.Context, m BeforeUpdateManifest) ([]string,
 	return targets, nil
 }
 
-func emptyDir(dir string) error {
-	entries, err := os.ReadDir(dir)
+// putEntryBack makes target what src in the copy holds. The target is opened without following a
+// link (its missing folders made) when its turn comes, then emptied and written through that fd.
+func putEntryBack(ctx context.Context, src, target string, folder bool) error {
+	parent, err := openDirNoLink(filepath.Dir(target), 0o755)
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+	defer unix.Close(parent)
+	name := filepath.Base(target)
+	if !folder {
+		if err := removeAllAt(parent, name); err != nil {
 			return err
 		}
+		return copyTreeInto(ctx, src, target, parent, name)
 	}
 
-	return nil
+	var st unix.Stat_t
+	err = unix.Fstatat(parent, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	switch {
+	case errors.Is(err, unix.ENOENT):
+	case err != nil:
+		return fmt.Errorf("%s: %w", target, err)
+	case st.Mode&unix.S_IFMT == unix.S_IFLNK:
+		return fmt.Errorf("%s is now a link: it is left alone", target)
+	case st.Mode&unix.S_IFMT != unix.S_IFDIR:
+		if err := unix.Unlinkat(parent, name, 0); err != nil {
+			return fmt.Errorf("%s: %w", target, err)
+		}
+	}
+	if err := unix.Mkdirat(parent, name, 0o755); err != nil && !errors.Is(err, unix.EEXIST) {
+		return fmt.Errorf("%s: %w", target, err)
+	}
+	fd, err := openFolderAt(parent, name)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if err := emptyAt(fd); err != nil {
+		return err
+	}
+
+	return copyTreeInto(ctx, src, target, fd, "")
 }
 
 // resolveAsFarAsItGoes is EvalSymlinks for a path that may not exist yet: its nearest
@@ -491,9 +514,19 @@ func resolveAsFarAsItGoes(p string) (string, error) {
 }
 
 // dropBeforeUpdateCopy removes the app's copy, its checksums and the tags that hold its images.
+// A copies' folder that cannot be opened without following a link: nothing is removed or released.
 func dropBeforeUpdateCopy(ctx context.Context, cli imageTagger, app string) error {
+	root, err := openDirNoLink(BeforeUpdateRoot, 0)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	m, _ := readBeforeUpdateCopy(app)
-	err := os.RemoveAll(beforeUpdateDir(app))
+	if err == nil {
+		err = removeAllAt(root, app)
+		unix.Close(root)
+	} else {
+		err = nil
+	}
 	if sumErr := os.Remove(beforeUpdateSumPath(app)); sumErr != nil && !errors.Is(sumErr, fs.ErrNotExist) {
 		err = errors.Join(err, sumErr)
 	}
@@ -514,21 +547,28 @@ func dropBeforeUpdateCopy(ctx context.Context, cli imageTagger, app string) erro
 // cannot be read (storage not mounted yet): then nothing is removed.
 // shortcut: the image tags of a gone app stay, the sweep has no daemon; release them where the app is removed.
 func sweepBeforeUpdateCopies(installed []string) (listed bool) {
-	entries, err := os.ReadDir(BeforeUpdateRoot)
+	// one fd on the copies' folder, never through a link: what is listed, renamed and removed is there
+	root, err := openDirNoLink(BeforeUpdateRoot, 0)
 	if err != nil {
 		logger.Info("the copies before an update cannot be listed: none is swept", zap.Error(err))
 		return false
 	}
-	defer removeBeforeUpdateSums()
+	defer unix.Close(root)
+	names, err := folderNames(root)
+	if err != nil {
+		logger.Info("the copies before an update cannot be listed: none is swept", zap.Error(err))
+		return false
+	}
+	defer removeBeforeUpdateSums(root)
 
 	keep := map[string]bool{}
 	for _, a := range installed {
 		keep[a] = true
 
-		dir := beforeUpdateDir(a)
-		if _, err := os.Lstat(dir); err != nil {
-			for _, leftover := range []string{dir + ".new", dir + ".old"} {
-				if m, _ := readCopyAt(leftover, a); m != nil && os.Rename(leftover, dir) == nil {
+		var st unix.Stat_t
+		if unix.Fstatat(root, a, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			for _, leftover := range []string{a + ".new", a + ".old"} {
+				if m, _ := readCopyAt(filepath.Join(BeforeUpdateRoot, leftover), a); m != nil && unix.Renameat(root, leftover, root, a) == nil {
 					break
 				}
 			}
@@ -536,8 +576,7 @@ func sweepBeforeUpdateCopies(installed []string) (listed bool) {
 		promoteBeforeUpdateSum(a)
 	}
 
-	for _, e := range entries {
-		name := e.Name()
+	for _, name := range names {
 		stale := strings.HasSuffix(name, ".new") || strings.HasSuffix(name, ".old") || !keep[name]
 		if !stale {
 			if m, _ := readBeforeUpdateCopy(name); m == nil {
@@ -545,7 +584,7 @@ func sweepBeforeUpdateCopies(installed []string) (listed bool) {
 			}
 		}
 		if stale {
-			if err := os.RemoveAll(filepath.Join(BeforeUpdateRoot, name)); err != nil {
+			if err := removeAllAt(root, name); err != nil {
 				logger.Error("failed to remove a stale copy before update", zap.Error(err), zap.String("name", name))
 			}
 		}

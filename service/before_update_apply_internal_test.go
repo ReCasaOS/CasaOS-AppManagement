@@ -66,13 +66,13 @@ func TestAFailedUpdatePutsTheDataBack(t *testing.T) {
 	r := newCopyRig(t)
 	r.compose.failNext = errors.New("the new version would not start")
 	// the put back, in the order of the compose calls
-	wasCopy := copyTree
-	t.Cleanup(func() { copyTree = wasCopy })
-	copyTree = func(ctx context.Context, src, dst string) error {
+	wasCopy := copyTreeInto
+	t.Cleanup(func() { copyTreeInto = wasCopy })
+	copyTreeInto = func(ctx context.Context, src, dst string, dir int, name string) error {
 		if dst == filepath.Dir(r.db) {
 			r.compose.calls = append(r.compose.calls, "put back")
 		}
-		return wasCopy(ctx, src, dst)
+		return wasCopy(ctx, src, dst, dir, name)
 	}
 
 	err := r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)

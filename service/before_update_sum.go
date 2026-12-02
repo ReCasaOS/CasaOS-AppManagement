@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // The copy's own files (its manifest, the compose files and the .env it saved) sit under /DATA,
@@ -199,8 +201,9 @@ func checkPutBackFiles(a *ComposeApp, m BeforeUpdateManifest) error {
 	return nil
 }
 
-// removeBeforeUpdateSums removes the checksums of the apps that have no copy left.
-func removeBeforeUpdateSums() {
+// removeBeforeUpdateSums removes the checksums of the apps that have no copy left in root, the
+// copies' folder as the sweep opened it.
+func removeBeforeUpdateSums(root int) {
 	entries, err := os.ReadDir(BeforeUpdateSumRoot)
 	if err != nil {
 		return
@@ -210,7 +213,8 @@ func removeBeforeUpdateSums() {
 		if !ok {
 			app, ok = strings.CutSuffix(e.Name(), ".sum.new")
 		}
-		if _, err := os.Lstat(beforeUpdateDir(app)); ok && errors.Is(err, fs.ErrNotExist) {
+		var st unix.Stat_t
+		if err := unix.Fstatat(root, app, &st, unix.AT_SYMLINK_NOFOLLOW); ok && errors.Is(err, unix.ENOENT) {
 			_ = os.Remove(filepath.Join(BeforeUpdateSumRoot, e.Name()))
 		}
 	}

@@ -25,12 +25,12 @@ func TestAPutBackWritesTheSavedFilesItChecked(t *testing.T) {
 	assert.NilError(t, os.WriteFile(f.app.ComposeFiles[0], []byte("services: {y: {}}\n"), 0o644))
 
 	saved := filepath.Join(beforeUpdateDir("web"), m.Files[0].Copy)
-	real := copyTree
-	t.Cleanup(func() { copyTree = real })
-	copyTree = func(ctx context.Context, src, dst string) error {
+	real := copyTreeInto
+	t.Cleanup(func() { copyTreeInto = real })
+	copyTreeInto = func(ctx context.Context, src, dst string, dir int, name string) error {
 		// the data goes back first: by then the saved files were checked
 		assert.NilError(t, os.WriteFile(saved, []byte("services: {x: {}}\n"), 0o600))
-		return real(ctx, src, dst)
+		return real(ctx, src, dst, dir, name)
 	}
 
 	assert.NilError(t, putBeforeUpdateDataBack(context.Background(), f.app, m))
@@ -250,4 +250,73 @@ func TestTheSweepPutsInPlaceTheChecksOfTheCopyThatCameBack(t *testing.T) {
 	assert.NilError(t, err)
 	_, err = os.Stat(beforeUpdateSumPath("web") + ".new")
 	assert.Assert(t, errors.Is(err, fs.ErrNotExist))
+}
+
+// The copies' folder made a link to a folder elsewhere: the sweep, a drop and a take leave
+// what is there as it is, and the sweep says it listed nothing.
+func TestTheCopiesFolderAsALinkIsLeftAlone(t *testing.T) {
+	f := newCopyFixture(t)
+	assert.NilError(t, os.WriteFile(filepath.Join(f.data, "a.txt"), []byte("one"), 0o644))
+	_, err := take(t, f, false)
+	assert.NilError(t, err)
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	assert.NilError(t, os.Rename(BeforeUpdateRoot, elsewhere))
+	assert.NilError(t, os.Symlink(elsewhere, BeforeUpdateRoot))
+	for _, d := range []string{"web.new", "other"} {
+		assert.NilError(t, os.MkdirAll(filepath.Join(elsewhere, d), 0o755))
+		assert.NilError(t, os.WriteFile(filepath.Join(elsewhere, d, "keep"), []byte("keep"), 0o644))
+	}
+	before := snapshot(t, elsewhere)
+
+	assert.Assert(t, !sweepBeforeUpdateCopies([]string{"web"}))
+	assert.DeepEqual(t, snapshot(t, elsewhere), before)
+
+	_ = dropBeforeUpdateCopy(context.Background(), nil, "web")
+	assert.DeepEqual(t, snapshot(t, elsewhere), before)
+
+	_, err = take(t, f, false)
+	assert.Assert(t, err != nil)
+	assert.DeepEqual(t, snapshot(t, elsewhere), before)
+}
+
+// A folder above a put-back target made a link while the put back runs: nothing is emptied or
+// written where it leads, and the put back fails.
+func TestAPutBackWritesNothingThroughAParentMadeALink(t *testing.T) {
+	f := newCopyFixture(t)
+	a, b := filepath.Join(f.data, "x", "a"), filepath.Join(f.data, "y", "b")
+	for _, d := range []string{a, b} {
+		assert.NilError(t, os.MkdirAll(d, 0o755))
+		assert.NilError(t, os.WriteFile(filepath.Join(d, "v"), []byte("one"), 0o644))
+	}
+	f.covered = []BackupEntry{{Kind: BackupKindBind, Path: a}, {Kind: BackupKindBind, Path: b}}
+	m, err := take(t, f, false)
+	assert.NilError(t, err)
+
+	elsewhere := t.TempDir()
+	assert.NilError(t, os.MkdirAll(filepath.Join(elsewhere, "b"), 0o755))
+	assert.NilError(t, os.WriteFile(filepath.Join(elsewhere, "b", "keep"), []byte("keep"), 0o644))
+	before := snapshot(t, elsewhere)
+	real := copyTreeInto
+	t.Cleanup(func() { copyTreeInto = real })
+	linked := false
+	copyTreeInto = func(ctx context.Context, src, dst string, dir int, name string) error {
+		if !linked {
+			linked = true
+			y := filepath.Dir(b)
+			assert.NilError(t, os.Rename(y, y+".moved"))
+			assert.NilError(t, os.Symlink(elsewhere, y))
+		}
+		return real(ctx, src, dst, dir, name)
+	}
+
+	assert.Assert(t, putBeforeUpdateDataBack(context.Background(), f.app, m) != nil)
+	assert.DeepEqual(t, snapshot(t, elsewhere), before)
+}
+
+// Extended attributes a filesystem or its policy will not take are skipped, not a failed copy.
+func TestExtendedAttributesAFilesystemRefusesAreSkipped(t *testing.T) {
+	for _, errno := range []unix.Errno{unix.ENOTSUP, unix.ENODATA, unix.ENOSYS, unix.EPERM, unix.EACCES, unix.ERANGE} {
+		assert.NilError(t, ignoreNoXattr(errno), errno.Error())
+	}
+	assert.Assert(t, ignoreNoXattr(unix.EIO) != nil)
 }
