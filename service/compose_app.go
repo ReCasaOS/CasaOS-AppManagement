@@ -1067,6 +1067,16 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	}
 	defer dockerClient.Close()
 
+	// the files as they are before the update writes its own: what a power cut during the copy
+	// brings back. The note goes once the update ends either way, after the defer below.
+	var before map[string][]byte
+	if policy != copyNone {
+		if before, err = a.filesBeforeUpdate(); err != nil {
+			return copied, err
+		}
+		defer forgetInterruptedNote(a.Name)
+	}
+
 	success := false
 	var blocked *UpdateBlockedError
 	noRoom := false // stopped before anything was touched, like a blocked update
@@ -1170,7 +1180,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	}
 
 	// after the gate, before anything is recreated; an error here brings the old app back up
-	copied, err = a.takeCopyBeforeUpdate(ctx, service, dockerClient, newComposeApp, policy, heldByService, backupComposeFile)
+	copied, err = a.takeCopyBeforeUpdate(ctx, service, dockerClient, newComposeApp, policy, heldByService, backupComposeFile, before)
 	if err != nil {
 		noRoom = errors.Is(err, ErrNoRoomForCopy)
 		return copied, err

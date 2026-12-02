@@ -96,7 +96,7 @@ func (a *ComposeApp) beforeUpdateCovered(ctx context.Context) (covered, notCover
 // caller brings the app back up. A nil copy and nil error: no copy for this update.
 func (a *ComposeApp) takeCopyBeforeUpdate(
 	ctx context.Context, compose api.Compose, cli imageTagger, next *ComposeApp,
-	policy beforeUpdatePolicy, images map[string]string, oldComposeFile string,
+	policy beforeUpdatePolicy, images map[string]string, oldComposeFile string, before map[string][]byte,
 ) (*BeforeUpdateManifest, error) {
 	if policy == copyNone {
 		return nil, nil
@@ -125,6 +125,8 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 
 	previous, _ := readBeforeUpdateCopy(a.Name)
 
+	// before the stop: a power cut from here brings back the files before the update
+	a.noteInterrupted(notePhaseCopy, before, images)
 	if err := compose.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
 		// a stop that failed part-way may have put containers down: they come back with the rest
 		return nil, fmt.Errorf("the app could not be stopped for the copy before the update: %w", err)
@@ -140,6 +142,9 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 	if err != nil {
 		return nil, fmt.Errorf("the copy before the update could not be made, so the app was not updated: %w", err)
 	}
+
+	// complete: a power cut from here starts the app as it is, the copy kept
+	a.noteInterrupted(notePhaseUpdate, nil, nil)
 
 	// the previous copy's tags go only now the new one is complete; a drop first released them already
 	if previous != nil && !room.DropOldFirst {
@@ -162,6 +167,8 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 // never cut short by the update's context: a folder half put back is worse than none.
 func (a *ComposeApp) putCopyBackAfterUpdate(ctx context.Context, compose api.Compose, m *BeforeUpdateManifest) error {
 	ctx = context.WithoutCancel(ctx)
+	// a power cut from here runs the put back again
+	a.noteInterrupted(notePhasePutBack, nil, nil)
 	if err := compose.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
 		return fmt.Errorf("the app's data could not be put back as it was before the update, the new version would not stop: %w", err)
 	}

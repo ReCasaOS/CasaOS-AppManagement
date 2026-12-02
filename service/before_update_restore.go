@@ -121,6 +121,9 @@ func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateMani
 		leftFrom = rolledBackRef(ctx, cli, left, id)
 	}
 
+	// a power cut from here runs the put back again; the note goes once the go-back ends either way
+	a.noteInterrupted(notePhasePutBack, nil, nil)
+	defer forgetInterruptedNote(a.Name)
 	if err := service.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
 		err = fmt.Errorf("the app would not stop to go back to the version before its update: %w", err)
 		// a stop that failed part-way may have put containers down
