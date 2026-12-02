@@ -77,7 +77,7 @@ func (a *AppManagement) RestoreBeforeUpdate(ctx echo.Context, app codegen.Visibi
 		if errors.Is(err, service.ErrNoCopyBeforeUpdate) {
 			return ctx.JSON(http.StatusNotFound, codegen.ResponseNotFound{Message: &message})
 		}
-		if errors.As(err, new(service.ErrImageHeldByOtherApp)) {
+		if errors.As(err, new(service.ErrImageHeldByOtherApp)) || errors.Is(err, service.ErrCopyChanged) {
 			return ctx.JSON(http.StatusConflict, codegen.ResponseConflict{Message: &message})
 		}
 		return conflictOrServerError(ctx, err)

@@ -110,7 +110,8 @@ func TestANonOwnersPlanIsNotMeasured(t *testing.T) {
 	assert.DeepEqual(t, measured, []bool{false, true})
 }
 
-// The go-back answers at once: 404 with no copy, 409 while another operation holds the app.
+// The go-back answers at once: 404 with no copy, 409 for a copy changed since it was taken or
+// while another operation holds the app.
 func TestARestoreAnswersNoCopyAndBusy(t *testing.T) {
 	wasRoot, previous, wasStacks, wasSums := service.BeforeUpdateRoot, service.MyService, service.ListComposeStacks, service.BeforeUpdateSumRoot
 	t.Cleanup(func() {
@@ -135,6 +136,14 @@ func TestARestoreAnswersNoCopyAndBusy(t *testing.T) {
 	answer := callAs(t, true, http.MethodGet, "", get)
 	assert.Equal(t, answer.Code, http.StatusOK)
 	assert.Assert(t, !strings.Contains(answer.Body.String(), `"room"`), answer.Body.String())
+
+	// a copy its checksums do not vouch for is refused as changed: 409, not a failure of the box
+	copyDir := filepath.Join(service.BeforeUpdateRoot, "web")
+	assert.NilError(t, os.MkdirAll(copyDir, 0o700))
+	assert.NilError(t, os.WriteFile(filepath.Join(copyDir, "manifest.json"), []byte(`{"app":"web","complete":true}`), 0o600))
+	answer = callAs(t, true, http.MethodPost, "", restore)
+	assert.Equal(t, answer.Code, http.StatusConflict, answer.Body.String())
+	assert.NilError(t, os.RemoveAll(copyDir))
 
 	end, err := service.Begin("web", "backup")
 	assert.NilError(t, err)
