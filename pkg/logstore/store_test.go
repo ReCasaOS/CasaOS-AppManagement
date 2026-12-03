@@ -225,3 +225,36 @@ func TestAnEventIsStreamedAndJournaledInUTC(t *testing.T) {
 	assert.Assert(t, strings.Contains(string(streamed), `"at":"`+at.UTC().Format(time.RFC3339Nano)+`"`), string(streamed))
 	assert.Equal(t, string(streamed), string(journaled))
 }
+
+// A line flushed while the purge runs is not lost: the writers wait for it to end, instead of
+// opening today's file again just before it is removed.
+func TestALineFlushedDuringAPurgeIsKept(t *testing.T) {
+	s := openTest(t)
+	at := time.Now().UTC().Add(-time.Minute) // older than the hold-back
+	w := s.Writer("a", "s", "0123456789ab")
+	assert.NilError(t, w.Write(at, "o", "before"))
+	assert.NilError(t, w.Flush())
+
+	real := purgeFiles
+	t.Cleanup(func() { purgeFiles = real })
+	done := make(chan struct{})
+	purgeFiles = func(root string, now time.Time, retentionDays int, maxBytes int64) (int64, error) {
+		go func() {
+			_ = w.Write(at.Add(time.Millisecond), "o", "during")
+			_ = w.Flush()
+			close(done)
+		}()
+		select { // the flush either ends now (before the files go) or waits for the purge
+		case <-done:
+		case <-time.After(200 * time.Millisecond):
+		}
+		return real(root, now, retentionDays, maxBytes)
+	}
+	_, err := s.Purge(at, 0, 1) // a 1-byte cap: today's file goes
+	assert.NilError(t, err)
+	<-done
+
+	page, err := s.Read(context.Background(), Query{})
+	assert.NilError(t, err)
+	assert.DeepEqual(t, texts(page.Lines), []string{"during"})
+}

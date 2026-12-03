@@ -441,3 +441,37 @@ func TestTheOldestBackwardsPageHasTheEventsBeforeItsFirstLine(t *testing.T) {
 	assert.DeepEqual(t, texts(p.Lines), []string{"0"})
 	assert.DeepEqual(t, kinds(p), []string{"created"})
 }
+
+// A purge that removes today's file has its writer make it again: a cursor into the old file names
+// the same file, at an offset the new one does not have, or has in the middle of another line.
+func TestAForwardsCursorIntoAFileMadeAgainReadsTheNewFile(t *testing.T) {
+	base := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+	const file = "app/web/2026-11-05.aaaaaaaaaaaa.log"
+	const lineLen = int64(len("2026-11-05T10:00:00Z o 0\n"))
+	for _, newer := range []struct {
+		name  string
+		texts []string
+	}{
+		{"shorter", []string{"a", "b", "c"}},
+		{"longer", []string{strings.Repeat("x", 300), strings.Repeat("y", 300), "z"}},
+	} {
+		t.Run(newer.name, func(t *testing.T) {
+			root := t.TempDir()
+			var old []entry
+			for i := range 10 {
+				old = append(old, entry{base.Add(time.Duration(i) * time.Second), "o", fmt.Sprint(i)})
+			}
+			writeLines(t, root, "app", "web", "aaaaaaaaaaaa", old)
+			after := Cursor{At: base.Add(8 * time.Second), File: file, Seq: 8 * lineLen}
+
+			assert.NilError(t, os.Remove(filepath.Join(root, filepath.FromSlash(file))))
+			var made []entry
+			for i, text := range newer.texts {
+				made = append(made, entry{base.Add(time.Minute + time.Duration(i)*time.Second), "o", text})
+			}
+			writeLines(t, root, "app", "web", "aaaaaaaaaaaa", made)
+
+			assert.DeepEqual(t, texts(walk(t, root, Query{After: &after, Limit: 2})), newer.texts)
+		})
+	}
+}
