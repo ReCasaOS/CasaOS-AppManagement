@@ -307,11 +307,21 @@ func (p *pager) readDay(ctx context.Context, root string, files []logFile) error
 }
 
 // openReader starts a forwards read at the cursor's offset in its own file and near the cursor's
-// time in the others, a backwards read at the cursor's offset or the end.
+// time in the others, a backwards read at the cursor's offset or the end. The cursor's own file
+// is read from its offset only while the cursor's line is still there: a purge that removed the
+// file has its writer make it again, at other offsets.
 func (p *pager) openReader(ctx context.Context, f *os.File, rel string) (lineReader, error) {
 	if c := p.q.After; c != nil {
 		start := max(c.Seq, 0) // the line there equals the cursor and is skipped by take
-		if c.File != rel {
+		same := c.File == rel
+		if same && start > 0 {
+			at, ok, err := lineAt(f, start)
+			if err != nil {
+				return nil, err
+			}
+			same = ok && at.Equal(c.At)
+		}
+		if !same {
 			var err error
 			if start, err = seekTime(f, c.At); err != nil {
 				return nil, err
@@ -356,6 +366,12 @@ func seekTime(f *os.File, t time.Time) (int64, error) {
 		}
 	}
 	return lo, nil
+}
+
+// lineAt returns the time of the line starting exactly at off (> 0); ok is false when no line starts there.
+func lineAt(f *os.File, off int64) (time.Time, bool, error) {
+	start, at, ok, err := lineFrom(f, off)
+	return at, ok && start == off, err
 }
 
 // lineFrom returns the start and time of the first line starting at or after off (> 0); ok is

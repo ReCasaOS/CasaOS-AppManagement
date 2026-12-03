@@ -112,23 +112,27 @@ func (s *Store) Subscribe(m *Matcher) (<-chan Message, func()) { return s.hub.Su
 func (s *Store) Apps() ([]AppSummary, error)                   { return ListApps(s.Root) }
 func (s *Store) Events(q EventQuery) ([]Event, error)          { return ReadEvents(s.Root, q) }
 
-// Purge makes every writer drop its open file afterwards: a removed file still held open would keep
-// taking lines no reader sees, on space never freed; the next flush creates the file again.
-// The files are also dropped before, so that a system refusing to remove an open file removes it.
+// Purge makes every writer drop its open file and wait while the files go: a removed file still
+// held open would keep taking lines no reader sees, on space never freed, and a flush in between
+// would open today's file again just before it is removed. The next flush creates it again.
+// No writer is made meanwhile either: s.mu is held throughout.
 func (s *Store) Purge(now time.Time, retentionDays int, maxBytes int64) (int64, error) {
-	s.dropFiles()
-	n, err := Purge(s.Root, now, retentionDays, maxBytes)
-	s.dropFiles()
-	return n, err
-}
-
-func (s *Store) dropFiles() {
-	for _, w := range s.allWriters() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, w := range s.writers {
 		w.mu.Lock()
 		w.closeFile()
-		w.mu.Unlock()
 	}
+	defer func() {
+		for _, w := range s.writers {
+			w.mu.Unlock()
+		}
+	}()
+	return purgeFiles(s.Root, now, retentionDays, maxBytes)
 }
+
+// purgeFiles is Purge; a variable so a test can act while it runs.
+var purgeFiles = Purge
 
 func (s *Store) Usage() (int64, time.Time, error) { return Usage(s.Root) }
 
