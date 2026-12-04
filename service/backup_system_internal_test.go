@@ -45,8 +45,8 @@ func TestAbsentPartsOfTheBoxAreSkippedWithAReason(t *testing.T) {
 	if len(manifest.Operations) != 3 {
 		t.Fatalf("three present: %+v", manifest.Operations)
 	}
-	if len(manifest.Skipped) != 6 || !strings.Contains(manifest.Skipped[0].Skip, "not present") {
-		t.Fatalf("six absent, with the reason: %+v", manifest.Skipped)
+	if len(manifest.Skipped) != 7 || !strings.Contains(manifest.Skipped[0].Skip, "not present") {
+		t.Fatalf("seven absent, with the reason: %+v", manifest.Skipped)
 	}
 	if last := manifest.Skipped[len(manifest.Skipped)-1]; last.Path != VerificationSchedulePath {
 		t.Fatalf("the verification schedule is part of the box: %+v", manifest.Skipped)
@@ -404,7 +404,7 @@ func TestABackupOfAnAppIsNotPouredIntoTheBox(t *testing.T) {
 func TestEachPartOfTheBoxGoesBackToItsOwnPathWhateverNumberItLandedUnder(t *testing.T) {
 	logInTempDir(t)
 
-	// taken on a box with no Samba config: eight parts, numbered 1..8
+	// taken on a box with no Samba config: nine parts, numbered 1..9
 	present := func(p string) bool { return p != "/etc/samba/smb.casa.conf" }
 	manifest := PlanBackup(SystemBackupName, systemLegacyEntries(present), nil)
 	for i := range manifest.Operations {
@@ -419,8 +419,8 @@ func TestEachPartOfTheBoxGoesBackToItsOwnPathWhateverNumberItLandedUnder(t *test
 		t.Fatal(err)
 	}
 
-	if len(report.Restored) != 8 || len(report.Missing) != 0 {
-		t.Fatalf("eight parts back, nothing missing: %+v", report)
+	if len(report.Restored) != 9 || len(report.Missing) != 0 {
+		t.Fatalf("nine parts back, nothing missing: %+v", report)
 	}
 	for _, call := range restorer.restored {
 		// binds/2 in this backup is the database folder, and it must land there
