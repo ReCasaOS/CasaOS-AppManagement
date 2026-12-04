@@ -109,9 +109,12 @@ func TestGetGPUUnknownOrNilAppIs404(t *testing.T) {
 }
 
 func TestGetGPUListsEveryServiceOfTheApp(t *testing.T) {
-	dri := dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: &dockercontainer.HostConfig{
-		Resources: dockercontainer.Resources{Devices: []dockercontainer.DeviceMapping{{PathOnHost: "/dev/dri"}}},
-	}}}
+	dri := dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+		State: &dockertypes.ContainerState{Running: true},
+		HostConfig: &dockercontainer.HostConfig{
+			Resources: dockercontainer.Resources{Devices: []dockercontainer.DeviceMapping{{PathOnHost: "/dev/dri"}}},
+		},
+	}}
 	app := "plex"
 
 	gpuApps(t, twoServices(), usableHost(), func() (map[string][]dockertypes.ContainerJSON, error) {

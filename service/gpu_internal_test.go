@@ -353,10 +353,18 @@ func TestThroughCreateReportsAFailedStartAfterCreate(t *testing.T) {
 }
 
 func TestGPUState(t *testing.T) {
-	dri := &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: &container.HostConfig{
-		Resources: container.Resources{Devices: []container.DeviceMapping{{PathOnHost: "/dev/dri"}}},
-	}}}
-	plain := &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: &container.HostConfig{}}}
+	withDRI := func(running bool) *dockertypes.ContainerJSON {
+		return &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+			State: &dockertypes.ContainerState{Running: running},
+			HostConfig: &container.HostConfig{
+				Resources: container.Resources{Devices: []container.DeviceMapping{{PathOnHost: "/dev/dri"}}},
+			},
+		}}
+	}
+	dri, stopped := withDRI(true), withDRI(false)
+	plain := &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+		State: &dockertypes.ContainerState{Running: true}, HostConfig: &container.HostConfig{},
+	}}
 
 	for name, tc := range map[string]struct {
 		wanted bool
@@ -371,6 +379,9 @@ func TestGPUState(t *testing.T) {
 		"asks, container without the device": {true, hostWith(1), plain, "pending"},
 		"asks, no host-config at all":        {true, hostWith(1), &dockertypes.ContainerJSON{}, "pending"},
 		"asks, host cannot serve":            {true, gpu.Host{}, nil, "unavailable"},
+		"device but not running, usable":     {true, hostWith(1), stopped, "pending"},
+		"device but not running, host lost":  {true, gpu.Host{}, stopped, "unavailable"},
+		"device, no state at all":            {true, hostWith(1), &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: dri.HostConfig}}, "pending"},
 	} {
 		if got := gpuState(tc.wanted, tc.host, tc.c); got != tc.want {
 			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)
@@ -382,9 +393,16 @@ func TestGPUServiceStatesListsEveryService(t *testing.T) {
 	old := GPUInspectServices
 	t.Cleanup(func() { GPUInspectServices = old })
 	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
-		return map[string][]dockertypes.ContainerJSON{"gpu": {{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: &container.HostConfig{
-			Resources: container.Resources{Devices: []container.DeviceMapping{{PathOnHost: "/dev/dri"}}},
-		}}}}}, nil
+		dri := func(running bool) dockertypes.ContainerJSON {
+			return dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+				State: &dockertypes.ContainerState{Running: running},
+				HostConfig: &container.HostConfig{
+					Resources: container.Resources{Devices: []container.DeviceMapping{{PathOnHost: "/dev/dri"}}},
+				},
+			}}
+		}
+		// several containers: active as soon as a running one has the device
+		return map[string][]dockertypes.ContainerJSON{"gpu": {dri(false), dri(true)}, "later": {dri(false)}}, nil
 	}
 	app := &ComposeApp{Services: types.Services{"gpu": gpuSvc(true, nil), "later": gpuSvc(true, nil), "plain": gpuSvc(false, nil)}}
 
