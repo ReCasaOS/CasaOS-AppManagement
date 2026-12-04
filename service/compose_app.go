@@ -21,6 +21,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/ReCasaOS/CasaOS-Common/external"
 	"github.com/ReCasaOS/CasaOS-Common/utils"
 	"github.com/ReCasaOS/CasaOS-Common/utils/file"
@@ -902,12 +903,25 @@ func (a *ComposeApp) up(ctx context.Context, service composeCreateStarter, remov
 	// No deadline of our own here: the pull that precedes an apply has none either, and
 	// Create's own work is bounded by ctx. UpWaitTimeout is the wait for an app to
 	// report itself running or healthy AFTER it is started, which is what it says.
-	project := a.forCompose()
+	project, host := a.forComposeOn()
+	created, err := a.createThenStart(ctx, service, project, removeOrphans)
+	if !created {
+		return err // nothing was retried: withoutOurNVIDIA announces a retry it is asked about
+	}
+	if retry := a.withoutOurNVIDIA(ctx, project, host, err); retry != nil {
+		// once: whatever this second attempt answers is the answer
+		_, err = a.createThenStart(ctx, service, retry, removeOrphans)
+	}
+	return err
+}
+
+// createThenStart is one Create and Start of project; created says whether the Create went through.
+func (a *ComposeApp) createThenStart(ctx context.Context, service composeCreateStarter, project *codegen.ComposeApp, removeOrphans bool) (created bool, err error) {
 	if err := service.Create(ctx, project, api.CreateOptions{
 		RemoveOrphans: removeOrphans,
 	}); err != nil {
 		logger.Error("failed to create compose app", zap.Error(err), zap.String("name", a.Name))
-		return err
+		return false, err
 	}
 
 	// no OnExit: compose only reads it when Start.Attach is set, and we never attach
@@ -920,9 +934,9 @@ func (a *ComposeApp) up(ctx context.Context, service composeCreateStarter, remov
 		return service.Start(ctx, a.Name, api.StartOptions{Project: project, Wait: true})
 	}, a.everyContainerSettled); err != nil {
 		logger.Error("failed to start original compose app", zap.Error(err), zap.String("name", a.Name))
-		return err
+		return true, err
 	}
-	return nil
+	return true, nil
 }
 
 func (a *ComposeApp) UpWithCheckRequire(ctx context.Context, service api.Compose) error {
@@ -1245,6 +1259,8 @@ func (a *ComposeApp) PullAndInstall(ctx context.Context) error {
 	}
 
 	// create
+	var project *codegen.ComposeApp
+	var host gpu.Host
 	if err := func() error {
 		go PublishEventWrapper(ctx, common.EventTypeContainerCreateBegin, nil)
 		PublishInstallStep(ctx, InstallStepCreate)
@@ -1282,7 +1298,10 @@ func (a *ComposeApp) PullAndInstall(ctx context.Context) error {
 			a.Services[name] = app
 		}
 
-		if err := a.Create(ctx, api.CreateOptions{}, service); err != nil {
+		// a.Create, keeping the derived project for the retry below
+		a.injectEnvVariableToComposeApp()
+		project, host = a.forComposeOn()
+		if err := service.Create(ctx, project, api.CreateOptions{}); err != nil {
 			go PublishEventWrapper(ctx, common.EventTypeContainerCreateError, map[string]string{
 				common.PropertyTypeMessage.Name: err.Error(),
 			})
@@ -1299,14 +1318,24 @@ func (a *ComposeApp) PullAndInstall(ctx context.Context) error {
 
 	defer PublishEventWrapper(ctx, common.EventTypeContainerStartEnd, nil)
 
-	if err := waitForApp(ctx, a.Name, func(ctx context.Context) error {
-		// With the project, not only its name. Given none, compose rebuilds the project from
-		// the containers' labels, which carry no post_start or pre_start hook, so a container
-		// CasaOS created never ran its hooks. Every service has its containers here: they were
-		// just created. Not forCompose: Start reads the project for order and hooks only, devices
-		// were fixed when the containers were created.
-		return service.Start(ctx, a.Name, api.StartOptions{Project: (*codegen.ComposeApp)(a), Wait: true})
-	}, a.everyContainerSettled); err != nil {
+	start := func() error {
+		return waitForApp(ctx, a.Name, func(ctx context.Context) error {
+			// With the project, not only its name. Given none, compose rebuilds the project from
+			// the containers' labels, which carry no post_start or pre_start hook, so a container
+			// CasaOS created never ran its hooks. Every service has its containers here: they were
+			// just created. Not forCompose: Start reads the project for order and hooks only, devices
+			// were fixed when the containers were created.
+			return service.Start(ctx, a.Name, api.StartOptions{Project: (*codegen.ComposeApp)(a), Wait: true})
+		}, a.everyContainerSettled)
+	}
+	err = start()
+	if retry := a.withoutOurNVIDIA(ctx, project, host, err); retry != nil {
+		// once, as up does
+		if err = service.Create(ctx, retry, api.CreateOptions{}); err == nil {
+			err = start()
+		}
+	}
+	if err != nil {
 		go PublishEventWrapper(ctx, common.EventTypeContainerStartError, map[string]string{
 			common.PropertyTypeMessage.Name: err.Error(),
 		})

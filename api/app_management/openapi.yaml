@@ -5071,9 +5071,20 @@ components:
           type: string
           enum: [off, active, pending, unavailable]
           description: |
-            `off`: the service does not ask for the GPU. `active`: its container has /dev/dri.
-            `pending`: it asks, the host can serve it, the container does not have it yet.
+            `off`: the service does not ask for the GPU. `active`: its container is running with an NVIDIA device request, with
+            /dev/dri while the host's NVIDIA is not `ready`, or at all when its file asks for the NVIDIA card itself.
+            `pending`: it asks, the host can serve it, the container does not have it yet (with the NVIDIA card `ready`, a running
+            container that has /dev/dri but not the card: a restart gives it).
             `unavailable`: it asks, the host cannot serve it.
+
+    GPUNvidia:
+      type: object
+      description: What the NVIDIA card lacks; the GPU object has it only when an NVIDIA card or `nvidia-smi` is seen.
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [no_driver, no_toolkit, not_configured, ready]
 
     GPU:
       type: object
@@ -5087,8 +5098,12 @@ components:
           type: boolean
         reason:
           type: string
-          enum: [no_card, nvidia_not_supported, no_render_node]
-          description: Why the host cannot serve the GPU; absent when it can.
+          enum: [no_card, nvidia_not_supported, nvidia_no_driver, nvidia_no_toolkit, nvidia_not_configured, no_render_node]
+          description: |
+            Why the host cannot serve the GPU; absent when it can. `nvidia_not_supported` is no longer
+            sent; older interfaces still read it.
+        nvidia:
+          $ref: "#/components/schemas/GPUNvidia"
         services:
           type: object
           description: Present only when `app` is given, keyed by service name.
