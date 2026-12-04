@@ -7,6 +7,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/docker/compose/v5/pkg/api"
 	dockertypes "github.com/docker/docker/api/types"
 )
 
@@ -53,9 +54,15 @@ func recoveryApp(want bool) *ComposeApp {
 	return &ComposeApp{Services: types.Services{"web": gpuSvc(want, nil)}}
 }
 
+func storageDoneService() *ComposeService {
+	svc := NewComposeService()
+	svc._recoveryDone.Store(true)
+	return svc
+}
+
 func TestRecoverGPUAppsOnce(t *testing.T) {
 	starts := fakeRecovery(t, recoveryApp(true), "web", inspected(false, "error gathering device information"))
-	svc := NewComposeService()
+	svc := storageDoneService()
 	svc.RecoverGPUApps(context.Background())
 	svc.RecoverGPUApps(context.Background())
 	if *starts != 1 {
@@ -65,7 +72,7 @@ func TestRecoverGPUAppsOnce(t *testing.T) {
 
 func TestRecoverGPUAppsLeavesPlainApps(t *testing.T) {
 	starts := fakeRecovery(t, recoveryApp(false), "web", inspected(false, "error gathering device information"))
-	NewComposeService().RecoverGPUApps(context.Background())
+	storageDoneService().RecoverGPUApps(context.Background())
 	if *starts != 0 {
 		t.Fatalf("an app without GPU intent must be left alone, got %d Start", *starts)
 	}
@@ -74,7 +81,7 @@ func TestRecoverGPUAppsLeavesPlainApps(t *testing.T) {
 func TestRecoverGPUAppsLeavesStoppedByUser(t *testing.T) {
 	starts := fakeRecovery(t, recoveryApp(true), "web", inspected(false, "error gathering device information"))
 	markAppStopped("web")
-	NewComposeService().RecoverGPUApps(context.Background())
+	storageDoneService().RecoverGPUApps(context.Background())
 	if *starts != 0 {
 		t.Fatalf("an app the person stopped must be left alone, got %d Start", *starts)
 	}
@@ -82,8 +89,88 @@ func TestRecoverGPUAppsLeavesStoppedByUser(t *testing.T) {
 
 func TestRecoverGPUAppsLeavesRunningApps(t *testing.T) {
 	starts := fakeRecovery(t, recoveryApp(true), "web", inspected(true, ""))
-	NewComposeService().RecoverGPUApps(context.Background())
+	storageDoneService().RecoverGPUApps(context.Background())
 	if *starts != 0 {
 		t.Fatalf("a running app must be left alone, got %d Start", *starts)
+	}
+}
+
+func TestRecoverGPUAppsWaitsForStoragePass(t *testing.T) {
+	starts := fakeRecovery(t, recoveryApp(true), "web", inspected(false, "error gathering device information"))
+	svc := NewComposeService() // storage pass not done
+	svc.RecoverGPUApps(context.Background())
+	if *starts != 0 {
+		t.Fatalf("nothing may start while the storage pass holds apps back, got %d", *starts)
+	}
+	svc._recoveryDone.Store(true)
+	svc.RecoverGPUApps(context.Background())
+	if *starts != 1 {
+		t.Fatalf("want one Start once the storage pass is done, got %d", *starts)
+	}
+}
+
+func TestRecoverGPUAppsSkipsAppStartedByStoragePass(t *testing.T) {
+	starts := fakeRecovery(t, recoveryApp(true), "web", inspected(false, "error gathering device information"))
+	svc := storageDoneService()
+	svc.markGPUAttempt("web") // what the storage pass does before it starts the app
+	svc.RecoverGPUApps(context.Background())
+	if *starts != 0 {
+		t.Fatalf("an app the storage pass started must not be started again, got %d", *starts)
+	}
+}
+
+func TestRecoverGPUAppsEndsAfterCompletePass(t *testing.T) {
+	fakeRecovery(t, recoveryApp(true), "web", inspected(true, ""))
+	lists := 0
+	gpuRecoveryList = func(context.Context, *ComposeService) (map[string]*ComposeApp, error) {
+		lists++
+		return map[string]*ComposeApp{"web": recoveryApp(true)}, nil
+	}
+	svc := storageDoneService()
+	svc.RecoverGPUApps(context.Background())
+	svc.RecoverGPUApps(context.Background())
+	if lists != 1 {
+		t.Fatalf("a complete pass must be the last, listed %d times", lists)
+	}
+}
+
+func TestRecoverGPUAppsRetriesAfterError(t *testing.T) {
+	fakeRecovery(t, recoveryApp(true), "web", inspected(true, ""))
+	inspects := 0
+	gpuRecoveryInspect = func(context.Context, *ComposeApp) ([]dockertypes.ContainerJSON, error) {
+		inspects++
+		return nil, errors.New("docker down")
+	}
+	svc := storageDoneService()
+	svc.RecoverGPUApps(context.Background())
+	svc.RecoverGPUApps(context.Background())
+	if inspects != 2 {
+		t.Fatalf("an inspect error must leave the pass to retry, inspected %d times", inspects)
+	}
+}
+
+func TestRecoverGPUAppsMarksBeforeStart(t *testing.T) {
+	fakeRecovery(t, recoveryApp(true), "web", inspected(false, "error gathering device information"))
+	svc := storageDoneService()
+	starts := 0
+	gpuRecoveryStart = func(ctx context.Context, _ *ComposeApp) error {
+		starts++
+		svc.RecoverGPUApps(ctx) // the next cron tick, while this start is still running
+		return nil
+	}
+	svc.RecoverGPUApps(context.Background())
+	if starts != 1 {
+		t.Fatalf("a pass during a start must not start again, got %d", starts)
+	}
+}
+
+func TestGPUContainerIDs(t *testing.T) {
+	app := &ComposeApp{Services: types.Services{"gpu": gpuSvc(true, nil), "plain": gpuSvc(false, nil)}}
+	got := gpuContainerIDs(app, []api.ContainerSummary{{ID: "a", Service: "gpu"}, {ID: "b", Service: "plain"}, {ID: "c", Service: "other"}})
+	if len(got) != 1 || got[0] != "a" {
+		t.Fatalf("want only the GPU service's container, got %v", got)
+	}
+	if got := gpuContainerIDs(app, nil); len(got) != 0 {
+		t.Fatalf("no container must give none, got %v", got)
 	}
 }

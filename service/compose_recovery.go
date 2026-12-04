@@ -155,6 +155,10 @@ func (s *ComposeService) RecoverAppsWaitingForStorage(ctx context.Context) {
 		}
 
 		logger.Info("starting app that was blocked by storage", zap.String("name", name))
+		// the GPU pass must not start it a second time while this start is under way
+		if app.wantsGPU() {
+			s.markGPUAttempt(name)
+		}
 		// the service context has no event properties, so add an empty set;
 		// SetStatus assigns into the properties map
 		if err := app.SetStatus(common.WithProperties(ctx, map[string]string{}), codegen.RequestComposeAppStatusStart); err != nil {

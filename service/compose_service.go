@@ -31,6 +31,7 @@ type ComposeService struct {
 	_recoveryStartedAt     time.Time
 	gpuMu                  sync.Mutex
 	gpuTried               map[string]bool
+	gpuDone                atomic.Bool
 }
 
 func (s *ComposeService) PrepareWorkingDirectory(name string) (string, error) {
