@@ -5153,8 +5153,7 @@ components:
         reserved:
           type: boolean
           description: |
-            The card is kept for virtual machines (listed by the VM module, or bound to `vfio-pci`).
-            Apps are never given it, and it does not count towards `usable`.
+            Kept for virtual machines by the owner: not counted among the cards apps can use. Present only when true.
 
     GPUServiceState:
       type: object

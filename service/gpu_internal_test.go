@@ -1253,3 +1253,28 @@ func TestAppWantingAReservedCardStartsWithoutIt(t *testing.T) {
 		t.Fatalf("no device, group or NVIDIA request for a reserved card, got %+v %v %v", got.Devices, got.GroupAdd, got.Gpus)
 	}
 }
+
+func reservedNvidia() gpu.Card { return gpu.Card{Vendor: "nvidia", Address: "0000:01:00.0", Reserved: true} }
+
+// hostAfterProbe is what detectGPU makes of h when the probe would answer ready.
+func hostAfterProbe(h gpu.Host) gpu.Host {
+	return withNvidiaProbe(h, func(gpu.Host) (string, bool) { return gpu.NvidiaReady, true })
+}
+
+func TestReservedNvidiaBesideFreeIntelGetsDRIAndNoNvidiaRequest(t *testing.T) {
+	h := hostWith(104)
+	h.Cards = []gpu.Card{{Vendor: "intel"}}
+	h.Reserved = []gpu.Card{reservedNvidia()}
+	got := withGPU(gpuSvc(true, nil), hostAfterProbe(h))
+	if len(got.Devices) != 1 || got.Devices[0].Source != gpu.DevDRI || !reflect.DeepEqual(got.GroupAdd, []string{"104"}) || len(got.Gpus) != 0 {
+		t.Fatalf("want /dev/dri, group 104, nothing NVIDIA, got %+v %v %v", got.Devices, got.GroupAdd, got.Gpus)
+	}
+}
+
+func TestOnlyNvidiaReservedGetsNothingEvenIfTheProbeSaysReady(t *testing.T) {
+	h := gpu.Host{Reserved: []gpu.Card{reservedNvidia()}}
+	got := withGPU(gpuSvc(true, nil), hostAfterProbe(h))
+	if len(got.Devices) != 0 || len(got.GroupAdd) != 0 || len(got.Gpus) != 0 {
+		t.Fatalf("nothing GPU expected, got %+v %v %v", got.Devices, got.GroupAdd, got.Gpus)
+	}
+}

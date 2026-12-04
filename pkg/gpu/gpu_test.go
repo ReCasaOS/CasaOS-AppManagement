@@ -298,3 +298,28 @@ func TestOnlyCardReserved(t *testing.T) {
 		t.Errorf("Usable = %v, Reason = %q", h.Usable(), h.Reason())
 	}
 }
+
+func TestReservedFileNeedsAWholeLine(t *testing.T) {
+	pci := t.TempDir()
+	addCard(t, pci, "0000:01:00.0", "0x030000", "0x8086", "0x4680", "i915")
+	for _, line := range []string{"# 0000:01:00.0", "foo 0000:01:00.0", "0000:01:00.0 foo"} {
+		if h := Detect(pci, t.TempDir(), reservedFile(t, line+"\n"), gid(0)); len(h.Reserved) != 0 {
+			t.Errorf("%q must reserve nothing", line)
+		}
+	}
+	if h := Detect(pci, t.TempDir(), reservedFile(t, "0000:01:00.0\r\n"), gid(0)); len(h.Reserved) != 1 {
+		t.Error("a CRLF line must still reserve")
+	}
+}
+
+func TestOnlyNvidiaReservedByFileIsNotUsable(t *testing.T) {
+	pci := t.TempDir()
+	addCard(t, pci, "0000:01:00.0", "0x030200", "0x10de", "0x2204", "nvidia")
+	h := Detect(pci, t.TempDir(), reservedFile(t, "0000:01:00.0\n"), gid(0))
+	if !h.AllNvidiaReserved() {
+		t.Fatal("AllNvidiaReserved = false")
+	}
+	if h.Usable() || h.Reason() != "reserved_for_vms" {
+		t.Errorf("Usable = %v, Reason = %q", h.Usable(), h.Reason())
+	}
+}

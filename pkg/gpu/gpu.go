@@ -60,7 +60,7 @@ func readHex(dir, file string) string {
 func Detect(sysPCI, devDRI, reservedFile string, gidOf func(path string) (int, error)) Host {
 	var h Host
 	list, _ := os.ReadFile(reservedFile)
-	byFile := strings.Fields(strings.ToLower(string(list)))
+	byFile := strings.Split(string(list), "\n")
 	kept := map[string]bool{} // render nodes of reserved cards: they stay while the card keeps its host driver
 	devs, _ := os.ReadDir(sysPCI)
 	for _, d := range devs {
@@ -79,7 +79,7 @@ func Detect(sysPCI, devDRI, reservedFile string, gidOf func(path string) (int, e
 			c.Driver = filepath.Base(target)
 		}
 		c.Address = d.Name()
-		if c.Reserved = c.Driver == "vfio-pci" || slices.Contains(byFile, strings.ToLower(c.Address)); c.Reserved {
+		if c.Reserved = c.Driver == "vfio-pci" || slices.ContainsFunc(byFile, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), c.Address) }); c.Reserved {
 			h.Reserved = append(h.Reserved, c)
 			drm, _ := os.ReadDir(filepath.Join(dir, "drm"))
 			for _, n := range drm {
@@ -161,6 +161,13 @@ type Probes struct {
 	// Docker returns the daemon's runtime names and discovered device IDs (docker info:
 	// Runtimes, DiscoveredDevices[].ID).
 	Docker func(ctx context.Context) (runtimes, devices []string, err error)
+}
+
+// AllNvidiaReserved reports whether every NVIDIA card is kept for virtual machines: nvidia-smi
+// still sees such a card, so the NVIDIA probe must not run for apps.
+// shortcut: a free NVIDIA card beside a reserved one still asks for all cards; needs per-device ids.
+func (h Host) AllNvidiaReserved() bool {
+	return !h.HasNVIDIACard() && slices.ContainsFunc(h.Reserved, func(c Card) bool { return c.Vendor == "nvidia" })
 }
 
 // HasNVIDIACard reports whether the PCI scan saw an NVIDIA card; nvidia-smi can still be there

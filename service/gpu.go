@@ -50,6 +50,7 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 		return s
 	}
 
+	// shortcut: the whole /dev/dri is mapped, so a card reserved by the file but still on its host driver stays visible beside another card; map single nodes if that matters
 	hasDRI := false
 	for _, d := range s.Devices {
 		if d.Source == gpu.DevDRI {
@@ -88,7 +89,17 @@ var nvidiaCDIDevice = types.DeviceMapping{Source: gpu.NvidiaCDIAll, Target: gpu.
 // detectGPU reads the host's GPUs; a variable so tests can replace it.
 var detectGPU = func() gpu.Host {
 	h := gpu.Detect(gpu.SysPCI, gpu.DevDRI, gpu.ReservedFile, gpu.FileGID)
-	h.NVIDIA, h.NVIDIACDI = cachedNvidia(context.Background(), h, nvidiaProbes(), time.Now)
+	return withNvidiaProbe(h, func(h gpu.Host) (string, bool) {
+		return cachedNvidia(context.Background(), h, nvidiaProbes(), time.Now)
+	})
+}
+
+// withNvidiaProbe sets h's NVIDIA state from probe, which is not run (the state stays none) when
+// every NVIDIA card is kept for virtual machines.
+func withNvidiaProbe(h gpu.Host, probe func(gpu.Host) (string, bool)) gpu.Host {
+	if !h.AllNvidiaReserved() {
+		h.NVIDIA, h.NVIDIACDI = probe(h)
+	}
 	return h
 }
 

@@ -198,3 +198,8 @@ func TestGetGPUListsAReservedCardAndSaysSo(t *testing.T) {
 	assert.NilError(t, json.Unmarshal(getGPU(t, true, codegen.GetGPUParams{}).Body.Bytes(), &body))
 	assert.Assert(t, len(body.Data.Cards) == 1 && body.Data.Cards[0].Reserved && !body.Data.Usable && body.Data.Reason == "reserved_for_vms", "%+v", body.Data)
 }
+
+func TestGetGPUOmitsReservedWhenNoCardIsReserved(t *testing.T) {
+	gpuApps(t, nil, usableHost(), func() (map[string][]dockertypes.ContainerJSON, error) { return nil, nil })
+	assert.Assert(t, !strings.Contains(getGPU(t, true, codegen.GetGPUParams{}).Body.String(), "reserved"))
+}
