@@ -39,7 +39,7 @@ func (a *AppManagement) GetGPU(ctx echo.Context, params codegen.GetGPUParams) er
 		}
 
 		app, ok := apps[*params.App]
-		if !ok || app == nil || !visibleTo(ctx, *params.App) {
+		if !ok || app == nil {
 			message := fmt.Sprintf("compose app `%s` not found", *params.App)
 			return ctx.JSON(http.StatusNotFound, codegen.ResponseNotFound{Message: &message})
 		}

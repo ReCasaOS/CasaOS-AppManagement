@@ -122,8 +122,10 @@ func (s *ComposeService) RecoverAppsWaitingForStorage(ctx context.Context) {
 // recoveryContainerStates is a variable so tests need no Docker socket.
 var recoveryContainerStates = (*ComposeService).containerStates
 
-// recoverStorageBlockedApps is the storage pass once /DATA is up. It holds recoveryMu for the
-// whole start loop, so the GPU pass never runs while this one is still starting apps.
+// recoverStorageBlockedApps is the storage pass once /DATA is up. It holds recoveryMu while it
+// lists the apps and hands each its start, so the GPU pass never runs inside this loop. The starts
+// themselves run on after it (SetStatus returns at once): what keeps the GPU pass from starting an
+// app a second time is the markGPUAttempt made before each start.
 func (s *ComposeService) recoverStorageBlockedApps(ctx context.Context) {
 	s.recoveryMu.Lock()
 	defer s.recoveryMu.Unlock()

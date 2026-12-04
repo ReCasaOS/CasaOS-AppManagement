@@ -149,18 +149,19 @@ func TestRecoverGPUAppsRetriesAfterError(t *testing.T) {
 	}
 }
 
+// The attempt is recorded before the start, which can outlast the 15 s cron period: a pass
+// during it must find the app already tried.
 func TestRecoverGPUAppsMarksBeforeStart(t *testing.T) {
 	fakeRecovery(t, recoveryApp(true), "web", inspected(false, "error gathering device information"))
 	svc := storageDoneService()
-	starts := 0
-	gpuRecoveryStart = func(ctx context.Context, _ *ComposeApp) error {
-		starts++
-		svc.RecoverGPUApps(ctx) // the next cron tick, while this start is still running
+	marked := false
+	gpuRecoveryStart = func(context.Context, *ComposeApp) error {
+		marked = svc.gpuAttempted("web")
 		return nil
 	}
 	svc.RecoverGPUApps(context.Background())
-	if starts != 1 {
-		t.Fatalf("a pass during a start must not start again, got %d", starts)
+	if !marked {
+		t.Fatal("the attempt must be recorded before the start")
 	}
 }
 

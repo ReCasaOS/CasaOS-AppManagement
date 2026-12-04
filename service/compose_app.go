@@ -1303,7 +1303,8 @@ func (a *ComposeApp) PullAndInstall(ctx context.Context) error {
 		// With the project, not only its name. Given none, compose rebuilds the project from
 		// the containers' labels, which carry no post_start or pre_start hook, so a container
 		// CasaOS created never ran its hooks. Every service has its containers here: they were
-		// just created.
+		// just created. Not forCompose: Start reads the project for order and hooks only, devices
+		// were fixed when the containers were created.
 		return service.Start(ctx, a.Name, api.StartOptions{Project: (*codegen.ComposeApp)(a), Wait: true})
 	}, a.everyContainerSettled); err != nil {
 		go PublishEventWrapper(ctx, common.EventTypeContainerStartError, map[string]string{

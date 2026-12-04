@@ -222,3 +222,27 @@ func TestAGitAppWithoutContainersIsStillInTheGrid(t *testing.T) {
 	assert.Equal(t, *items[0].Status, "")
 	assert.DeepEqual(t, items[0].Git, &codegen.GitAppGrid{State: "failed", Deployed: false})
 }
+
+// x-casaos that is not a table was ignored by the review before it read gpu; it still is.
+func TestTheComposeReviewIgnoresAnXCasaOSThatIsNotATable(t *testing.T) {
+	root := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(root, "compose.yaml"), []byte(`services:
+  odd:
+    image: nginx
+    x-casaos: just a note
+  listed:
+    image: nginx
+    x-casaos: [gpu]
+`), 0o644))
+	assert.NilError(t, os.WriteFile(filepath.Join(root, "compose.override.yaml"), []byte(`services:
+  odd:
+    x-casaos: [another]
+`), 0o644))
+
+	summary, err := gitComposeSummary(root)
+	assert.NilError(t, err)
+	assert.Equal(t, len(summary.Services), 2)
+	for _, s := range summary.Services {
+		assert.DeepEqual(t, s.Sensitive, []string{})
+	}
+}
