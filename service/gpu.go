@@ -39,7 +39,9 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	if !hasDRI {
 		devices := make([]types.DeviceMapping, 0, len(s.Devices)+1)
 		devices = append(devices, s.Devices...)
-		s.Devices = append(devices, types.DeviceMapping{Source: gpu.DevDRI, Target: gpu.DevDRI})
+		// "rwm" is what compose-go sets for a device written in a file; the daemon takes the field
+		// verbatim, and an empty one gives the container the node without cgroup access
+		s.Devices = append(devices, types.DeviceMapping{Source: gpu.DevDRI, Target: gpu.DevDRI, Permissions: "rwm"})
 	}
 
 	groups := make([]string, 0, len(s.GroupAdd)+len(host.RenderNodes))

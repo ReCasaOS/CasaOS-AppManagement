@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
@@ -134,7 +135,7 @@ func oneRenderNode() gpu.Host {
 func requireGPUDerived(t *testing.T, project *types.Project, app *ComposeApp) {
 	t.Helper()
 	got := project.Services["web"]
-	if len(got.Devices) != 1 || got.Devices[0].Source != gpu.DevDRI || len(got.GroupAdd) != 1 || got.GroupAdd[0] != "104" {
+	if len(got.Devices) != 1 || !reflect.DeepEqual(got.Devices[0], types.DeviceMapping{Source: gpu.DevDRI, Target: gpu.DevDRI, Permissions: "rwm"}) || len(got.GroupAdd) != 1 || got.GroupAdd[0] != "104" {
 		t.Fatalf("compose must get /dev/dri and group 104, got %+v %v", got.Devices, got.GroupAdd)
 	}
 	if w := app.Services["web"]; len(w.Devices) != 0 || len(w.GroupAdd) != 0 {

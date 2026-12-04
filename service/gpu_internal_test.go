@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
@@ -35,7 +36,7 @@ func hostWith(gids ...int) gpu.Host {
 }
 
 func TestWithGPU(t *testing.T) {
-	dri := types.DeviceMapping{Source: "/dev/dri", Target: "/dev/dri"}
+	dri := types.DeviceMapping{Source: "/dev/dri", Target: "/dev/dri", Permissions: "rwm"}
 	tests := []struct {
 		name        string
 		svc         types.ServiceConfig
@@ -52,7 +53,7 @@ func TestWithGPU(t *testing.T) {
 			svc: gpuSvc(true, func(s *types.ServiceConfig) {
 				s.Devices = []types.DeviceMapping{{Source: "/dev/dri", Target: "/dev/dri"}}
 			}),
-			wantDevices: []types.DeviceMapping{dri}, wantGroups: []string{"104"}},
+			wantDevices: []types.DeviceMapping{{Source: "/dev/dri", Target: "/dev/dri"}}, wantGroups: []string{"104"}},
 		{name: "render node only", host: hostWith(104),
 			svc: gpuSvc(true, func(s *types.ServiceConfig) {
 				s.Devices = []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/dri/renderD128"}}
@@ -79,10 +80,33 @@ func TestWithGPU(t *testing.T) {
 			if !reflect.DeepEqual(got.Devices, tc.wantDevices) {
 				t.Errorf("devices = %+v, want %+v", got.Devices, tc.wantDevices)
 			}
-			if len(got.GroupAdd) != len(tc.wantGroups) || (len(tc.wantGroups) > 0 && !reflect.DeepEqual(got.GroupAdd, tc.wantGroups)) {
+			if !slices.Equal(got.GroupAdd, tc.wantGroups) {
 				t.Errorf("group_add = %v, want %v", got.GroupAdd, tc.wantGroups)
 			}
 		})
+	}
+}
+
+// The derived device must be what compose-go makes of the same line written in a file, since
+// compose passes it to the daemon as is: an empty Permissions gives the node without cgroup access.
+func TestDerivedDeviceIsTheOneAFileWouldGive(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "docker-compose.yml")
+	if err := os.WriteFile(f, []byte(`name: web
+services:
+  web:
+    image: alpine
+    devices:
+      - /dev/dri:/dev/dri
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written, err := LoadComposeAppFromConfigFile("web", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived := withGPU(gpuSvc(true, nil), hostWith(104))
+	if !reflect.DeepEqual(derived.Devices, written.Services["web"].Devices) {
+		t.Fatalf("derived %+v, a file gives %+v", derived.Devices, written.Services["web"].Devices)
 	}
 }
 
