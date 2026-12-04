@@ -199,7 +199,7 @@ func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreat
 var GPUHost = func() gpu.Host { return detectGPU() }
 
 // gpuState is what one service has of the GPU: off if it does not ask; active if its container
-// runs with a /dev/dri device; else (no container, or one not running) pending when the host can
+// runs with a /dev/dri device or a gpu device request; else (no container, or one not running) pending when the host can
 // serve it, unavailable when not.
 func gpuState(wanted bool, host gpu.Host, c *dockertypes.ContainerJSON) string {
 	if !wanted {
@@ -209,6 +209,15 @@ func gpuState(wanted bool, host gpu.Host, c *dockertypes.ContainerJSON) string {
 		for _, d := range c.HostConfig.Devices {
 			if strings.HasPrefix(d.PathOnHost, "/dev/dri") {
 				return "active"
+			}
+		}
+		for _, r := range c.HostConfig.DeviceRequests {
+			for _, caps := range r.Capabilities {
+				for _, capability := range caps {
+					if capability == "gpu" {
+						return "active"
+					}
+				}
 			}
 		}
 	}

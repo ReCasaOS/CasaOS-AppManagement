@@ -31,6 +31,10 @@ func (a *AppManagement) GetGPU(ctx echo.Context, params codegen.GetGPUParams) er
 		data.Reason = &r
 	}
 
+	if host.NVIDIA != "" {
+		data.Nvidia = &codegen.GPUNvidia{State: codegen.GPUNvidiaState(host.NVIDIA)}
+	}
+
 	if params.App != nil {
 		apps, err := listComposeApps(ctx)
 		if err != nil {

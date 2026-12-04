@@ -693,6 +693,13 @@ func TestGPUState(t *testing.T) {
 	plain := &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
 		State: &dockertypes.ContainerState{Running: true}, HostConfig: &container.HostConfig{},
 	}}
+	withRequest := func(running bool, caps ...[]string) *dockertypes.ContainerJSON {
+		return &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+			State:      &dockertypes.ContainerState{Running: running},
+			HostConfig: &container.HostConfig{Resources: container.Resources{DeviceRequests: []container.DeviceRequest{{Capabilities: caps}}}},
+		}}
+	}
+	nvidia := gpu.Host{NVIDIA: gpu.NvidiaReady}
 
 	for name, tc := range map[string]struct {
 		wanted bool
@@ -709,6 +716,11 @@ func TestGPUState(t *testing.T) {
 		"asks, host cannot serve":            {true, gpu.Host{}, nil, "unavailable"},
 		"device but not running, usable":     {true, hostWith(1), stopped, "pending"},
 		"device but not running, host lost":  {true, gpu.Host{}, stopped, "unavailable"},
+		"running with a gpu request":         {true, nvidia, withRequest(true, []string{"gpu"}), "active"},
+		"gpu request among other lists":      {true, nvidia, withRequest(true, []string{"tpu"}, []string{"utility", "gpu"}), "active"},
+		"gpu request but not running":        {true, nvidia, withRequest(false, []string{"gpu"}), "pending"},
+		"request for another capability":     {true, nvidia, withRequest(true, []string{"tpu"}), "pending"},
+		"request without capabilities":       {true, nvidia, withRequest(true), "pending"},
 		"device, no state at all":            {true, hostWith(1), &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: dri.HostConfig}}, "pending"},
 	} {
 		if got := gpuState(tc.wanted, tc.host, tc.c); got != tc.want {

@@ -137,3 +137,43 @@ func TestGetGPUSurvivesADockerError(t *testing.T) {
 	gpuApps(t, twoServices(), gpu.Host{}, func() (map[string][]dockertypes.ContainerJSON, error) { return nil, errors.New("docker is down") })
 	assert.DeepEqual(t, servicesOf(t, getGPU(t, true, codegen.GetGPUParams{App: &app})), map[string]string{"web": "unavailable", "db": "off"})
 }
+
+// gpuData answers the route for host and returns the raw data object.
+func gpuData(t *testing.T, host gpu.Host) map[string]json.RawMessage {
+	t.Helper()
+	gpuApps(t, nil, host, nil)
+	answer := getGPU(t, true, codegen.GetGPUParams{})
+	assert.Equal(t, answer.Code, http.StatusOK, answer.Body.String())
+	var body struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	assert.NilError(t, json.Unmarshal(answer.Body.Bytes(), &body))
+	return body.Data
+}
+
+func TestGetGPUSaysWhatTheNvidiaCardLacks(t *testing.T) {
+	intel, nvidia := usableHost(), gpu.Card{Vendor: "nvidia", Name: "RTX"}
+
+	both := intel
+	both.Cards = append(both.Cards, nvidia)
+	both.NVIDIA = gpu.NvidiaNoToolkit
+	data := gpuData(t, both)
+	assert.Equal(t, string(data["usable"]), "true")
+	_, hasReason := data["reason"]
+	assert.Assert(t, !hasReason, "reason must stay absent while Intel serves: %v", data)
+	assert.Equal(t, string(data["nvidia"]), `{"state":"no_toolkit"}`)
+
+	_, hasNvidia := gpuData(t, intel)["nvidia"]
+	assert.Assert(t, !hasNvidia, "no NVIDIA probed, no nvidia key")
+
+	only := gpu.Host{Cards: []gpu.Card{nvidia}, NVIDIA: gpu.NvidiaNoDriver}
+	data = gpuData(t, only)
+	assert.Equal(t, string(data["usable"]), "false")
+	assert.Equal(t, string(data["reason"]), `"nvidia_no_driver"`)
+	assert.Equal(t, string(data["nvidia"]), `{"state":"no_driver"}`)
+
+	only.NVIDIA = gpu.NvidiaReady
+	data = gpuData(t, only)
+	assert.Equal(t, string(data["usable"]), "true")
+	assert.Equal(t, string(data["nvidia"]), `{"state":"ready"}`)
+}
