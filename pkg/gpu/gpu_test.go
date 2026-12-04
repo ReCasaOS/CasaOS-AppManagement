@@ -89,6 +89,16 @@ func TestReasonNvidiaOnly(t *testing.T) {
 	}
 }
 
+func TestReasonNvidiaOnlyUnprobed(t *testing.T) {
+	nvidia := Card{Vendor: "nvidia"}
+	for name, rn := range map[string][]RenderNode{"no render node": nil, "render node": {{"/dev/dri/renderD128", 104}}} {
+		h := Host{Cards: []Card{nvidia}, RenderNodes: rn}
+		if h.Usable() || h.Reason() != "nvidia_not_supported" {
+			t.Errorf("%s: Usable = %v, Reason = %q", name, h.Usable(), h.Reason())
+		}
+	}
+}
+
 func TestUsableWithARenderNode(t *testing.T) {
 	node := []RenderNode{{"/dev/dri/renderD128", 104}}
 	nvidia, intel := Card{Vendor: "nvidia"}, Card{Vendor: "intel"}

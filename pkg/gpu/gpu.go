@@ -105,6 +105,8 @@ func (h Host) Reason() string {
 		return "no_card"
 	case (h.nvidiaOnly() || len(h.Cards) == 0) && h.NVIDIA != "":
 		return "nvidia_" + h.NVIDIA
+	case h.nvidiaOnly():
+		return "nvidia_not_supported" // not probed: what the API has always answered here
 	}
 	return "no_render_node"
 }
