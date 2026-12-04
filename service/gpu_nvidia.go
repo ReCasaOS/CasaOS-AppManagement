@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
@@ -61,6 +62,8 @@ var nvidiaCache struct {
 	at     time.Time
 	set    bool
 	flight *nvidiaFlight
+	// running is set while a probe goroutine is alive, abandoned or not; only that goroutine clears it
+	running bool
 }
 
 // cachedNvidiaState keeps gpu.NvidiaState's answer for 5 s, so a burst of starts runs the probes
@@ -76,7 +79,14 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 		return c.state
 	}
 	f := c.flight
+	if f == nil && c.running {
+		// an abandoned probe is still stuck: start nothing, repeat the timeout answer
+		c.at = now()
+		defer c.Unlock()
+		return c.state
+	}
 	if f == nil {
+		c.running = true
 		f = &nvidiaFlight{done: make(chan struct{})}
 		c.flight = f
 		resolve := func(state string) {
@@ -88,19 +98,32 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 			c.state, c.at, c.set, c.flight = state, now(), true, nil
 			close(f.done)
 		}
+		var smiOnPath atomic.Int32 // 1 found, 2 missing, 0 lookup not finished
+		probes := p
+		probes.LookPath = func(file string) (string, error) {
+			path, err := p.LookPath(file)
+			if file == "nvidia-smi" {
+				smiOnPath.Store(map[bool]int32{true: 1, false: 2}[err == nil])
+			}
+			return path, err
+		}
 		pctx, cancel := context.WithTimeout(ctx, nvidiaProbeDeadline)
 		timer := time.AfterFunc(nvidiaProbeDeadline, func() {
 			cancel()
+			// nothing here may block: only what the probe goroutine already recorded
 			state := gpu.NvidiaNone
-			if _, err := p.LookPath("nvidia-smi"); err == nil || h.HasNVIDIACard() {
+			if h.HasNVIDIACard() || smiOnPath.Load() == 1 {
 				state = gpu.NvidiaNoDriver
 			}
 			resolve(state)
 		})
 		go func() {
-			state := gpu.NvidiaState(pctx, h, p)
+			state := gpu.NvidiaState(pctx, h, probes)
 			timer.Stop()
 			cancel()
+			c.Lock()
+			c.running = false
+			c.Unlock()
 			resolve(state)
 		}()
 	}

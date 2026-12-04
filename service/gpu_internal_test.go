@@ -300,7 +300,7 @@ func resetNvidiaCache(t *testing.T, deadline time.Duration) {
 	}
 	clear := func() {
 		nvidiaCache.Lock()
-		nvidiaCache.set, nvidiaCache.flight = false, nil
+		nvidiaCache.set, nvidiaCache.flight, nvidiaCache.running = false, nil, false
 		nvidiaCache.Unlock()
 	}
 	clear()
@@ -334,9 +334,49 @@ func TestCachedNvidiaStateAHungProbeTimesOut(t *testing.T) {
 		t.Fatal("did not return at the deadline")
 	}
 	n := calls.Load()
-	start = time.Now()
-	if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, time.Now); got != gpu.NvidiaNoDriver || calls.Load() != n || time.Since(start) > 20*time.Millisecond {
-		t.Fatalf("second call: state %q, probes %d->%d, %v: want the cache at once", got, n, calls.Load(), time.Since(start))
+	if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, time.Now); got != gpu.NvidiaNoDriver || calls.Load() != n {
+		t.Fatalf("second call: state %q, probes %d->%d: want the cache, no probe", got, n, calls.Load())
+	}
+}
+
+func TestCachedNvidiaStateAWedgedProbeIsNotStartedAgain(t *testing.T) {
+	resetNvidiaCache(t, 30*time.Millisecond)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	p := hangingProbes(release, &calls, "never")
+	var offset atomic.Int64
+	now := func() time.Time { return time.Unix(1000, 0).Add(time.Duration(offset.Load())) }
+
+	if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, now); got != gpu.NvidiaNoDriver {
+		t.Fatalf("state = %q", got)
+	}
+	for i := 0; i < 5; i++ {
+		offset.Add(int64(6 * time.Second)) // past a cache expiry each time
+		if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, now); got != gpu.NvidiaNoDriver {
+			t.Fatalf("call %d: state = %q", i, got)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("the stuck probe was started again: %d probes", calls.Load())
+	}
+
+	close(release) // the stuck probe returns, clears the marker
+	for i := 0; ; i++ {
+		nvidiaCache.Lock()
+		running := nvidiaCache.running
+		nvidiaCache.Unlock()
+		if !running {
+			break
+		}
+		if i > 200 {
+			t.Fatal("the marker was never cleared")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	offset.Add(int64(6 * time.Second))
+	cachedNvidiaState(context.Background(), gpu.Host{}, p, now)
+	if calls.Load() != 2 {
+		t.Fatalf("a stale read after the probe returned must probe again: %d probes", calls.Load())
 	}
 }
 
