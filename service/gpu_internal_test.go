@@ -1155,6 +1155,7 @@ func TestGPUState(t *testing.T) {
 		"/dev/dri and the CDI device, ready":    {true, cdiHost(hostWith(1)), withCDI(true, "nvidia.com/gpu=all"), "active", false},
 		"CDI device of one card, ready":         {true, cdiHost(hostWith(1)), withCDI(true, "other.com/x=1", "nvidia.com/gpu=0"), "active", false},
 		"CDI device of another brand, ready":    {true, cdiHost(hostWith(1)), withCDI(true, "amd.com/gpu=all"), "pending", false},
+		"CDI device of another nvidia kind":     {true, cdiHost(hostWith(1)), withCDI(true, "nvidia.com/gpux=0"), "pending", false},
 		"the CDI device, not running":           {true, cdiHost(hostWith(1)), withCDI(false, "nvidia.com/gpu=all"), "pending", false},
 		"/dev/dri only, ready through CDI":      {true, cdiHost(hostWith(1)), dri, "pending", false},
 		"another brand's CDI, NVIDIA not ready": {true, hostWith(1), withCDI(true, "amd.com/gpu=all"), "active", false},

@@ -12,6 +12,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
+	"github.com/ReCasaOS/CasaOS-Common/utils/file"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/compose/v5/pkg/api"
@@ -141,7 +142,14 @@ func nvidiaCDIDevices(s types.ServiceConfig) (n int) {
 	return n
 }
 
-func isNvidiaCDI(name string) bool { return strings.HasPrefix(name, "nvidia.com/gpu") }
+func isNvidiaCDI(name string) bool { return strings.HasPrefix(name, "nvidia.com/gpu=") }
+
+// keepsDevice is the device filter of prepareSources and PullAndInstall: d's host path exists, or
+// d names an NVIDIA CDI device (not a path) for a service that asks for the GPU, so the derivation
+// sees the card the file chose.
+func keepsDevice(s types.ServiceConfig, d types.DeviceMapping) bool {
+	return (gpuWanted(s) && d.Source == d.Target && isNvidiaCDI(d.Source)) || !file.CheckNotExist(d.Source)
+}
 
 // wantsGPU reports whether at least one service asks for the GPU.
 func (a *ComposeApp) wantsGPU() bool {

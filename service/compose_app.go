@@ -982,7 +982,7 @@ func (a *ComposeApp) prepareSources() error {
 		deviceMapFiltered := []types.DeviceMapping{}
 		for _, deviceMap := range app.Devices {
 			devicePath := deviceMap.Source
-			if file.CheckNotExist(devicePath) {
+			if !keepsDevice(app, deviceMap) {
 				logger.Info("device not found", zap.String("device", devicePath))
 				continue
 			}
@@ -1288,7 +1288,7 @@ func (a *ComposeApp) PullAndInstall(ctx context.Context) error {
 			deviceMapFiltered := []types.DeviceMapping{}
 			for _, deviceMap := range app.Devices {
 				devicePath := deviceMap.Source
-				if file.CheckNotExist(devicePath) {
+				if !keepsDevice(app, deviceMap) {
 					logger.Info("device not found", zap.String("device", devicePath))
 					continue
 				}
