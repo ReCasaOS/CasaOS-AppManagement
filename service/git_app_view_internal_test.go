@@ -88,6 +88,35 @@ func TestTheComposeReviewShowsTheFilesAsWrittenAndWhatIsSensitive(t *testing.T) 
 	})
 }
 
+func TestTheComposeReviewFlagsAServiceThatAsksForTheGPU(t *testing.T) {
+	root := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(root, "compose.yaml"), []byte(`services:
+  plex:
+    image: plex
+    x-casaos:
+      gpu: true
+  plain:
+    image: nginx
+    x-casaos:
+      gpu: false
+`), 0o644))
+	assert.NilError(t, os.WriteFile(filepath.Join(root, "compose.override.yaml"), []byte(`services:
+  plain:
+    x-casaos:
+      gpu: true
+`), 0o644))
+
+	summary, err := gitComposeSummary(root)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, summary.Services[0].Sensitive, []string{"gpu"}) // plain, asked by the override
+	assert.DeepEqual(t, summary.Services[1].Sensitive, []string{"gpu"}) // plex
+
+	assert.NilError(t, os.Remove(filepath.Join(root, "compose.override.yaml")))
+	summary, err = gitComposeSummary(root)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, summary.Services[0].Sensitive, []string{})
+}
+
 // The view is the API's `GitApp`: the fields the dashboard reads, null where the contract
 // says null, and the secrets never.
 func TestTheViewOfAGitAppIsTheContract(t *testing.T) {

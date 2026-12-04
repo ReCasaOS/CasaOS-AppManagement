@@ -7380,8 +7380,8 @@ components:
           type: array
           description: |
             Options that give the service power over the host, only these values: `privileged`,
-            `network_mode_host`, `pid_host`, `cap_add`, `devices`, `docker_socket` (a bind of the
-            Docker socket).
+            `network_mode_host`, `pid_host`, `cap_add`, `devices`, `gpu` (the service asks for the
+            host's GPU), `docker_socket` (a bind of the Docker socket).
           items:
             type: string
           example:
