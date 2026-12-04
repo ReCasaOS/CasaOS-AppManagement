@@ -42,19 +42,23 @@ var systemPaths = []string{
 	// the addresses the box watches; the core names this file in pkg/monitors
 	// (ConfigFile), and the two must agree
 	monitorsPath,
+	// the logins of the private registries, in Docker's own config for root: the file
+	// `docker login` writes and pkg/docker reads (loginFile). The whole file goes back.
+	dockerConfigPath,
 }
 
 const (
 	rcloneConfigPath = "/root/.config/rclone/rclone.conf"
 	apiWidgetsPath   = "/var/lib/casaos/api_widgets.json"
 	monitorsPath     = "/var/lib/casaos/monitors.json"
+	dockerConfigPath = "/root/.docker/config.json"
 )
 
 // systemSecretFiles hold keys, at paths that do not follow the data folder. A
 // destination does not always give a file back with the mode it had, so a restore
 // that cannot leave these to root only fails and says so. A watched address may
 // carry a key in its query.
-var systemSecretFiles = []string{rcloneConfigPath, apiWidgetsPath, monitorsPath}
+var systemSecretFiles = []string{rcloneConfigPath, apiWidgetsPath, monitorsPath, dockerConfigPath}
 
 // systemUnits are the services that hold the files above open. Stopped for the
 // copy in both directions -- sqlite files copied under a running writer are the

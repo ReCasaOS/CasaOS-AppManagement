@@ -52,7 +52,7 @@ func EncodedEnvAuth(ref string) (string, error) {
 // (~/.docker/config.json, the home of the user this process runs as when it has no HOME), then
 // the root of the file system, where a container that had the config mounted found it.
 func EncodedConfigAuth(ref string) (string, error) {
-	server, err := ParseServerAddress(ref)
+	server, err := loginServerOf(ref)
 	if err != nil {
 		return "", err
 	}
@@ -79,6 +79,20 @@ func EncodedConfigAuth(ref string) (string, error) {
 	}
 
 	return "", firstErr
+}
+
+// loginServerOf is the name the login of an image's registry is filed under. An image that names
+// no registry, or docker.io, is Docker Hub's: `docker login` files it under HubServer, and the
+// first part of "acme/app" is an account, not a registry.
+func loginServerOf(ref string) (string, error) {
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil {
+		return ParseServerAddress(ref)
+	}
+	if domain := reference.Domain(named); domain != "docker.io" {
+		return domain, nil
+	}
+	return HubServer, nil
 }
 
 // ParseServerAddress extracts the server part from a container image ref

@@ -258,7 +258,71 @@ paths:
           $ref: "#/components/responses/ResponseNotFound"
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
-     
+
+  /registries:
+    get:
+      summary: The private registries the box has a login for (owner only)
+      description: |
+        The registries listed in Docker's own config for root, the file `docker login` writes: each with its
+        user name. A password never comes back.
+      operationId: getRegistries
+      tags:
+        - Common methods
+      responses:
+        "200":
+          $ref: "#/components/responses/RegistriesOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+    put:
+      summary: Sign in to a private registry and keep the login (owner only)
+      description: |
+        The Docker daemon signs in to the registry first. A login the registry refuses is a 400 with its reason,
+        and nothing is written. A login the box already has for that registry is replaced. The next pull, update
+        check and build use it.
+      operationId: setRegistry
+      tags:
+        - Common methods
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegistryLogin"
+      responses:
+        "200":
+          $ref: "#/components/responses/RegistryOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+    delete:
+      summary: Forget the login of a private registry (owner only)
+      operationId: deleteRegistry
+      tags:
+        - Common methods
+      parameters:
+        - name: server
+          in: query
+          required: true
+          description: The registry, as the list names it
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
   /appstore:
     get:
       summary: Get the list of registered app stores
@@ -4225,6 +4289,30 @@ components:
                   data:
                     $ref: "#/components/schemas/GlobalSetting"
 
+    RegistriesOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Registry"
+
+    RegistryOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    $ref: "#/components/schemas/Registry"
+
     GlobalSettingsOK:
       description: OK
       content:
@@ -5316,6 +5404,38 @@ components:
           format: int64
         error:
           type: string
+
+    Registry:
+      description: A registry the box has a login for
+      required:
+        - server
+        - username
+      properties:
+        server:
+          type: string
+          description: The name the login is filed under (its host and port; Docker Hub is https://index.docker.io/v1/)
+          example: ghcr.io
+        username:
+          type: string
+          example: octocat
+
+    RegistryLogin:
+      required:
+        - server
+        - username
+        - password
+      properties:
+        server:
+          type: string
+          description: The registry (ghcr.io, registry.example.org:5000); docker.io or nothing is Docker Hub
+          example: ghcr.io
+        username:
+          type: string
+          example: octocat
+        password:
+          type: string
+          description: The password or an access token. It is never answered back.
+          format: password
 
     BaseResponse:
       properties:

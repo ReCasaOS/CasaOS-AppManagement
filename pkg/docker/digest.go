@@ -72,7 +72,13 @@ func CompareDigest(imageName string, repoDigests []string) (bool, error) {
 
 // TransformAuth from a base64 encoded json object to base64 encoded string
 func TransformAuth(registryAuth string) string {
-	b, _ := base64.StdEncoding.DecodeString(registryAuth)
+	// EncodeAuth writes the URL alphabet, which differs from the standard one as soon as the login
+	// holds a "?" or a "~" at the wrong place: read with the standard one, such a login was sent whole
+	// to the registry, and its update check signed in with nonsense
+	b, err := base64.URLEncoding.DecodeString(registryAuth)
+	if err != nil {
+		b, _ = base64.StdEncoding.DecodeString(registryAuth)
+	}
 	credentials := &RegistryCredentials{}
 	_ = json.Unmarshal(b, credentials)
 
