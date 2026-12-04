@@ -45,8 +45,8 @@ func TestAbsentPartsOfTheBoxAreSkippedWithAReason(t *testing.T) {
 	if len(manifest.Operations) != 3 {
 		t.Fatalf("three present: %+v", manifest.Operations)
 	}
-	if len(manifest.Skipped) != 7 || !strings.Contains(manifest.Skipped[0].Skip, "not present") {
-		t.Fatalf("seven absent, with the reason: %+v", manifest.Skipped)
+	if len(manifest.Skipped) != 8 || !strings.Contains(manifest.Skipped[0].Skip, "not present") {
+		t.Fatalf("eight absent, with the reason: %+v", manifest.Skipped)
 	}
 	if last := manifest.Skipped[len(manifest.Skipped)-1]; last.Path != VerificationSchedulePath {
 		t.Fatalf("the verification schedule is part of the box: %+v", manifest.Skipped)
@@ -64,6 +64,19 @@ func TestAbsentPartsOfTheBoxAreSkippedWithAReason(t *testing.T) {
 // folder too, never left out for its size, and a restore may put it back. A box
 // that has none has no such file, and that is a skip. The verification schedule
 // stays last, which the tests around this one count on.
+// The logins of the private registries are part of the box: a box rebuilt from its backup pulls its private images.
+func TestSystemBackupHoldsTheRegistryLogins(t *testing.T) {
+	atTheDefaultDataRoot(t)
+
+	const logins = "/root/.docker/config.json"
+	if paths := systemBackupPaths(); !slices.Contains(paths, logins) || paths[len(paths)-1] != VerificationSchedulePath {
+		t.Fatalf("the registry logins are part of the box, and the verification schedule stays last: %v", paths)
+	}
+	if !systemRestorable(logins) || !slices.Contains(systemSecretFiles, logins) {
+		t.Fatal("a restore may put the registry logins back, to root only")
+	}
+}
+
 // The addresses the box watches are on the fixed list as well, by the same rule.
 func TestSystemBackupHoldsTheWatchedAddresses(t *testing.T) {
 	atTheDefaultDataRoot(t)
@@ -404,7 +417,7 @@ func TestABackupOfAnAppIsNotPouredIntoTheBox(t *testing.T) {
 func TestEachPartOfTheBoxGoesBackToItsOwnPathWhateverNumberItLandedUnder(t *testing.T) {
 	logInTempDir(t)
 
-	// taken on a box with no Samba config: nine parts, numbered 1..9
+	// taken on a box with no Samba config: ten parts, numbered 1..10
 	present := func(p string) bool { return p != "/etc/samba/smb.casa.conf" }
 	manifest := PlanBackup(SystemBackupName, systemLegacyEntries(present), nil)
 	for i := range manifest.Operations {
@@ -419,8 +432,8 @@ func TestEachPartOfTheBoxGoesBackToItsOwnPathWhateverNumberItLandedUnder(t *test
 		t.Fatal(err)
 	}
 
-	if len(report.Restored) != 9 || len(report.Missing) != 0 {
-		t.Fatalf("nine parts back, nothing missing: %+v", report)
+	if len(report.Restored) != 10 || len(report.Missing) != 0 {
+		t.Fatalf("ten parts back, nothing missing: %+v", report)
 	}
 	for _, call := range restorer.restored {
 		// binds/2 in this backup is the database folder, and it must land there

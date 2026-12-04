@@ -62,3 +62,29 @@ func TestDockerConfigNamesTheDirectoryWhenSet(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, decoded(t, auth)["password"], "from-env-dir")
 }
+
+// `docker login` with no server files Docker Hub under the address of its first API. An image of
+// Docker Hub names no server, or docker.io: its login is the one under that address.
+func TestAPullFindsTheLoginOfDockerHub(t *testing.T) {
+	t.Setenv("DOCKER_CONFIG", "")
+	home := filepath.Join(t.TempDir(), ".docker")
+	previous := cliconfig.Dir()
+	cliconfig.SetDir(home)
+	t.Cleanup(func() { cliconfig.SetDir(previous) })
+	config(t, home, "https://index.docker.io/v1/", "acme", "s3cret")
+
+	for _, image := range []string{"acme/app", "acme/app:1.2", "docker.io/acme/app", "index.docker.io/acme/app", "nginx"} {
+		auth, err := docker.EncodedConfigAuth(image)
+		if err != nil || auth == "" {
+			t.Errorf("%s: no login found (%v)", image, err)
+			continue
+		}
+		if got := decoded(t, auth); got["username"] != "acme" || got["password"] != "s3cret" {
+			t.Errorf("%s: %v", image, got)
+		}
+	}
+	// a registry whose name starts like a Docker Hub account is another registry
+	auth, err := docker.EncodedConfigAuth("acme.example.org/app")
+	assert.NilError(t, err)
+	assert.Equal(t, auth, "")
+}
