@@ -905,7 +905,10 @@ func (a *ComposeApp) up(ctx context.Context, service composeCreateStarter, remov
 	// report itself running or healthy AFTER it is started, which is what it says.
 	project, host := a.forComposeOn()
 	created, err := a.createThenStart(ctx, service, project, removeOrphans)
-	if retry := a.withoutOurNVIDIA(ctx, project, host, err); created && retry != nil {
+	if !created {
+		return err // nothing was retried: withoutOurNVIDIA announces a retry it is asked about
+	}
+	if retry := a.withoutOurNVIDIA(ctx, project, host, err); retry != nil {
 		// once: whatever this second attempt answers is the answer
 		_, err = a.createThenStart(ctx, service, retry, removeOrphans)
 	}

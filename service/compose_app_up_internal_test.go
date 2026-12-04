@@ -276,7 +276,7 @@ func TestUpRetryWithoutNvidiaIsOnceAndOnlyForOurRequest(t *testing.T) {
 	}{
 		"start not confirmed":      {gpuApp(), readyWithNode, []error{fmt.Errorf("x: %w", errUpNotConfirmed)}, errUpNotConfirmed, 1, false},
 		"request from the file":    {fileAsks, readyWithNode, []error{refused}, refused, 1, false},
-		"app without the intent":   {&ComposeApp{Name: "plain"}, nil, []error{refused}, refused, 1, true},
+		"app without the intent":   {&ComposeApp{Name: "plain", Services: types.Services{"web": {Name: "web"}}}, nil, []error{refused}, refused, 1, true},
 		"no NVIDIA, DRI only":      {gpuApp(), oneRenderNode, []error{refused}, refused, 1, false},
 		"second attempt fails too": {gpuApp(), readyWithNode, []error{refused, again}, again, 2, false},
 	} {
@@ -294,6 +294,47 @@ func TestUpRetryWithoutNvidiaIsOnceAndOnlyForOurRequest(t *testing.T) {
 				t.Fatalf("calls: %v, want %d create(s) and start(s)", compose.calls, tc.creates)
 			}
 		})
+	}
+}
+
+// A Create that fails on a ready host (a missing image, a port clash) is not a card Docker refused.
+func TestUpDoesNotRetryAFailedCreate(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, readyWithNode)
+
+	missing := errors.New("manifest unknown")
+	compose := &fakeCompose{createErr: missing}
+	if err := gpuApp().up(context.Background(), compose, false); !errors.Is(err, missing) {
+		t.Fatalf("err = %v", err)
+	}
+	if !reflect.DeepEqual(compose.calls, []string{"create"}) {
+		t.Fatalf("calls: %v, want one Create only", compose.calls)
+	}
+}
+
+// The retry drops only the request the derivation added, not one a service's file wrote.
+func TestUpRetryKeepsTheFilesOwnRequest(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, readyWithNode)
+
+	own := []types.DeviceRequest{{Driver: "nvidia", Count: 1}}
+	app := gpuApp()
+	app.Services["own"] = types.ServiceConfig{Name: "own", Gpus: own, Extensions: app.Services["web"].Extensions}
+	compose := &fakeCompose{startErrs: []error{errors.New("no known GPU vendor")}}
+	if err := app.up(context.Background(), compose, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(compose.creates) != 2 {
+		t.Fatalf("calls: %v", compose.calls)
+	}
+	requireNvidiaRequest(t, compose.creates[0], true)
+	requireNvidiaRequest(t, compose.creates[1], false)
+	for i, c := range compose.creates {
+		if !reflect.DeepEqual(c.Services["own"].Gpus, own) {
+			t.Fatalf("create %d: the file's own request = %+v, want %+v", i, c.Services["own"].Gpus, own)
+		}
 	}
 }
 
