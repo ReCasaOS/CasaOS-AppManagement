@@ -72,6 +72,7 @@ var nvidiaCache struct {
 	at     time.Time
 	ttl    time.Duration // how long state is kept
 	kept   bool          // state is a ready kept over a run that could not answer, not an answer
+	own    string        // with kept: that run's own answer
 	set    bool
 	flight *nvidiaFlight
 	// running is set while a probe goroutine is alive, abandoned or not; only that goroutine clears it
@@ -93,7 +94,11 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 	}
 	f := c.flight
 	if f == nil && c.running {
-		// an abandoned probe is still stuck: start nothing, repeat the timeout answer
+		// an abandoned probe is still stuck: start nothing, repeat the timeout answer; a ready kept
+		// at its deadline has had its one period, so the deadline's own answer takes over
+		if c.kept {
+			c.state, c.kept = c.own, false
+		}
 		c.at = now()
 		defer c.Unlock()
 		return c.state
@@ -118,6 +123,7 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 				return false, false
 			}
 			kept = !answered && c.set && c.state == gpu.NvidiaReady && !c.kept && state != gpu.NvidiaReady
+			c.own = state
 			if kept {
 				state = gpu.NvidiaReady
 			}

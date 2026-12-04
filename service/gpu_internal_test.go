@@ -565,6 +565,64 @@ func TestCachedNvidiaStateKeepsReadyOverAProbeThatCouldNotAnswer(t *testing.T) {
 	}
 }
 
+// A ready kept at the deadline of a probe that stays stuck lasts one period there too: the stale
+// reads that repeat the stuck answer switch to the deadline's own answer, and start no probe.
+func TestCachedNvidiaStateAStuckProbeDoesNotKeepReady(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	nvidia := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}}
+	for name, tc := range map[string]struct {
+		hangSMI bool // else Docker hangs, after nvidia-smi answered
+		want    string
+	}{
+		"nvidia-smi stuck": {true, gpu.NvidiaNoDriver},
+		"Docker stuck":     {false, gpu.NvidiaNotConfigured},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetNvidiaCache(t, 30*time.Millisecond)
+			release := make(chan struct{})
+			var offset atomic.Int64
+			now := func() time.Time { return time.Unix(1000, 0).Add(time.Duration(offset.Load())) }
+			stale := func() { offset.Add(int64(61 * time.Second)) }
+
+			if got := cachedNvidiaState(context.Background(), nvidia, readyProbes(nil, []string{"nvidia"}, nil, nil), now); got != gpu.NvidiaReady {
+				t.Fatalf("first answer %q", got)
+			}
+			stale()
+			var probes atomic.Int32
+			p := readyProbes(nil, []string{"nvidia"}, nil, release)
+			if tc.hangSMI {
+				p.SMI = func(context.Context) error { <-release; return nil }
+			}
+			look := p.LookPath
+			p.LookPath = func(f string) (string, error) {
+				if f == "nvidia-smi" {
+					probes.Add(1)
+				}
+				return look(f)
+			}
+			if got := cachedNvidiaState(context.Background(), nvidia, p, now); got != gpu.NvidiaReady {
+				t.Fatalf("at the deadline: %q, want ready kept", got)
+			}
+			for i := 0; i < 3; i++ {
+				stale()
+				if got := cachedNvidiaState(context.Background(), nvidia, p, now); got != tc.want {
+					t.Fatalf("stale read %d while stuck: %q, want %q", i, got, tc.want)
+				}
+			}
+			if probes.Load() != 1 {
+				t.Fatalf("%d probes while stuck, want 1", probes.Load())
+			}
+			close(release)
+			waitProbeReturned(t)
+			stale()
+			cachedNvidiaState(context.Background(), nvidia, p, now)
+			if probes.Load() != 2 {
+				t.Fatalf("not probed again once the stuck probe returned: %d probes", probes.Load())
+			}
+		})
+	}
+}
+
 // An nvidia-smi killed by its own timeout (under the overall deadline) is asked again after a
 // minute, not on every read; one that exits with an error after the usual 5 s.
 func TestCachedNvidiaStateAHungNvidiaSMIIsAskedOnceAMinute(t *testing.T) {
