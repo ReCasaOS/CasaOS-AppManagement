@@ -104,21 +104,42 @@ type composeStopCreateStarter interface {
 	Stop(ctx context.Context, projectName string, options api.StopOptions) error
 }
 
+// createWatch records whether compose's Create went through, which tells a re-create that never
+// reached the containers from one whose start failed.
+type createWatch struct {
+	composeCreateStarter
+	created bool
+}
+
+func (w *createWatch) Create(ctx context.Context, project *types.Project, options api.CreateOptions) error {
+	err := w.composeCreateStarter.Create(ctx, project, options)
+	w.created = err == nil
+	return err
+}
+
 // throughCreate starts (stopFirst: restarts) an app that asks for the GPU by reloading it from its
 // file and running it through creation, so a GPU that came back is given and one that vanished is
-// dropped; compose re-creates a container only if its configuration diverged. handled is false,
-// and service untouched, for an app that does not ask: the caller keeps its plain Start/Restart.
+// dropped; compose re-creates a container only if its configuration diverged.
+//
+// handled is false for an app that does not ask, and for one whose re-create failed before compose
+// created its containers (reload, sources, Create; logged): the caller then does its plain
+// Start/Restart, as for any app. A Restart may have stopped the app by then; compose's Restart
+// restarts stopped containers too, so it still ends started.
 func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreateStarter, stopFirst bool) (handled bool, err error) {
 	if !a.wantsGPU() {
 		return false, nil
 	}
+	fallBack := func(err error) (bool, error) {
+		logger.Error("GPU app could not be re-created, so it is started as it is", zap.Error(err), zap.String("name", a.Name))
+		return false, nil
+	}
 	if len(a.ComposeFiles) == 0 {
-		return true, errors.New("compose app has no compose file to reload")
+		return fallBack(errors.New("compose app has no compose file to reload"))
 	}
 
 	reloaded, err := LoadComposeAppFromConfigFile(a.Name, strings.Join(a.ComposeFiles, ","))
 	if err != nil {
-		return true, err
+		return fallBack(err)
 	}
 
 	if stopFirst {
@@ -127,12 +148,23 @@ func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreat
 		}
 	}
 
-	// A wait that only ran out of time, or a one-shot container that exited 0, is not a failed
-	// start (a plain Restart reports success there); same filter as git_runtime's Start.
-	if err := reloaded.upWithCheckRequire(ctx, service, false); err != nil && !errors.Is(err, errUpNotConfirmed) {
-		return true, err
+	if err := reloaded.prepareSources(); err != nil {
+		return fallBack(err)
 	}
-	return true, nil
+
+	watch := &createWatch{composeCreateStarter: service}
+	err = reloaded.up(ctx, watch, false)
+	switch {
+	case err == nil:
+		return true, nil
+	case !watch.created:
+		return fallBack(err)
+	case stopFirst && errors.Is(err, errUpNotConfirmed):
+		// a plain Restart does not wait, so a start that only did not confirm is its success; a
+		// plain Start reports it, and so does this one
+		return true, nil
+	}
+	return true, err
 }
 
 // GPUHost reads the host's GPUs; a variable so route tests can replace it.

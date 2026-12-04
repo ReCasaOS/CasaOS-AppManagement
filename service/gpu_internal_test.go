@@ -287,14 +287,67 @@ services:
 	}
 }
 
-func TestThroughCreateUnconfirmedStartIsNotAFailure(t *testing.T) {
+// A plain Start reports a start that did not confirm, a plain Restart does not wait for one:
+// the re-create path answers as each of them would.
+func TestThroughCreateUnconfirmedStart(t *testing.T) {
 	logger.LogInitConsoleOnly()
 	setUpWaitTimeout(t, shortestUpWaitTimeout)
 	stubDetectGPU(t, oneRenderNode)
 
-	compose := &fakeCompose{startBlocks: true}
-	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, false)
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), &fakeCompose{startBlocks: true}, false)
+	if !handled || !errors.Is(err, errUpNotConfirmed) {
+		t.Fatalf("Start: handled=%v err=%v, want the unconfirmed start reported", handled, err)
+	}
+	handled, err = appOnDisk(t, true).throughCreate(context.Background(), &fakeCompose{startBlocks: true}, true)
 	if !handled || err != nil {
+		t.Fatalf("Restart: handled=%v err=%v, want success", handled, err)
+	}
+}
+
+// A re-create that failed before compose created the containers falls back to the plain
+// Start/Restart (handled false, no error): the switch must never keep an app from starting.
+func TestThroughCreateFallsBackBeforeTheContainersExist(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	unreadable := appOnDisk(t, true)
+	unreadable.ComposeFiles = []string{filepath.Join(t.TempDir(), "gone.yml")}
+	noFile := appOnDisk(t, true)
+	noFile.ComposeFiles = nil
+
+	for name, tc := range map[string]struct {
+		app       *ComposeApp
+		compose   *fakeCompose
+		stopFirst bool
+		calls     []string
+	}{
+		"start, create fails":    {appOnDisk(t, true), &fakeCompose{createErr: errors.New("pull: offline")}, false, []string{"create"}},
+		"restart, create fails":  {appOnDisk(t, true), &fakeCompose{createErr: errors.New("pull: offline")}, true, []string{"stop", "create"}},
+		"start, file unreadable": {unreadable, &fakeCompose{}, false, nil},
+		"restart, no file":       {noFile, &fakeCompose{}, true, nil},
+	} {
+		handled, err := tc.app.throughCreate(context.Background(), tc.compose, tc.stopFirst)
+		if handled || err != nil {
+			t.Errorf("%s: handled=%v err=%v, want the plain path", name, handled, err)
+		}
+		if !slices.Equal(tc.compose.calls, tc.calls) {
+			t.Errorf("%s: calls %v, want %v", name, tc.compose.calls, tc.calls)
+		}
+	}
+}
+
+// Once the containers are created from the new definition, a failed start is the app's own
+// failure: no second start behind it.
+func TestThroughCreateReportsAFailedStartAfterCreate(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	failed := errors.New("container exited (1)")
+	compose := &fakeCompose{startErr: failed}
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, false)
+	if !handled || !errors.Is(err, failed) {
 		t.Fatalf("handled=%v err=%v", handled, err)
 	}
 }
