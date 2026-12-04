@@ -92,14 +92,26 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 		c.running = true
 		f = &nvidiaFlight{done: make(chan struct{})}
 		c.flight = f
-		resolve := func(state string) {
+		// answered is false when the run could not read the host (the deadline, or Docker's Info
+		// failing): then a previous ready is kept, so an update or a re-applied variable does not
+		// re-create a running app without its card over a hiccup. up's retry without the request
+		// is the net if that ready is wrong.
+		resolve := func(state string, answered bool) {
 			c.Lock()
-			defer c.Unlock()
 			if c.flight != f { // the deadline or the probe got here first
+				c.Unlock()
 				return
+			}
+			kept := !answered && c.set && c.state == gpu.NvidiaReady && state != gpu.NvidiaReady
+			if kept {
+				state = gpu.NvidiaReady
 			}
 			c.state, c.at, c.set, c.flight = state, now(), true, nil
 			close(f.done)
+			c.Unlock()
+			if kept {
+				logger.Warn("the NVIDIA probe could not answer, so its last answer, ready, is kept")
+			}
 		}
 		// what the probe learned of nvidia-smi so far, for the deadline's answer
 		var smi atomic.Int32
@@ -120,13 +132,19 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 			}
 			return err
 		}
+		var dockerFailed atomic.Bool
+		probes.Docker = func(ctx context.Context) ([]string, []string, error) {
+			runtimes, devices, err := p.Docker(ctx)
+			dockerFailed.Store(err != nil)
+			return runtimes, devices, err
+		}
 		pctx, cancel := context.WithTimeout(ctx, nvidiaProbeDeadline)
 		timer := time.AfterFunc(nvidiaProbeDeadline, func() {
 			cancel()
 			// once per probe run: the cached timeout answer is reused silently
 			logger.Error("the NVIDIA probe did not answer within the deadline: apps start without the NVIDIA card meanwhile, and AppManagement must be restarted if the probe stays stuck", zap.Duration("deadline", nvidiaProbeDeadline))
 			// nothing here may block: only what the probe goroutine already recorded
-			resolve(deadlineAnswer(h, smi.Load()))
+			resolve(deadlineAnswer(h, smi.Load()), false)
 		})
 		go func() {
 			state := gpu.NvidiaState(pctx, h, probes)
@@ -135,7 +153,7 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 			c.Lock()
 			c.running = false
 			c.Unlock()
-			resolve(state)
+			resolve(state, !dockerFailed.Load())
 		}()
 	}
 	c.Unlock()
