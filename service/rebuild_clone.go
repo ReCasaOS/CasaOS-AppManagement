@@ -1,8 +1,15 @@
 package service
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
+
+	"github.com/ReCasaOS/CasaOS-Common/utils/constants"
 )
 
 // What a clone of another box leaves as this box's own. The rule: a file that
@@ -83,4 +90,94 @@ func cloneKeptPaths() []string {
 	}
 
 	return kept
+}
+
+// cloneKeptDir holds the copies of this box's own files while a clone restores
+// the folders around them.
+var cloneKeptDir = filepath.Join(constants.DefaultDataPath, "clone-kept")
+
+type keptEntry struct {
+	Path    string `json:"path"`
+	Present bool   `json:"present"`
+}
+
+func keptList() string { return filepath.Join(cloneKeptDir, "kept.json") }
+
+// copyAll copies src (file or folder) to dst, modes and owners kept.
+func copyAll(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if out, err := exec.Command("cp", "-a", "--", src, dst).CombinedOutput(); err != nil {
+		return fmt.Errorf("copy %s: %w: %s", src, err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
+// keepAside copies paths under cloneKeptDir, then writes the list of them last.
+// With a list already there it does nothing: the files now on disk may be the
+// restored ones, and the copies must stay this box's. A cut before the list is
+// written leaves copies the next call redoes from the live files.
+func keepAside(paths []string) error {
+	if _, err := os.Stat(keptList()); err == nil {
+		return nil
+	}
+	list := make([]keptEntry, 0, len(paths))
+	for _, p := range paths {
+		copied := filepath.Join(cloneKeptDir, p)
+		if err := os.RemoveAll(copied); err != nil {
+			return err
+		}
+		_, err := os.Lstat(p)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err == nil {
+			if err := copyAll(p, copied); err != nil {
+				return err
+			}
+		}
+		list = append(list, keptEntry{Path: p, Present: err == nil})
+	}
+	content, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+
+	return writeSecret(keptList(), content)
+}
+
+// putKeptBack gives each kept path back its copy, or removes it if it was
+// absent when kept. It can be run again after a cut: the list and the copies go
+// only when everything is back.
+func putKeptBack() error {
+	content, err := os.ReadFile(keptList())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var list []keptEntry
+	if err := json.Unmarshal(content, &list); err != nil {
+		return fmt.Errorf("read the list of kept files: %w", err)
+	}
+	for _, e := range list {
+		if err := os.RemoveAll(e.Path); err != nil {
+			return err
+		}
+		if e.Present {
+			if err := copyAll(filepath.Join(cloneKeptDir, e.Path), e.Path); err != nil {
+				return err
+			}
+		}
+	}
+	// the list first: once it is gone nothing needs the copies, so a cut while
+	// removing them leaves only leftovers that the next keepAside clears
+	if err := os.Remove(keptList()); err != nil {
+		return err
+	}
+
+	return os.RemoveAll(cloneKeptDir)
 }
