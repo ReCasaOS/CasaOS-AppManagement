@@ -304,7 +304,20 @@ func resetNvidiaCache(t *testing.T, deadline time.Duration) {
 		nvidiaCache.Unlock()
 	}
 	clear()
-	t.Cleanup(func() { nvidiaProbeDeadline = old; clear() })
+	t.Cleanup(func() {
+		// a released probe goroutine of this test must not clear the marker of the next test's probe
+		for i := 0; i < 200; i++ {
+			nvidiaCache.Lock()
+			running := nvidiaCache.running
+			nvidiaCache.Unlock()
+			if !running {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		nvidiaProbeDeadline = old
+		clear()
+	})
 }
 
 func hangingProbes(release <-chan struct{}, calls *atomic.Int32, smi string) gpu.Probes {
@@ -395,6 +408,34 @@ func TestCachedNvidiaStateTimeoutWithNoNvidiaIsNone(t *testing.T) {
 	}
 	if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, time.Now); got != gpu.NvidiaNone {
 		t.Fatalf("state = %q, want none", got)
+	}
+}
+
+// The deadline path must call nothing that can block: every LookPath call hangs, still the answer comes.
+func TestCachedNvidiaStateDeadlinePathCallsNothingThatBlocks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		host gpu.Host
+		want string
+	}{
+		"no card":     {gpu.Host{}, gpu.NvidiaNone},
+		"nvidia card": {gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}}, gpu.NvidiaNoDriver},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetNvidiaCache(t, 30*time.Millisecond)
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			p := gpu.Probes{LookPath: func(string) (string, error) { <-release; return "", errors.New("none") }}
+			got := make(chan string, 1)
+			go func() { got <- cachedNvidiaState(context.Background(), tc.host, p, time.Now) }()
+			select {
+			case s := <-got:
+				if s != tc.want {
+					t.Fatalf("state = %q, want %q", s, tc.want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("cachedNvidiaState blocked on a stuck LookPath")
+			}
+		})
 	}
 }
 

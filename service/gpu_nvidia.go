@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
 	client2 "github.com/docker/docker/client"
+	"go.uber.org/zap"
 )
 
 const (
@@ -110,6 +112,8 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 		pctx, cancel := context.WithTimeout(ctx, nvidiaProbeDeadline)
 		timer := time.AfterFunc(nvidiaProbeDeadline, func() {
 			cancel()
+			// once per probe run: the cached timeout answer is reused silently
+			logger.Error("the NVIDIA probe did not answer within the deadline: apps start without the NVIDIA card meanwhile, and AppManagement must be restarted if the probe stays stuck", zap.Duration("deadline", nvidiaProbeDeadline))
 			// nothing here may block: only what the probe goroutine already recorded
 			state := gpu.NvidiaNone
 			if h.HasNVIDIACard() || smiOnPath.Load() == 1 {
