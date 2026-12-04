@@ -87,6 +87,24 @@ func TestReasonNvidiaOnly(t *testing.T) {
 	}
 }
 
+func TestUsableWithARenderNode(t *testing.T) {
+	node := []RenderNode{{"/dev/dri/renderD128", 104}}
+	nvidia, intel := Card{Vendor: "nvidia"}, Card{Vendor: "intel"}
+	for name, tc := range map[string]struct {
+		h      Host
+		usable bool
+		reason string
+	}{
+		"only NVIDIA cards, nvidia-drm render node": {Host{Cards: []Card{nvidia}, RenderNodes: node}, false, "nvidia_not_supported"},
+		"no PCI card at all (ARM board)":            {Host{RenderNodes: node}, true, ""},
+		"Intel and NVIDIA":                          {Host{Cards: []Card{intel, nvidia}, RenderNodes: node}, true, ""},
+	} {
+		if tc.h.Usable() != tc.usable || tc.h.Reason() != tc.reason {
+			t.Errorf("%s: Usable = %v, Reason = %q; want %v, %q", name, tc.h.Usable(), tc.h.Reason(), tc.usable, tc.reason)
+		}
+	}
+}
+
 func TestReasonNoRenderNode(t *testing.T) {
 	pci := t.TempDir()
 	addCard(t, pci, "0000:00:02.0", "0x030000", "0x8086", "0x4680", "")

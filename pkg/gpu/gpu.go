@@ -77,21 +77,29 @@ func Detect(sysPCI, devDRI string, gidOf func(path string) (int, error)) Host {
 	return h
 }
 
-// Usable reports whether at least one render node exists.
-func (h Host) Usable() bool { return len(h.RenderNodes) > 0 }
+// Usable reports whether at least one render node exists and the cards, if any, are not all
+// NVIDIA (not supported yet; nvidia-drm makes a render node). A host with no PCI card (an ARM
+// board) is usable from its render node alone.
+func (h Host) Usable() bool { return len(h.RenderNodes) > 0 && !h.nvidiaOnly() }
+
+func (h Host) nvidiaOnly() bool {
+	for _, c := range h.Cards {
+		if c.Vendor != "nvidia" {
+			return false
+		}
+	}
+	return len(h.Cards) > 0
+}
 
 // Reason is "" when Usable, else "no_card", "nvidia_not_supported" or "no_render_node".
 func (h Host) Reason() string {
-	if h.Usable() {
+	switch {
+	case h.Usable():
 		return ""
-	}
-	if len(h.Cards) == 0 {
+	case len(h.Cards) == 0:
 		return "no_card"
+	case h.nvidiaOnly():
+		return "nvidia_not_supported"
 	}
-	for _, c := range h.Cards {
-		if c.Vendor != "nvidia" {
-			return "no_render_node"
-		}
-	}
-	return "nvidia_not_supported"
+	return "no_render_node"
 }
