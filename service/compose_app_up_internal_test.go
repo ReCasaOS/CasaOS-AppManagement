@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
@@ -297,6 +300,39 @@ func TestUpRetryWithoutNvidiaIsOnceAndOnlyForOurRequest(t *testing.T) {
 	}
 }
 
+// The CDI form of our request is dropped the same way, /dev/dri kept; a file's own CDI device is
+// not ours: no retry.
+func TestUpStartsAgainWithoutOurCDIDevice(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, func() gpu.Host { h := readyWithNode(); h.NVIDIACDI = true; return h })
+	cdi := types.DeviceMapping{Source: gpu.NvidiaCDIAll, Target: gpu.NvidiaCDIAll, Permissions: "rwm"}
+
+	app := gpuApp()
+	refused := errors.New("unresolvable CDI devices nvidia.com/gpu=all")
+	compose := &fakeCompose{startErrs: []error{refused}}
+	if err := app.up(context.Background(), compose, false); err != nil {
+		t.Fatalf("the second attempt came up: %v", err)
+	}
+	if !reflect.DeepEqual(compose.calls, []string{"create", "start", "create", "start"}) {
+		t.Fatalf("calls: %v", compose.calls)
+	}
+	if first := compose.creates[0].Services["web"]; !slices.ContainsFunc(first.Devices, func(d types.DeviceMapping) bool { return reflect.DeepEqual(d, cdi) }) || len(first.Gpus) != 0 {
+		t.Fatalf("first Create: devices %+v gpus %+v, want the CDI device and no gpus", first.Devices, first.Gpus)
+	}
+	requireGPUDerived(t, compose.creates[1], app) // /dev/dri alone stays
+	requireNvidiaRequest(t, compose.creates[1], false)
+
+	own := gpuApp()
+	web := own.Services["web"]
+	web.Devices = []types.DeviceMapping{{Source: "nvidia.com/gpu=0", Target: "nvidia.com/gpu=0", Permissions: "rwm"}}
+	own.Services["web"] = web
+	compose = &fakeCompose{startErrs: []error{refused}}
+	if err := own.up(context.Background(), compose, false); !errors.Is(err, refused) || len(compose.creates) != 1 {
+		t.Fatalf("the file's own CDI device: err %v, calls %v, want one attempt", err, compose.calls)
+	}
+}
+
 // A Create that fails on a ready host (a missing image, a port clash) is not a card Docker refused.
 func TestUpDoesNotRetryAFailedCreate(t *testing.T) {
 	logger.LogInitConsoleOnly()
@@ -347,4 +383,75 @@ func TestCreateGivesGPU(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireGPUDerived(t, compose.created, app)
+}
+
+// A file's own NVIDIA CDI device is not a path: prepareSources (and PullAndInstall, through the
+// same predicate) keeps it for a service that asks for the GPU, so the derivation sees it and adds
+// neither nvidia.com/gpu=all nor a retry. A service that does not ask drops it, as before; a
+// missing host path is dropped for both.
+func TestPrepareSourcesKeepsTheNvidiaDeviceTheFileNames(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, func() gpu.Host { return gpu.Host{NVIDIA: gpu.NvidiaReady, NVIDIACDI: true} })
+	card0 := types.DeviceMapping{Source: "nvidia.com/gpu=0", Target: "nvidia.com/gpu=0", Permissions: "rwm"}
+
+	load := func(intent bool) *ComposeApp {
+		y := "name: web\nservices:\n  web:\n    image: alpine\n    devices:\n      - nvidia.com/gpu=0\n      - /dev/casaos-no-such-device:/dev/x\n"
+		if intent {
+			y += "    x-casaos:\n      gpu: true\n"
+		}
+		f := filepath.Join(t.TempDir(), "docker-compose.yml")
+		if err := os.WriteFile(f, []byte(y), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		app, err := LoadComposeAppFromConfigFile("web", f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.prepareSources(); err != nil {
+			t.Fatal(err)
+		}
+		return app
+	}
+
+	app := load(true)
+	refused := errors.New("unresolvable CDI devices nvidia.com/gpu=0")
+	compose := &fakeCompose{startErrs: []error{refused}}
+	if err := app.up(context.Background(), compose, false); !errors.Is(err, refused) {
+		t.Fatalf("err = %v, want the file's own request reported, not retried", err)
+	}
+	if len(compose.creates) != 1 {
+		t.Fatalf("calls %v: the request is the file's, no retry", compose.calls)
+	}
+	if got := compose.creates[0].Services["web"]; !reflect.DeepEqual(got.Devices, []types.DeviceMapping{card0}) || len(got.Gpus) != 0 {
+		t.Fatalf("compose got devices %+v gpus %+v, want exactly the file's card 0", got.Devices, got.Gpus)
+	}
+
+	if got := load(false).Services["web"].Devices; len(got) != 0 {
+		t.Fatalf("switch off: devices %+v, want both dropped as before", got)
+	}
+}
+
+func TestKeepsDevice(t *testing.T) {
+	on, off := gpuSvc(true, nil), gpuSvc(false, nil)
+	dev := func(src, dst string) types.DeviceMapping { return types.DeviceMapping{Source: src, Target: dst} }
+	for name, tc := range map[string]struct {
+		s    types.ServiceConfig
+		d    types.DeviceMapping
+		want bool
+	}{
+		"CDI card, asks":            {on, dev("nvidia.com/gpu=0", "nvidia.com/gpu=0"), true},
+		"CDI all, asks":             {on, dev("nvidia.com/gpu=all", "nvidia.com/gpu=all"), true},
+		"CDI card, does not ask":    {off, dev("nvidia.com/gpu=0", "nvidia.com/gpu=0"), false},
+		"not a CDI mapping":         {on, dev("nvidia.com/gpu=0", "/dev/x"), false},
+		"another prefix":            {on, dev("nvidia.com/gpux=0", "nvidia.com/gpux=0"), false},
+		"another brand":             {on, dev("amd.com/gpu=0", "amd.com/gpu=0"), false},
+		"missing host path, asks":   {on, dev("/dev/casaos-no-such-device", "/dev/x"), false},
+		"existing host path, asks":  {on, dev(os.TempDir(), "/x"), true},
+		"existing host path, plain": {off, dev(os.TempDir(), "/x"), true},
+	} {
+		if got := keepsDevice(tc.s, tc.d); got != tc.want {
+			t.Errorf("%s: keepsDevice = %v, want %v", name, got, tc.want)
+		}
+	}
 }

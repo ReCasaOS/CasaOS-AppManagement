@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -29,6 +30,8 @@ type Host struct {
 	Cards       []Card
 	RenderNodes []RenderNode
 	NVIDIA      string // one of the Nvidia* states, "" when not probed
+	// NVIDIACDI: Docker lists the CDI device NvidiaCDIAll, read in the same probe run as NVIDIA
+	NVIDIACDI bool
 }
 
 var vendors = map[string][2]string{
@@ -119,6 +122,13 @@ const (
 	NvidiaNotConfigured = "not_configured" // Docker has neither an "nvidia" runtime nor a discovered "nvidia.com/gpu" device
 	NvidiaReady         = "ready"
 )
+
+// NvidiaCDIAll is the CDI device the NVIDIA Container Toolkit writes for every card: Docker serves
+// it as soon as it lists it, where `gpus: all` waits for a Docker restart.
+const NvidiaCDIAll = "nvidia.com/gpu=all"
+
+// HasCDIAll reports whether Docker's discovered devices list NvidiaCDIAll.
+func HasCDIAll(devices []string) bool { return slices.Contains(devices, NvidiaCDIAll) }
 
 // Probes is what NvidiaState asks the host, injected for tests.
 type Probes struct {

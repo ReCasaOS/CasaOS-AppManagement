@@ -73,35 +73,42 @@ var nvidiaCache struct {
 	ttl    time.Duration // how long state is kept
 	kept   bool          // state is a ready kept over a run that could not answer, not an answer
 	own    string        // with kept: that run's own answer
+	cdi    bool          // with state: its run saw gpu.NvidiaCDIAll; a kept ready keeps its run's
 	set    bool
 	flight *nvidiaFlight
 	// running is set while a probe goroutine is alive, abandoned or not; only that goroutine clears it
 	running bool
 }
 
-// cachedNvidiaState keeps gpu.NvidiaState's answer for 5 s (60 s when nvidia-smi only stopped at
-// its timeout), so a burst of starts runs the probes
-// once: callers that arrive while a probe runs wait for it. The probe runs in its own goroutine under
+// cachedNvidiaState is cachedNvidia's state alone.
+func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time.Time) string {
+	state, _ := cachedNvidia(ctx, h, p, now)
+	return state
+}
+
+// cachedNvidia keeps gpu.NvidiaState's answer, and whether the same run saw gpu.NvidiaCDIAll, for
+// 5 s (60 s when nvidia-smi only stopped at its timeout), so a burst of starts runs the probes once:
+// callers that arrive while a probe runs wait for it. The probe runs in its own goroutine under
 // one overall deadline; at the deadline the answer is deadlineAnswer's, and is cached
 // like any other, while the abandoned probe's late result is dropped. The mutex is never held across
 // a probe.
-func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time.Time) string {
+func cachedNvidia(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time.Time) (string, bool) {
 	c := &nvidiaCache
 	c.Lock()
 	if c.set && now().Sub(c.at) < c.ttl {
 		defer c.Unlock()
-		return c.state
+		return c.state, c.cdi
 	}
 	f := c.flight
 	if f == nil && c.running {
 		// an abandoned probe is still stuck: start nothing, repeat the timeout answer; a ready kept
 		// at its deadline has had its one period, so the deadline's own answer takes over
 		if c.kept {
-			c.state, c.kept = c.own, false
+			c.state, c.kept, c.cdi = c.own, false, false // own is never ready
 		}
 		c.at = now()
 		defer c.Unlock()
-		return c.state
+		return c.state, c.cdi
 	}
 	if f == nil {
 		c.running = true
@@ -113,7 +120,7 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 		// is the net if that ready is wrong. Only an answered ready is kept, and for one period: the
 		// next run that cannot answer gives its own state. byProbe clears the running marker in the same step, so a
 		// cleared marker means the probe's answer was offered.
-		resolve := func(state string, answered, byProbe bool, ttl time.Duration) (applied, kept bool) {
+		resolve := func(state string, cdi, answered, byProbe bool, ttl time.Duration) (applied, kept bool) {
 			c.Lock()
 			if byProbe {
 				c.running = false
@@ -125,9 +132,9 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 			kept = !answered && c.set && c.state == gpu.NvidiaReady && !c.kept && state != gpu.NvidiaReady
 			c.own = state
 			if kept {
-				state = gpu.NvidiaReady
+				state, cdi = gpu.NvidiaReady, c.cdi
 			}
-			c.state, c.at, c.ttl, c.kept, c.set, c.flight = state, now(), ttl, kept, true, nil
+			c.state, c.cdi, c.at, c.ttl, c.kept, c.set, c.flight = state, cdi, now(), ttl, kept, true, nil
 			close(f.done)
 			c.Unlock()
 			if kept {
@@ -156,10 +163,11 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 			smiTimedOut.Store(errors.Is(err, context.DeadlineExceeded))
 			return err
 		}
-		var dockerFailed atomic.Bool
+		var dockerFailed, sawCDI atomic.Bool
 		probes.Docker = func(ctx context.Context) ([]string, []string, error) {
 			runtimes, devices, err := p.Docker(ctx)
 			dockerFailed.Store(err != nil)
+			sawCDI.Store(err == nil && gpu.HasCDIAll(devices))
 			return runtimes, devices, err
 		}
 		// the probe runs under the first caller's ctx (only context.Background is passed today)
@@ -168,7 +176,7 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 		timer := time.AfterFunc(deadline, func() {
 			cancel()
 			// nothing here may block: only what the probe goroutine already recorded
-			resolve(deadlineAnswer(h, smi.Load()), false, false, nvidiaStateTTL)
+			resolve(deadlineAnswer(h, smi.Load()), false, false, false, nvidiaStateTTL)
 			// once per probe run, after the waiters are released: the cached answer is reused silently
 			logger.Warn("the NVIDIA probe did not answer within the deadline; AppManagement must be restarted if it stays stuck", zap.Duration("deadline", deadline))
 		})
@@ -182,7 +190,7 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 			if hung {
 				ttl = nvidiaSMIHungTTL
 			}
-			if applied, kept := resolve(state, !dockerFailed.Load() && !hung, true, ttl); applied && !kept && hung {
+			if applied, kept := resolve(state, sawCDI.Load(), !dockerFailed.Load() && !hung, true, ttl); applied && !kept && hung {
 				logger.Warn("nvidia-smi did not answer within its timeout: apps start without the NVIDIA card meanwhile, asked again in a minute", zap.Duration("timeout", nvidiaSMITimeout))
 			}
 		}()
@@ -192,7 +200,7 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 	<-f.done // closed by whichever of the probe and the deadline comes first
 	c.Lock()
 	defer c.Unlock()
-	return c.state
+	return c.state, c.cdi
 }
 
 // What the probe learned of nvidia-smi before the deadline; 0 is the lookup not finished.
@@ -216,9 +224,10 @@ func deadlineAnswer(h gpu.Host, smi int32) string {
 }
 
 // asksNVIDIAItself reports whether the file already asks for the NVIDIA card: gpus:, a device
-// reservation with the gpu capability or the nvidia driver, or runtime: nvidia.
+// reservation with the gpu capability or the nvidia driver, runtime: nvidia, or an nvidia.com/gpu
+// CDI device.
 func asksNVIDIAItself(s types.ServiceConfig) bool {
-	if len(s.Gpus) > 0 || s.Runtime == "nvidia" {
+	if len(s.Gpus) > 0 || s.Runtime == "nvidia" || nvidiaCDIDevices(s) > 0 {
 		return true
 	}
 	if s.Deploy == nil || s.Deploy.Resources.Reservations == nil {
