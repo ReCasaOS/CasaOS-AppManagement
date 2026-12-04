@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -105,11 +106,23 @@ func (a *ComposeApp) withGPU(host gpu.Host) *ComposeApp {
 	if !(host.DRIUsable() || host.NVIDIA == gpu.NvidiaReady) || !a.wantsGPU() {
 		return a
 	}
-	c := *a
-	c.Services = make(types.Services, len(a.Services))
+	var services types.Services // made on the first service that changes
 	for name, s := range a.Services {
-		c.Services[name] = withGPU(s, host)
+		if d := withGPU(s, host); !reflect.DeepEqual(d, s) {
+			if services == nil {
+				services = make(types.Services, len(a.Services))
+				for n, o := range a.Services {
+					services[n] = o
+				}
+			}
+			services[name] = d
+		}
 	}
+	if services == nil {
+		return a
+	}
+	c := *a
+	c.Services = services
 	return &c
 }
 

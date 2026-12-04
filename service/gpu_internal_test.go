@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -236,6 +238,12 @@ func TestWithGPUNvidia(t *testing.T) {
 		})
 	}
 
+	// every requester already asks NVIDIA itself and there is no DRI node: nothing changes
+	b := &ComposeApp{Services: types.Services{"app": gpuSvc(true, func(s *types.ServiceConfig) { s.Gpus = fileGpus })}}
+	if b.withGPU(nvidiaOnly) != b {
+		t.Fatal("nothing to derive: want the same pointer")
+	}
+
 	// a requester on a host that can only serve NVIDIA still gets a derived project
 	a := &ComposeApp{Services: types.Services{"app": gpuSvc(true, nil)}}
 	if got := a.withGPU(nvidiaOnly); got == a || !reflect.DeepEqual(got.Services["app"].Gpus, card) || len(a.Services["app"].Gpus) != 0 {
@@ -257,9 +265,7 @@ func TestDerivedGpuRequestIsTheOneAFileWouldGive(t *testing.T) {
 }
 
 func TestCachedNvidiaState(t *testing.T) {
-	nvidiaCache.Lock()
-	nvidiaCache.set = false
-	nvidiaCache.Unlock()
+	resetNvidiaCache(t, 0)
 
 	calls := 0
 	probes := gpu.Probes{
@@ -282,6 +288,117 @@ func TestCachedNvidiaState(t *testing.T) {
 	cachedNvidiaState(context.Background(), h, probes, now)
 	if calls != 2*first {
 		t.Fatalf("probes did not run again after 5 s: %d calls, want %d", calls, 2*first)
+	}
+}
+
+// resetNvidiaCache empties the cache and sets the probe deadline (0: keep it); both come back after.
+func resetNvidiaCache(t *testing.T, deadline time.Duration) {
+	t.Helper()
+	old := nvidiaProbeDeadline
+	if deadline > 0 {
+		nvidiaProbeDeadline = deadline
+	}
+	clear := func() {
+		nvidiaCache.Lock()
+		nvidiaCache.set, nvidiaCache.flight = false, nil
+		nvidiaCache.Unlock()
+	}
+	clear()
+	t.Cleanup(func() { nvidiaProbeDeadline = old; clear() })
+}
+
+func hangingProbes(release <-chan struct{}, calls *atomic.Int32, smi string) gpu.Probes {
+	return gpu.Probes{
+		LookPath: func(f string) (string, error) {
+			if f == "nvidia-smi" {
+				calls.Add(1)
+			}
+			return "", nil
+		},
+		SMI: func(context.Context) error { <-release; return errors.New(smi) },
+	}
+}
+
+func TestCachedNvidiaStateAHungProbeTimesOut(t *testing.T) {
+	resetNvidiaCache(t, 50*time.Millisecond)
+	release := make(chan struct{})
+	defer close(release)
+	var calls atomic.Int32
+	p := hangingProbes(release, &calls, "never")
+
+	start := time.Now()
+	if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, time.Now); got != gpu.NvidiaNoDriver {
+		t.Fatalf("state = %q, want no_driver", got)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("did not return at the deadline")
+	}
+	n := calls.Load()
+	start = time.Now()
+	if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, time.Now); got != gpu.NvidiaNoDriver || calls.Load() != n || time.Since(start) > 20*time.Millisecond {
+		t.Fatalf("second call: state %q, probes %d->%d, %v: want the cache at once", got, n, calls.Load(), time.Since(start))
+	}
+}
+
+func TestCachedNvidiaStateTimeoutWithNoNvidiaIsNone(t *testing.T) {
+	resetNvidiaCache(t, 30*time.Millisecond)
+	release := make(chan struct{})
+	defer close(release)
+	var p gpu.Probes
+	// LookPath itself hangs on the first call only; the fallback must still answer
+	var first atomic.Bool
+	p.LookPath = func(string) (string, error) {
+		if first.CompareAndSwap(false, true) {
+			<-release
+		}
+		return "", errors.New("none")
+	}
+	if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, time.Now); got != gpu.NvidiaNone {
+		t.Fatalf("state = %q, want none", got)
+	}
+}
+
+func TestCachedNvidiaStateConcurrentCallersShareOneProbe(t *testing.T) {
+	resetNvidiaCache(t, 5*time.Second)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	p := hangingProbes(release, &calls, "slow")
+	var wg sync.WaitGroup
+	got := make([]string, 10)
+	for i := range got {
+		wg.Add(1)
+		go func() { defer wg.Done(); got[i] = cachedNvidiaState(context.Background(), gpu.Host{}, p, time.Now) }()
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	// LookPath("nvidia-smi") runs once per NvidiaState: one probe, one call
+	if calls.Load() != 1 {
+		t.Fatalf("probes ran %d times, want 1", calls.Load())
+	}
+	for _, g := range got {
+		if g != gpu.NvidiaNoDriver {
+			t.Fatalf("states %v", got)
+		}
+	}
+}
+
+func TestCachedNvidiaStateALateProbeDoesNotOverwrite(t *testing.T) {
+	resetNvidiaCache(t, 30*time.Millisecond)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	p := hangingProbes(release, &calls, "late")
+	if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, time.Now); got != gpu.NvidiaNoDriver {
+		t.Fatalf("state = %q", got)
+	}
+	// a ready answer lands in the cache, then the abandoned probe finishes with its own late one
+	nvidiaCache.Lock()
+	nvidiaCache.state, nvidiaCache.at = gpu.NvidiaReady, time.Now()
+	nvidiaCache.Unlock()
+	close(release)
+	time.Sleep(50 * time.Millisecond)
+	if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, time.Now); got != gpu.NvidiaReady {
+		t.Fatalf("the late probe overwrote the cache: %q", got)
 	}
 }
 
