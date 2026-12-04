@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
-	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/ReCasaOS/CasaOS-Common/utils/file"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -118,9 +116,24 @@ func (s *ComposeService) RecoverAppsWaitingForStorage(ctx context.Context) {
 		return
 	}
 
+	s.recoverStorageBlockedApps(ctx)
+}
+
+// recoveryContainerStates is a variable so tests need no Docker socket.
+var recoveryContainerStates = (*ComposeService).containerStates
+
+// recoverStorageBlockedApps is the storage pass once /DATA is up. It holds recoveryMu for the
+// whole start loop, so the GPU pass never runs while this one is still starting apps.
+func (s *ComposeService) recoverStorageBlockedApps(ctx context.Context) {
+	s.recoveryMu.Lock()
+	defer s.recoveryMu.Unlock()
+	// an overlapping tick that waited for the lock finds the pass already done
+	if s._recoveryDone.Load() {
+		return
+	}
 	s._recoveryDone.Store(true)
 
-	apps, err := s.List(ctx)
+	apps, err := gpuRecoveryList(ctx, s)
 	if err != nil {
 		logger.Error("failed to list compose apps for recovery", zap.Error(err))
 		return
@@ -131,7 +144,7 @@ func (s *ComposeService) RecoverAppsWaitingForStorage(ctx context.Context) {
 			continue
 		}
 
-		states, err := s.containerStates(ctx, app.Name)
+		states, err := recoveryContainerStates(s, ctx, app.Name)
 		if err != nil {
 			logger.Error("failed to get container states", zap.Error(err), zap.String("name", name))
 			continue
@@ -159,9 +172,7 @@ func (s *ComposeService) RecoverAppsWaitingForStorage(ctx context.Context) {
 		if app.wantsGPU() {
 			s.markGPUAttempt(name)
 		}
-		// the service context has no event properties, so add an empty set;
-		// SetStatus assigns into the properties map
-		if err := app.SetStatus(common.WithProperties(ctx, map[string]string{}), codegen.RequestComposeAppStatusStart); err != nil {
+		if err := gpuRecoveryStart(ctx, app); err != nil {
 			logger.Error("failed to start app during recovery", zap.Error(err), zap.String("name", name))
 		}
 	}

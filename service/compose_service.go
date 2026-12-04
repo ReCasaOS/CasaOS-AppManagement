@@ -32,6 +32,7 @@ type ComposeService struct {
 	gpuMu                  sync.Mutex
 	gpuTried               map[string]bool
 	gpuDone                atomic.Bool
+	recoveryMu             sync.Mutex // held by the storage pass's start loop and by the GPU pass
 }
 
 func (s *ComposeService) PrepareWorkingDirectory(name string) (string, error) {

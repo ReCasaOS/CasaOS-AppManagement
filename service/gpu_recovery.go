@@ -70,6 +70,11 @@ func (s *ComposeService) RecoverGPUApps(ctx context.Context) {
 	if s.gpuDone.Load() || !s._recoveryDone.Load() {
 		return
 	}
+	// the storage pass may still be inside its start loop: run on a later tick
+	if !s.recoveryMu.TryLock() {
+		return
+	}
+	defer s.recoveryMu.Unlock()
 
 	apps, err := gpuRecoveryList(ctx, s)
 	if err != nil {

@@ -174,3 +174,39 @@ func TestGPUContainerIDs(t *testing.T) {
 		t.Fatalf("no container must give none, got %v", got)
 	}
 }
+
+func TestGPUPassNeverRunsInsideStorageLoop(t *testing.T) {
+	failed := inspected(false, "error gathering device information")
+	logger.LogInitConsoleOnly()
+	setRuntimePathForTest(t)
+	oldL, oldI, oldS, oldC := gpuRecoveryList, gpuRecoveryInspect, gpuRecoveryStart, recoveryContainerStates
+	t.Cleanup(func() {
+		gpuRecoveryList, gpuRecoveryInspect, gpuRecoveryStart, recoveryContainerStates = oldL, oldI, oldS, oldC
+	})
+	svc := NewComposeService()
+	gpuRecoveryList = func(context.Context, *ComposeService) (map[string]*ComposeApp, error) {
+		return map[string]*ComposeApp{"a": recoveryApp(true), "b": recoveryApp(true)}, nil
+	}
+	gpuRecoveryInspect = func(context.Context, *ComposeApp) ([]dockertypes.ContainerJSON, error) {
+		return []dockertypes.ContainerJSON{failed}, nil
+	}
+	recoveryContainerStates = func(*ComposeService, context.Context, string) ([]string, error) {
+		return []string{"exited"}, nil
+	}
+	starts := 0
+	gpuRecoveryStart = func(ctx context.Context, _ *ComposeApp) error {
+		starts++
+		svc.RecoverGPUApps(ctx) // next cron tick while the storage loop is still starting apps
+		return nil
+	}
+
+	svc.recoverStorageBlockedApps(context.Background())
+	if starts != 2 {
+		t.Fatalf("each app must be started once, by the storage pass only, got %d starts", starts)
+	}
+	svc.recoverStorageBlockedApps(context.Background()) // an overlapping tick finds it done
+	svc.RecoverGPUApps(context.Background())
+	if starts != 2 {
+		t.Fatalf("no app may be started again afterwards, got %d starts", starts)
+	}
+}
