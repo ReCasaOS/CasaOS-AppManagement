@@ -1,10 +1,14 @@
 package service
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
 )
 
@@ -134,5 +138,82 @@ func TestWithGPUDoesNotMutate(t *testing.T) {
 	}
 	if a.withGPU(gpu.Host{}) != a {
 		t.Fatal("unusable host: want same pointer")
+	}
+}
+
+// appOnDisk writes a one-service compose file and loads it back, as Start and Restart do.
+func appOnDisk(t *testing.T, gpuIntent bool) *ComposeApp {
+	t.Helper()
+	y := `name: web
+services:
+  web:
+    image: alpine
+`
+	if gpuIntent {
+		y += `    x-casaos:
+      gpu: true
+`
+	}
+	f := filepath.Join(t.TempDir(), "docker-compose.yml")
+	if err := os.WriteFile(f, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, err := LoadComposeAppFromConfigFile("web", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.ComposeFiles = []string{f}
+	return app
+}
+
+func TestStartGPUAppGoesThroughCreate(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	compose := &fakeCompose{}
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, false)
+	if err != nil || !handled {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	if compose.created == nil || compose.created.Services["web"].Devices[0].Source != gpu.DevDRI {
+		t.Fatal("Create must run with /dev/dri")
+	}
+	if !reflect.DeepEqual(compose.calls, []string{"create", "start"}) {
+		t.Fatalf("calls: %v", compose.calls)
+	}
+}
+
+func TestStartPlainAppDoesNotCreate(t *testing.T) {
+	compose := &fakeCompose{}
+	handled, err := appOnDisk(t, false).throughCreate(context.Background(), compose, false)
+	if err != nil || handled || len(compose.calls) != 0 {
+		t.Fatalf("handled=%v err=%v calls=%v", handled, err, compose.calls)
+	}
+}
+
+func TestRestartGPUAppStopsThenCreates(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	compose := &fakeCompose{}
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, true)
+	if err != nil || !handled {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	if compose.created.Services["web"].Devices[0].Source != gpu.DevDRI {
+		t.Fatal("Create must run with /dev/dri")
+	}
+	if !reflect.DeepEqual(compose.calls, []string{"stop", "create", "start"}) {
+		t.Fatalf("calls: %v", compose.calls)
+	}
+}
+
+func TestRestartPlainAppDoesNotStopOrCreate(t *testing.T) {
+	compose := &fakeCompose{}
+	handled, err := appOnDisk(t, false).throughCreate(context.Background(), compose, true)
+	if err != nil || handled || len(compose.calls) != 0 {
+		t.Fatalf("handled=%v err=%v calls=%v", handled, err, compose.calls)
 	}
 }

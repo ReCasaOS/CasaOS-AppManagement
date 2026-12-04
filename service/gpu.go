@@ -1,12 +1,15 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"strconv"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/docker/compose/v5/pkg/api"
 )
 
 // gpuWanted reports whether services.<name>.x-casaos.gpu is exactly the boolean true.
@@ -87,4 +90,36 @@ func (a *ComposeApp) withGPU(host gpu.Host) *ComposeApp {
 		c.Services[name] = withGPU(s, host)
 	}
 	return &c
+}
+
+// composeStopCreateStarter is what throughCreate needs of api.Compose.
+type composeStopCreateStarter interface {
+	composeCreateStarter
+	Stop(ctx context.Context, projectName string, options api.StopOptions) error
+}
+
+// throughCreate starts (stopFirst: restarts) an app that asks for the GPU by reloading it from its
+// file and running it through creation, so a GPU that came back is given and one that vanished is
+// dropped; compose re-creates a container only if its configuration diverged. handled is false,
+// and service untouched, for an app that does not ask: the caller keeps its plain Start/Restart.
+func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreateStarter, stopFirst bool) (handled bool, err error) {
+	if !a.wantsGPU() {
+		return false, nil
+	}
+	if len(a.ComposeFiles) == 0 {
+		return true, errors.New("compose app has no compose file to reload")
+	}
+
+	reloaded, err := LoadComposeAppFromConfigFile(a.Name, a.ComposeFiles[0])
+	if err != nil {
+		return true, err
+	}
+
+	if stopFirst {
+		if err := service.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
+			return true, err
+		}
+	}
+
+	return true, reloaded.upWithCheckRequire(ctx, service, false)
 }

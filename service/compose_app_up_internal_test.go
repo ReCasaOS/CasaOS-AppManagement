@@ -20,15 +20,23 @@ type fakeCompose struct {
 	startCalled  bool
 	startOptions api.StartOptions
 	created      *types.Project
+	calls        []string
 }
 
 func (f *fakeCompose) Create(_ context.Context, project *types.Project, _ api.CreateOptions) error {
 	f.created = project
+	f.calls = append(f.calls, "create")
 	return f.createErr
+}
+
+func (f *fakeCompose) Stop(context.Context, string, api.StopOptions) error {
+	f.calls = append(f.calls, "stop")
+	return nil
 }
 
 func (f *fakeCompose) Start(_ context.Context, _ string, options api.StartOptions) error {
 	f.startCalled = true
+	f.calls = append(f.calls, "start")
 	f.startOptions = options
 	return f.startErr
 }

@@ -1579,9 +1579,13 @@ func (a *ComposeApp) SetStatus(ctx context.Context, status codegen.RequestCompos
 				time.Sleep(2 * time.Second)
 			}
 
-			if err := waitForApp(ctx, a.Name, func(ctx context.Context) error {
-				return service.Start(ctx, a.Name, api.StartOptions{Wait: true})
-			}, a.everyContainerSettled); err != nil {
+			handled, err := a.throughCreate(ctx, service, false)
+			if !handled {
+				err = waitForApp(ctx, a.Name, func(ctx context.Context) error {
+					return service.Start(ctx, a.Name, api.StartOptions{Wait: true})
+				}, a.everyContainerSettled)
+			}
+			if err != nil {
 				go PublishEventWrapper(ctx, common.EventTypeAppStartError, map[string]string{
 					common.PropertyTypeMessage.Name: err.Error(),
 				})
@@ -1614,7 +1618,11 @@ func (a *ComposeApp) SetStatus(ctx context.Context, status codegen.RequestCompos
 
 			clearAppStopped(a.Name)
 
-			if err := service.Restart(ctx, a.Name, api.RestartOptions{}); err != nil {
+			handled, err := a.throughCreate(ctx, service, true)
+			if !handled {
+				err = service.Restart(ctx, a.Name, api.RestartOptions{})
+			}
+			if err != nil {
 				go PublishEventWrapper(ctx, common.EventTypeAppRestartError, map[string]string{
 					common.PropertyTypeMessage.Name: err.Error(),
 				})
