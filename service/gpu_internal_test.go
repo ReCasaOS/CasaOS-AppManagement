@@ -439,6 +439,55 @@ func TestCachedNvidiaStateDeadlinePathCallsNothingThatBlocks(t *testing.T) {
 	}
 }
 
+// nvidia-smi and Docker's Info, each at its own limit, still answer before the overall deadline.
+func TestNvidiaProbeTimeoutsFitTheDeadline(t *testing.T) {
+	if nvidiaSMITimeout+dockerInfoTimeout >= nvidiaProbeDeadline {
+		t.Fatalf("%s + %s does not fit in %s", nvidiaSMITimeout, dockerInfoTimeout, nvidiaProbeDeadline)
+	}
+}
+
+// At the deadline the answer is what the probe had learned: a Docker too slow to read is not a
+// dead driver once nvidia-smi answered.
+func TestCachedNvidiaStateDeadlineAnswer(t *testing.T) {
+	nvidia := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}}
+	for name, tc := range map[string]struct {
+		host    gpu.Host
+		hangSMI bool // else Docker hangs
+		want    string
+	}{
+		"Docker too slow after nvidia-smi answered": {nvidia, false, gpu.NvidiaNotConfigured},
+		"no card, Docker too slow":                  {gpu.Host{}, false, gpu.NvidiaNotConfigured},
+		"nvidia-smi too slow":                       {nvidia, true, gpu.NvidiaNoDriver},
+		"no card, nvidia-smi found, too slow":       {gpu.Host{}, true, gpu.NvidiaNoDriver},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetNvidiaCache(t, 30*time.Millisecond)
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			p := gpu.Probes{
+				LookPath: func(string) (string, error) { return "/usr/bin/x", nil },
+				SMI: func(context.Context) error {
+					if tc.hangSMI {
+						<-release
+					}
+					return nil
+				},
+				Docker: func(context.Context) ([]string, []string, error) {
+					<-release
+					return []string{"nvidia"}, nil, nil
+				},
+			}
+			if got := cachedNvidiaState(context.Background(), tc.host, p, time.Now); got != tc.want {
+				t.Fatalf("state = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// nvidia-smi not found and no card: none (the lookup itself hung, see TestCachedNvidiaStateTimeoutWithNoNvidiaIsNone)
+	if got := deadlineAnswer(gpu.Host{}, smiMissing); got != gpu.NvidiaNone {
+		t.Fatalf("no nvidia-smi, no card: %q", got)
+	}
+}
+
 func TestCachedNvidiaStateConcurrentCallersShareOneProbe(t *testing.T) {
 	resetNvidiaCache(t, 5*time.Second)
 	release := make(chan struct{})
