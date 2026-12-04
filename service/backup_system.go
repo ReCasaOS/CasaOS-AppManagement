@@ -39,17 +39,22 @@ var systemPaths = []string{
 	// the dashboard's API widgets, with the keys they call their APIs with; the
 	// core names this file in pkg/apiwidgets (ConfigFile), and the two must agree
 	apiWidgetsPath,
+	// the addresses the box watches; the core names this file in pkg/monitors
+	// (ConfigFile), and the two must agree
+	monitorsPath,
 }
 
 const (
 	rcloneConfigPath = "/root/.config/rclone/rclone.conf"
 	apiWidgetsPath   = "/var/lib/casaos/api_widgets.json"
+	monitorsPath     = "/var/lib/casaos/monitors.json"
 )
 
 // systemSecretFiles hold keys, at paths that do not follow the data folder. A
 // destination does not always give a file back with the mode it had, so a restore
-// that cannot leave these two to root only fails and says so.
-var systemSecretFiles = []string{rcloneConfigPath, apiWidgetsPath}
+// that cannot leave these to root only fails and says so. A watched address may
+// carry a key in its query.
+var systemSecretFiles = []string{rcloneConfigPath, apiWidgetsPath, monitorsPath}
 
 // systemUnits are the services that hold the files above open. Stopped for the
 // copy in both directions -- sqlite files copied under a running writer are the
