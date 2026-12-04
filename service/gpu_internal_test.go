@@ -320,6 +320,23 @@ func resetNvidiaCache(t *testing.T, deadline time.Duration) {
 	})
 }
 
+// waitProbeReturned waits for the abandoned probe goroutine to have returned (its marker cleared).
+func waitProbeReturned(t *testing.T) {
+	t.Helper()
+	for i := 0; ; i++ {
+		nvidiaCache.Lock()
+		running := nvidiaCache.running
+		nvidiaCache.Unlock()
+		if !running {
+			return
+		}
+		if i > 200 {
+			t.Fatal("the marker was never cleared")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func hangingProbes(release <-chan struct{}, calls *atomic.Int32, smi string) gpu.Probes {
 	return gpu.Probes{
 		LookPath: func(f string) (string, error) {
@@ -374,18 +391,7 @@ func TestCachedNvidiaStateAWedgedProbeIsNotStartedAgain(t *testing.T) {
 	}
 
 	close(release) // the stuck probe returns, clears the marker
-	for i := 0; ; i++ {
-		nvidiaCache.Lock()
-		running := nvidiaCache.running
-		nvidiaCache.Unlock()
-		if !running {
-			break
-		}
-		if i > 200 {
-			t.Fatal("the marker was never cleared")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitProbeReturned(t)
 	offset.Add(int64(6 * time.Second))
 	cachedNvidiaState(context.Background(), gpu.Host{}, p, now)
 	if calls.Load() != 2 {
@@ -577,7 +583,7 @@ func TestCachedNvidiaStateALateProbeDoesNotOverwrite(t *testing.T) {
 	nvidiaCache.state, nvidiaCache.at = gpu.NvidiaReady, time.Now()
 	nvidiaCache.Unlock()
 	close(release)
-	time.Sleep(50 * time.Millisecond)
+	waitProbeReturned(t)
 	if got := cachedNvidiaState(context.Background(), gpu.Host{}, p, time.Now); got != gpu.NvidiaReady {
 		t.Fatalf("the late probe overwrote the cache: %q", got)
 	}

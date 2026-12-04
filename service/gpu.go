@@ -26,9 +26,9 @@ func gpuWanted(s types.ServiceConfig) bool {
 	return v
 }
 
-// withGPU returns s unchanged unless it asks for the GPU and the host can serve it;
-// otherwise a copy with /dev/dri and the render-node groups added (when the host has DRI nodes
-// for it) and the NVIDIA card requested (when Docker can give it and s does not ask for it itself).
+// withGPU returns s unchanged when it does not ask for the GPU or the host cannot serve it. Else it
+// returns a copy with /dev/dri and the render-node groups added (when the host has DRI nodes for
+// it) and the NVIDIA card requested (when Docker can give it and s does not ask for it itself).
 // Never mutates s's slices.
 func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	if !gpuWanted(s) {
@@ -137,7 +137,7 @@ func (a *ComposeApp) wantsGPU() bool {
 // withGPU returns a itself when there is nothing to derive, else a shallow copy whose
 // Services map is new and whose requesting services are replaced.
 func (a *ComposeApp) withGPU(host gpu.Host) *ComposeApp {
-	if !(host.DRIUsable() || host.NVIDIA == gpu.NvidiaReady) || !a.wantsGPU() {
+	if !host.Usable() || !a.wantsGPU() {
 		return a
 	}
 	var services types.Services // made on the first service that changes

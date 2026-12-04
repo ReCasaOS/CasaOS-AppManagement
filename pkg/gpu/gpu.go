@@ -129,6 +129,8 @@ type Probes struct {
 	Docker func(ctx context.Context) (runtimes, devices []string, err error)
 }
 
+// HasNVIDIACard reports whether the PCI scan saw an NVIDIA card; nvidia-smi can still be there
+// without one (a passthrough the scan misses).
 func (h Host) HasNVIDIACard() bool {
 	for _, c := range h.Cards {
 		if c.Vendor == "nvidia" {

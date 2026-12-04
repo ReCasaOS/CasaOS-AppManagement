@@ -95,9 +95,13 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 		// answered is false when the run could not read the host (the deadline, or Docker's Info
 		// failing): then a previous ready is kept, so an update or a re-applied variable does not
 		// re-create a running app without its card over a hiccup. up's retry without the request
-		// is the net if that ready is wrong.
-		resolve := func(state string, answered bool) {
+		// is the net if that ready is wrong. byProbe clears the running marker in the same step, so a
+		// cleared marker means the probe's answer was offered.
+		resolve := func(state string, answered, byProbe bool) {
 			c.Lock()
+			if byProbe {
+				c.running = false
+			}
 			if c.flight != f { // the deadline or the probe got here first
 				c.Unlock()
 				return
@@ -138,22 +142,21 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 			dockerFailed.Store(err != nil)
 			return runtimes, devices, err
 		}
-		pctx, cancel := context.WithTimeout(ctx, nvidiaProbeDeadline)
-		timer := time.AfterFunc(nvidiaProbeDeadline, func() {
+		// the probe runs under the first caller's ctx (only context.Background is passed today)
+		deadline := nvidiaProbeDeadline // read once: the log below runs after the waiters are gone
+		pctx, cancel := context.WithTimeout(ctx, deadline)
+		timer := time.AfterFunc(deadline, func() {
 			cancel()
-			// once per probe run: the cached timeout answer is reused silently
-			logger.Error("the NVIDIA probe did not answer within the deadline: apps start without the NVIDIA card meanwhile, and AppManagement must be restarted if the probe stays stuck", zap.Duration("deadline", nvidiaProbeDeadline))
 			// nothing here may block: only what the probe goroutine already recorded
-			resolve(deadlineAnswer(h, smi.Load()), false)
+			resolve(deadlineAnswer(h, smi.Load()), false, false)
+			// once per probe run, after the waiters are released: the cached answer is reused silently
+			logger.Warn("the NVIDIA probe did not answer within the deadline; AppManagement must be restarted if it stays stuck", zap.Duration("deadline", deadline))
 		})
 		go func() {
 			state := gpu.NvidiaState(pctx, h, probes)
 			timer.Stop()
 			cancel()
-			c.Lock()
-			c.running = false
-			c.Unlock()
-			resolve(state, !dockerFailed.Load())
+			resolve(state, !dockerFailed.Load(), true)
 		}()
 	}
 	c.Unlock()

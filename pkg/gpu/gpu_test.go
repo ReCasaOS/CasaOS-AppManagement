@@ -112,6 +112,7 @@ func TestUsableWithARenderNode(t *testing.T) {
 		"Intel and a toolkit-less NVIDIA":           {Host{Cards: []Card{intel, nvidia}, RenderNodes: node, NVIDIA: NvidiaNoToolkit}, true, ""},
 		"no PCI card at all (ARM board)":            {Host{RenderNodes: node}, true, ""},
 		"Intel and NVIDIA":                          {Host{Cards: []Card{intel, nvidia}, RenderNodes: node}, true, ""},
+		"no card, no render node, nvidia-smi only":  {Host{NVIDIA: NvidiaNoToolkit}, false, "nvidia_no_toolkit"},
 	} {
 		if tc.h.Usable() != tc.usable || tc.h.Reason() != tc.reason {
 			t.Errorf("%s: Usable = %v, Reason = %q; want %v, %q", name, tc.h.Usable(), tc.h.Reason(), tc.usable, tc.reason)
@@ -171,6 +172,7 @@ func TestNvidiaState(t *testing.T) {
 		"foreign device only":           {h: nv, runtimes: []string{"runc"}, devices: []string{"docker.com/gpu=webgpu"}, want: NvidiaNotConfigured, wantProbed: true},
 		"no PCI card, nvidia-smi there": {h: Host{}, runtimes: []string{"nvidia"}, want: NvidiaReady, wantProbed: true},
 		"docker fails":                  {h: nv, dockerErr: boom, want: NvidiaNotConfigured, wantProbed: true},
+		"empty host, no nvidia-smi":     {h: Host{}, noSMI: true, want: NvidiaNone},
 	} {
 		probed := false
 		p := Probes{
