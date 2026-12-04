@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -301,28 +302,40 @@ func TestGPUState(t *testing.T) {
 }
 
 func TestGPUServiceStatesListsEveryService(t *testing.T) {
-	old := gpuInspectServices
-	t.Cleanup(func() { gpuInspectServices = old })
-	gpuInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+	old := GPUInspectServices
+	t.Cleanup(func() { GPUInspectServices = old })
+	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
 		return map[string][]dockertypes.ContainerJSON{"gpu": {{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: &container.HostConfig{
 			Resources: container.Resources{Devices: []container.DeviceMapping{{PathOnHost: "/dev/dri"}}},
 		}}}}}, nil
 	}
 	app := &ComposeApp{Services: types.Services{"gpu": gpuSvc(true, nil), "later": gpuSvc(true, nil), "plain": gpuSvc(false, nil)}}
 
-	got, err := GPUServiceStates(context.Background(), app, hostWith(1))
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := GPUServiceStates(context.Background(), app, hostWith(1))
 	if want := map[string]string{"gpu": "active", "later": "pending", "plain": "off"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("states = %v, want %v", got, want)
 	}
 
-	gpuInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
 		t.Fatal("Docker must not be asked for an app that does not ask for the GPU")
 		return nil, nil
 	}
-	if _, err := GPUServiceStates(context.Background(), &ComposeApp{Services: types.Services{"p": gpuSvc(false, nil)}}, hostWith(1)); err != nil {
-		t.Fatal(err)
+	GPUServiceStates(context.Background(), &ComposeApp{Services: types.Services{"p": gpuSvc(false, nil)}}, hostWith(1))
+}
+
+func TestGPUServiceStatesSurvivesADockerError(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	old := GPUInspectServices
+	t.Cleanup(func() { GPUInspectServices = old })
+	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		return nil, errors.New("docker is down")
+	}
+	app := &ComposeApp{Services: types.Services{"gpu": gpuSvc(true, nil), "plain": gpuSvc(false, nil)}}
+
+	if got, want := GPUServiceStates(context.Background(), app, hostWith(1)), map[string]string{"gpu": "pending", "plain": "off"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("usable host: %v, want %v", got, want)
+	}
+	if got := GPUServiceStates(context.Background(), app, gpu.Host{}); got["gpu"] != "unavailable" {
+		t.Errorf("unusable host: %v", got)
 	}
 }

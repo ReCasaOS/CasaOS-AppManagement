@@ -9,6 +9,11 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+// listComposeApps is a seam so tests need no Docker socket.
+var listComposeApps = func(ctx echo.Context) (map[string]*service.ComposeApp, error) {
+	return service.MyService.Compose().List(ctx.Request().Context())
+}
+
 // GetGPU says which graphics cards the host has and, with `app`, what each of its services
 // has of them (owner only).
 func (a *AppManagement) GetGPU(ctx echo.Context, params codegen.GetGPUParams) error {
@@ -27,23 +32,19 @@ func (a *AppManagement) GetGPU(ctx echo.Context, params codegen.GetGPUParams) er
 	}
 
 	if params.App != nil {
-		apps, err := service.MyService.Compose().List(ctx.Request().Context())
+		apps, err := listComposeApps(ctx)
 		if err != nil {
 			message := err.Error()
 			return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
 		}
 
 		app, ok := apps[*params.App]
-		if !ok || !visibleTo(ctx, *params.App) {
+		if !ok || app == nil || !visibleTo(ctx, *params.App) {
 			message := fmt.Sprintf("compose app `%s` not found", *params.App)
 			return ctx.JSON(http.StatusNotFound, codegen.ResponseNotFound{Message: &message})
 		}
 
-		states, err := service.GPUServiceStates(ctx.Request().Context(), app, host)
-		if err != nil {
-			message := err.Error()
-			return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
-		}
+		states := service.GPUServiceStates(ctx.Request().Context(), app, host)
 		services := make(map[string]codegen.GPUServiceState, len(states))
 		for name, state := range states {
 			services[name] = codegen.GPUServiceState{State: codegen.GPUServiceStateState(state)}

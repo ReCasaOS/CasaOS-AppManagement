@@ -9,9 +9,11 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/compose/v5/pkg/api"
 	dockertypes "github.com/docker/docker/api/types"
+	"go.uber.org/zap"
 )
 
 // gpuWanted reports whether services.<name>.x-casaos.gpu is exactly the boolean true.
@@ -131,8 +133,8 @@ func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreat
 	return true, nil
 }
 
-// GPUHost reads the host's GPUs.
-func GPUHost() gpu.Host { return detectGPU() }
+// GPUHost reads the host's GPUs; a variable so route tests can replace it.
+var GPUHost = func() gpu.Host { return detectGPU() }
 
 // gpuState is what one service has of the GPU: off if it does not ask; active if its container
 // already has a /dev/dri device; else pending when the host can serve it, unavailable when not.
@@ -153,8 +155,11 @@ func gpuState(wanted bool, host gpu.Host, c *dockertypes.ContainerJSON) string {
 	return "unavailable"
 }
 
-// gpuInspectServices seam: the containers of each service that asks for the GPU, by service name.
-var gpuInspectServices = func(ctx context.Context, a *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+// GPUInspectServices is a seam for tests: inspectGPUServices.
+var GPUInspectServices = inspectGPUServices
+
+// inspectGPUServices inspects the containers of the services that ask for the GPU, by service name.
+func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
 	apiService, dockerClient, err := apiService()
 	if err != nil {
 		return nil, err
@@ -167,27 +172,39 @@ var gpuInspectServices = func(ctx context.Context, a *ComposeApp) (map[string][]
 	}
 
 	out := map[string][]dockertypes.ContainerJSON{}
-	for _, summary := range summaries {
-		if svc, ok := a.Services[summary.Service]; !ok || !gpuWanted(svc) {
-			continue
+	for name, ids := range gpuContainerIDs(a, summaries) {
+		for _, id := range ids {
+			c, err := MyService.Docker().DescribeContainer(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			out[name] = append(out[name], *c)
 		}
-		c, err := MyService.Docker().DescribeContainer(ctx, summary.ID)
-		if err != nil {
-			return nil, err
-		}
-		out[summary.Service] = append(out[summary.Service], *c)
 	}
 	return out, nil
 }
 
+// gpuContainerIDs keeps the containers that belong to a service asking for the GPU, by service name.
+func gpuContainerIDs(a *ComposeApp, summaries []api.ContainerSummary) map[string][]string {
+	ids := map[string][]string{}
+	for _, summary := range summaries {
+		if svc, ok := a.Services[summary.Service]; ok && gpuWanted(svc) {
+			ids[summary.Service] = append(ids[summary.Service], summary.ID)
+		}
+	}
+	return ids
+}
+
 // GPUServiceStates gives the GPU state of every service of a. A service with several containers
-// is active as soon as one of them has the GPU. Docker is asked only if a service asks for it.
-func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) (map[string]string, error) {
+// is active as soon as one of them has the GPU. Docker is asked only if a service asks for it; if
+// it fails the answer is logged and the states are those of an app with no container.
+func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[string]string {
 	var containers map[string][]dockertypes.ContainerJSON
 	if a.wantsGPU() {
 		var err error
-		if containers, err = gpuInspectServices(ctx, a); err != nil {
-			return nil, err
+		if containers, err = GPUInspectServices(ctx, a); err != nil {
+			logger.Error("failed to inspect the containers of an app for its GPU state", zap.Error(err), zap.String("name", a.Name))
+			containers = nil
 		}
 	}
 
@@ -202,5 +219,5 @@ func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) (map[st
 		}
 		states[name] = state
 	}
-	return states, nil
+	return states
 }

@@ -6,7 +6,6 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
-	"github.com/docker/compose/v5/pkg/api"
 	dockertypes "github.com/docker/docker/api/types"
 	"go.uber.org/zap"
 )
@@ -29,37 +28,16 @@ var (
 
 // inspectGPUContainers inspects the containers of the services that ask for the GPU.
 func inspectGPUContainers(ctx context.Context, a *ComposeApp) ([]dockertypes.ContainerJSON, error) {
-	apiService, dockerClient, err := apiService()
-	if err != nil {
-		return nil, err
-	}
-	defer dockerClient.Close()
-
-	summaries, err := apiService.Ps(ctx, a.Name, api.PsOptions{All: true})
+	byService, err := inspectGPUServices(ctx, a)
 	if err != nil {
 		return nil, err
 	}
 
 	var out []dockertypes.ContainerJSON
-	for _, id := range gpuContainerIDs(a, summaries) {
-		c, err := MyService.Docker().DescribeContainer(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *c)
+	for _, containers := range byService {
+		out = append(out, containers...)
 	}
 	return out, nil
-}
-
-// gpuContainerIDs keeps the containers that belong to a service asking for the GPU.
-func gpuContainerIDs(a *ComposeApp, summaries []api.ContainerSummary) []string {
-	var ids []string
-	for _, summary := range summaries {
-		if svc, ok := a.Services[summary.Service]; ok && gpuWanted(svc) {
-			ids = append(ids, summary.ID)
-		}
-	}
-	return ids
 }
 
 // RecoverGPUApps re-creates, once per app and process life, an app that asks for the GPU and
