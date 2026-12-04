@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
@@ -294,6 +295,39 @@ func TestUpRetryWithoutNvidiaIsOnceAndOnlyForOurRequest(t *testing.T) {
 				t.Fatalf("calls: %v, want %d create(s) and start(s)", compose.calls, tc.creates)
 			}
 		})
+	}
+}
+
+// The CDI form of our request is dropped the same way, /dev/dri kept; a file's own CDI device is
+// not ours: no retry.
+func TestUpStartsAgainWithoutOurCDIDevice(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, func() gpu.Host { h := readyWithNode(); h.NVIDIACDI = true; return h })
+	cdi := types.DeviceMapping{Source: gpu.NvidiaCDIAll, Target: gpu.NvidiaCDIAll, Permissions: "rwm"}
+
+	app := gpuApp()
+	refused := errors.New("unresolvable CDI devices nvidia.com/gpu=all")
+	compose := &fakeCompose{startErrs: []error{refused}}
+	if err := app.up(context.Background(), compose, false); err != nil {
+		t.Fatalf("the second attempt came up: %v", err)
+	}
+	if !reflect.DeepEqual(compose.calls, []string{"create", "start", "create", "start"}) {
+		t.Fatalf("calls: %v", compose.calls)
+	}
+	if first := compose.creates[0].Services["web"]; !slices.ContainsFunc(first.Devices, func(d types.DeviceMapping) bool { return reflect.DeepEqual(d, cdi) }) || len(first.Gpus) != 0 {
+		t.Fatalf("first Create: devices %+v gpus %+v, want the CDI device and no gpus", first.Devices, first.Gpus)
+	}
+	requireGPUDerived(t, compose.creates[1], app) // /dev/dri alone stays
+	requireNvidiaRequest(t, compose.creates[1], false)
+
+	own := gpuApp()
+	web := own.Services["web"]
+	web.Devices = []types.DeviceMapping{{Source: "nvidia.com/gpu=0", Target: "nvidia.com/gpu=0", Permissions: "rwm"}}
+	own.Services["web"] = web
+	compose = &fakeCompose{startErrs: []error{refused}}
+	if err := own.up(context.Background(), compose, false); !errors.Is(err, refused) || len(compose.creates) != 1 {
+		t.Fatalf("the file's own CDI device: err %v, calls %v, want one attempt", err, compose.calls)
 	}
 }
 

@@ -264,6 +264,157 @@ func TestDerivedGpuRequestIsTheOneAFileWouldGive(t *testing.T) {
 	}
 }
 
+// cdiHost is a host whose Docker lists nvidia.com/gpu=all.
+func cdiHost(h gpu.Host) gpu.Host {
+	h.NVIDIA, h.NVIDIACDI = gpu.NvidiaReady, true
+	return h
+}
+
+var cdiAll = types.DeviceMapping{Source: "nvidia.com/gpu=all", Target: "nvidia.com/gpu=all", Permissions: "rwm"}
+
+// With the CDI device listed the card is asked for through it, never through gpus: as well.
+func TestWithGPUNvidiaCDI(t *testing.T) {
+	dri := types.DeviceMapping{Source: "/dev/dri", Target: "/dev/dri", Permissions: "rwm"}
+	nvidiaOnly := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}}
+	ownCDI := types.DeviceMapping{Source: "nvidia.com/gpu=0", Target: "nvidia.com/gpu=0", Permissions: "rwm"}
+	tests := []struct {
+		name        string
+		svc         types.ServiceConfig
+		host        gpu.Host
+		wantSame    bool
+		wantDevices []types.DeviceMapping
+		wantGpus    []types.DeviceRequest
+	}{
+		{name: "ready, CDI", svc: gpuSvc(true, nil), host: cdiHost(nvidiaOnly), wantDevices: []types.DeviceMapping{cdiAll}},
+		{name: "ready, runtime only", svc: gpuSvc(true, nil), host: nvidiaHost(gpu.NvidiaReady), wantGpus: []types.DeviceRequest{{Count: -1}}},
+		{name: "ready, CDI and Intel", svc: gpuSvc(true, nil), host: cdiHost(hostWith(104)), wantDevices: []types.DeviceMapping{cdiAll, dri}},
+		{name: "the file has nvidia.com/gpu=0", svc: gpuSvc(true, func(s *types.ServiceConfig) { s.Devices = []types.DeviceMapping{ownCDI} }),
+			host: cdiHost(nvidiaOnly), wantSame: true},
+		{name: "CDI but not ready", svc: gpuSvc(true, nil), host: gpu.Host{Cards: nvidiaOnly.Cards, NVIDIA: gpu.NvidiaNoToolkit, NVIDIACDI: true}, wantSame: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := withGPU(tc.svc, tc.host)
+			if tc.wantSame {
+				if !reflect.DeepEqual(got, tc.svc) {
+					t.Fatalf("service changed: %+v", got)
+				}
+				return
+			}
+			if !reflect.DeepEqual(got.Devices, tc.wantDevices) {
+				t.Errorf("devices = %+v, want %+v", got.Devices, tc.wantDevices)
+			}
+			if !reflect.DeepEqual(got.Gpus, tc.wantGpus) {
+				t.Errorf("gpus = %+v, want %+v", got.Gpus, tc.wantGpus)
+			}
+		})
+	}
+}
+
+// compose sends a device whose Source equals its Target and is a qualified CDI name as a `cdi`
+// device request (pkg/compose/create.go); the derived one must be what a file gives.
+func TestDerivedCDIDeviceIsTheOneAFileWouldGive(t *testing.T) {
+	app, err := NewComposeAppFromYAML([]byte("name: a\nservices:\n  a:\n    image: alpine\n    devices:\n      - nvidia.com/gpu=all\n"), true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := app.Services["a"].Devices
+	if len(written) != 1 || written[0].Source != written[0].Target || written[0].Source != gpu.NvidiaCDIAll {
+		t.Fatalf("a file gives %+v", written)
+	}
+	derived := withGPU(gpuSvc(true, nil), cdiHost(gpu.Host{}))
+	if !reflect.DeepEqual(derived.Devices, written) {
+		t.Fatalf("derived %+v, a file gives %+v", derived.Devices, written)
+	}
+}
+
+func TestWithGPUNvidiaCDIDoesNotMutate(t *testing.T) {
+	devs := make([]types.DeviceMapping, 1, 8)
+	devs[0] = types.DeviceMapping{Source: "/dev/x", Target: "/dev/x"}
+	a := &ComposeApp{Services: types.Services{"app": gpuSvc(true, func(s *types.ServiceConfig) { s.Devices = devs })}}
+	got := a.withGPU(cdiHost(hostWith(104)))
+	if !reflect.DeepEqual(a.Services["app"].Devices, devs) || !reflect.DeepEqual(devs[:3][1:], []types.DeviceMapping{{}, {}}) {
+		t.Fatal("original service or its backing array written")
+	}
+	if len(got.Services["app"].Devices) != 3 || len(got.Services["app"].Gpus) != 0 {
+		t.Fatalf("copy not derived: %+v", got.Services["app"])
+	}
+}
+
+// NVIDIACDI is read in the same probe run as the state and follows it through the cache: served
+// with it, kept with a kept ready, dropped when the state it went with is dropped.
+func TestCachedNvidiaStateCarriesTheCDIDevice(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	nvidia := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}}
+	probes := func(runtimes, devices []string, info error, hang <-chan struct{}) gpu.Probes {
+		p := readyProbes(nil, runtimes, info, hang)
+		p.Docker = func(context.Context) ([]string, []string, error) {
+			if hang != nil {
+				<-hang
+			}
+			return runtimes, devices, info
+		}
+		return p
+	}
+	cdi := []string{"nvidia.com/gpu=all"}
+	type answer struct {
+		state string
+		cdi   bool
+	}
+	ask := func(p gpu.Probes, now func() time.Time) answer {
+		s, c := cachedNvidia(context.Background(), nvidia, p, now)
+		return answer{s, c}
+	}
+	R, NC := gpu.NvidiaReady, gpu.NvidiaNotConfigured
+
+	t.Run("served, kept, then dropped", func(t *testing.T) {
+		resetNvidiaCache(t, 0)
+		clock := time.Unix(1000, 0)
+		now := func() time.Time { return clock }
+		if got := ask(probes(nil, cdi, nil, nil), now); got != (answer{R, true}) {
+			t.Fatalf("CDI listed: %+v", got)
+		}
+		clock = clock.Add(time.Second) // within the cache: the runtime-only answer is not asked
+		if got := ask(probes([]string{"nvidia"}, nil, nil, nil), now); got != (answer{R, true}) {
+			t.Fatalf("cached: %+v", got)
+		}
+		clock = clock.Add(61 * time.Second)
+		if got := ask(probes(nil, nil, errors.New("EOF"), nil), now); got != (answer{R, true}) {
+			t.Fatalf("Info fails, ready kept: %+v", got)
+		}
+		clock = clock.Add(61 * time.Second)
+		if got := ask(probes(nil, nil, errors.New("EOF"), nil), now); got != (answer{NC, false}) {
+			t.Fatalf("Info fails twice: %+v", got)
+		}
+		clock = clock.Add(61 * time.Second)
+		if got := ask(probes([]string{"nvidia"}, []string{"nvidia.com/gpu=0"}, nil, nil), now); got != (answer{R, false}) {
+			t.Fatalf("runtime only: %+v", got)
+		}
+	})
+
+	t.Run("deadline, then stuck", func(t *testing.T) {
+		resetNvidiaCache(t, 30*time.Millisecond)
+		var offset atomic.Int64
+		now := func() time.Time { return time.Unix(1000, 0).Add(time.Duration(offset.Load())) }
+		nvidiaProbeDeadline = 5 * time.Second
+		if got := ask(probes(nil, cdi, nil, nil), now); got != (answer{R, true}) {
+			t.Fatalf("CDI listed: %+v", got)
+		}
+		nvidiaProbeDeadline = 30 * time.Millisecond
+		offset.Add(int64(61 * time.Second))
+		release := make(chan struct{})
+		if got := ask(probes(nil, cdi, nil, release), now); got != (answer{R, true}) {
+			t.Fatalf("at the deadline, ready kept: %+v", got)
+		}
+		offset.Add(int64(61 * time.Second))
+		if got := ask(probes(nil, cdi, nil, release), now); got != (answer{NC, false}) {
+			t.Fatalf("stuck: %+v", got)
+		}
+		close(release)
+		waitProbeReturned(t)
+	})
+}
+
 func TestCachedNvidiaState(t *testing.T) {
 	resetNvidiaCache(t, 0)
 
@@ -961,6 +1112,11 @@ func TestGPUState(t *testing.T) {
 			HostConfig: &container.HostConfig{Resources: container.Resources{DeviceRequests: []container.DeviceRequest{{Capabilities: caps}}}},
 		}}
 	}
+	withCDI := func(running bool, ids ...string) *dockertypes.ContainerJSON {
+		c := withDRI(running)
+		c.HostConfig.DeviceRequests = []container.DeviceRequest{{Driver: "cdi", DeviceIDs: ids}}
+		return c
+	}
 	nvidia := gpu.Host{NVIDIA: gpu.NvidiaReady}
 	intelReady := nvidiaHost(gpu.NvidiaReady, 1)
 	nvidiaOnly := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}, NVIDIA: gpu.NvidiaReady}
@@ -995,6 +1151,13 @@ func TestGPUState(t *testing.T) {
 		"asks NVIDIA itself, /dev/dri, ready": {true, intelReady, dri, "active", true},
 		"asks NVIDIA itself, stopped":         {true, nvidiaOnly, stopped, "pending", true},
 		"does not ask, runs with a request":   {false, nvidia, withRequest(true, []string{"gpu"}), "off", false},
+		// the CDI form: a device request of driver cdi (with /dev/dri here: Intel and NVIDIA)
+		"/dev/dri and the CDI device, ready":    {true, cdiHost(hostWith(1)), withCDI(true, "nvidia.com/gpu=all"), "active", false},
+		"CDI device of one card, ready":         {true, cdiHost(hostWith(1)), withCDI(true, "other.com/x=1", "nvidia.com/gpu=0"), "active", false},
+		"CDI device of another brand, ready":    {true, cdiHost(hostWith(1)), withCDI(true, "amd.com/gpu=all"), "pending", false},
+		"the CDI device, not running":           {true, cdiHost(hostWith(1)), withCDI(false, "nvidia.com/gpu=all"), "pending", false},
+		"/dev/dri only, ready through CDI":      {true, cdiHost(hostWith(1)), dri, "pending", false},
+		"another brand's CDI, NVIDIA not ready": {true, hostWith(1), withCDI(true, "amd.com/gpu=all"), "active", false},
 	} {
 		if got := gpuState(tc.wanted, tc.asks, tc.host, tc.c); got != tc.want {
 			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)

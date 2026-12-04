@@ -196,3 +196,20 @@ func TestNvidiaState(t *testing.T) {
 		}
 	}
 }
+
+func TestHasCDIAll(t *testing.T) {
+	for _, tc := range []struct {
+		devices []string
+		want    bool
+	}{
+		{[]string{"nvidia.com/gpu=all"}, true},
+		{[]string{"docker.com/gpu=webgpu", "nvidia.com/gpu=0", "nvidia.com/gpu=all"}, true},
+		{[]string{"nvidia.com/gpu=0"}, false},
+		{[]string{"docker.com/gpu=webgpu"}, false},
+		{nil, false},
+	} {
+		if got := HasCDIAll(tc.devices); got != tc.want {
+			t.Errorf("HasCDIAll(%q) = %v, want %v", tc.devices, got, tc.want)
+		}
+	}
+}

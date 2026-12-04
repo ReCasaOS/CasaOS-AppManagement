@@ -34,7 +34,13 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	if !gpuWanted(s) {
 		return s
 	}
-	if host.NVIDIA == gpu.NvidiaReady && !asksNVIDIAItself(s) {
+	switch {
+	case host.NVIDIA != gpu.NvidiaReady || asksNVIDIAItself(s):
+	case host.NVIDIACDI:
+		// what the loader makes of `devices: [nvidia.com/gpu=all]`; compose sends it as a cdi device
+		// request, which Docker serves without the restart `gpus: all` needs
+		s.Devices = append(append(make([]types.DeviceMapping, 0, len(s.Devices)+1), s.Devices...), nvidiaCDIDevice)
+	default:
 		// what the loader makes of `gpus: all`; compose adds the gpu capability when it sends it
 		s.Gpus = append(make([]types.DeviceRequest, 0, len(s.Gpus)+1), s.Gpus...)
 		s.Gpus = append(s.Gpus, types.DeviceRequest{Count: -1})
@@ -76,10 +82,12 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	return s
 }
 
+var nvidiaCDIDevice = types.DeviceMapping{Source: gpu.NvidiaCDIAll, Target: gpu.NvidiaCDIAll, Permissions: "rwm"}
+
 // detectGPU reads the host's GPUs; a variable so tests can replace it.
 var detectGPU = func() gpu.Host {
 	h := gpu.Detect(gpu.SysPCI, gpu.DevDRI, gpu.FileGID)
-	h.NVIDIA = cachedNvidiaState(context.Background(), h, nvidiaProbes(), time.Now)
+	h.NVIDIA, h.NVIDIACDI = cachedNvidia(context.Background(), h, nvidiaProbes(), time.Now)
 	return h
 }
 
@@ -113,16 +121,27 @@ func (a *ComposeApp) withoutOurNVIDIA(ctx context.Context, project *codegen.Comp
 	return (*codegen.ComposeApp)(a.withGPU(host))
 }
 
-// addedNVIDIA reports whether project, derived from a, has a service with a device request a's
-// own file does not have.
+// addedNVIDIA reports whether project, derived from a, has a service with a device request or an
+// NVIDIA CDI device a's own file does not have.
 func (a *ComposeApp) addedNVIDIA(project *codegen.ComposeApp) bool {
 	for name, s := range project.Services {
-		if len(s.Gpus) > len(a.Services[name].Gpus) {
+		if len(s.Gpus) > len(a.Services[name].Gpus) || nvidiaCDIDevices(s) > nvidiaCDIDevices(a.Services[name]) {
 			return true
 		}
 	}
 	return false
 }
+
+func nvidiaCDIDevices(s types.ServiceConfig) (n int) {
+	for _, d := range s.Devices {
+		if isNvidiaCDI(d.Source) {
+			n++
+		}
+	}
+	return n
+}
+
+func isNvidiaCDI(name string) bool { return strings.HasPrefix(name, "nvidia.com/gpu") }
 
 // wantsGPU reports whether at least one service asks for the GPU.
 func (a *ComposeApp) wantsGPU() bool {
@@ -235,9 +254,9 @@ func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreat
 var GPUHost = func() gpu.Host { return detectGPU() }
 
 // gpuState is what one service has of the GPU: off if it does not ask. A running container is
-// active when it has a gpu device request, or when its file asks NVIDIA itself; one with /dev/dri
-// only is active too, unless the host's NVIDIA is ready: then a restart would add the card, and it
-// is pending. Else (no container, one not running, or one with neither) pending when the host can
+// active when it has a gpu device request or a cdi one for an NVIDIA device, or when its file asks
+// NVIDIA itself; one with /dev/dri only is active too, unless the host's NVIDIA is ready: then a
+// restart would add the card, and it is pending. Else (no container, one not running, or one with neither) pending when the host can
 // serve it, unavailable when not.
 func gpuState(wanted, asksNVIDIA bool, host gpu.Host, c *dockertypes.ContainerJSON) string {
 	if !wanted {
@@ -245,6 +264,9 @@ func gpuState(wanted, asksNVIDIA bool, host gpu.Host, c *dockertypes.ContainerJS
 	}
 	if c != nil && c.ContainerJSONBase != nil && c.State != nil && c.State.Running && c.HostConfig != nil {
 		for _, r := range c.HostConfig.DeviceRequests {
+			if r.Driver == "cdi" && slices.ContainsFunc(r.DeviceIDs, isNvidiaCDI) {
+				return "active"
+			}
 			for _, caps := range r.Capabilities {
 				if slices.Contains(caps, "gpu") {
 					return "active"
