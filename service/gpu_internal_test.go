@@ -217,3 +217,57 @@ func TestRestartPlainAppDoesNotStopOrCreate(t *testing.T) {
 		t.Fatalf("handled=%v err=%v calls=%v", handled, err, compose.calls)
 	}
 }
+
+func TestThroughCreateReloadsEveryComposeFile(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	dir := t.TempDir()
+	main := filepath.Join(dir, "docker-compose.yml")
+	override := filepath.Join(dir, "docker-compose.override.yml")
+	if err := os.WriteFile(main, []byte(`name: web
+services:
+  web:
+    image: alpine
+    x-casaos:
+      gpu: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(override, []byte(`services:
+  web:
+    environment:
+      DEBUG: "1"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, err := LoadComposeAppFromConfigFile("web", main+","+override)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	compose := &fakeCompose{}
+	if _, err := app.throughCreate(context.Background(), compose, false); err != nil {
+		t.Fatal(err)
+	}
+	web := compose.created.Services["web"]
+	if v := web.Environment["DEBUG"]; v == nil || *v != "1" {
+		t.Fatal("the override must reach Create")
+	}
+	if len(web.Devices) != 1 || web.Devices[0].Source != gpu.DevDRI {
+		t.Fatal("Create must run with /dev/dri")
+	}
+}
+
+func TestThroughCreateUnconfirmedStartIsNotAFailure(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	compose := &fakeCompose{startBlocks: true}
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, false)
+	if !handled || err != nil {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+}

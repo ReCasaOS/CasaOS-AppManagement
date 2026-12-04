@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
@@ -110,7 +111,7 @@ func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreat
 		return true, errors.New("compose app has no compose file to reload")
 	}
 
-	reloaded, err := LoadComposeAppFromConfigFile(a.Name, a.ComposeFiles[0])
+	reloaded, err := LoadComposeAppFromConfigFile(a.Name, strings.Join(a.ComposeFiles, ","))
 	if err != nil {
 		return true, err
 	}
@@ -121,5 +122,10 @@ func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreat
 		}
 	}
 
-	return true, reloaded.upWithCheckRequire(ctx, service, false)
+	// A wait that only ran out of time, or a one-shot container that exited 0, is not a failed
+	// start (a plain Restart reports success there); same filter as git_runtime's Start.
+	if err := reloaded.upWithCheckRequire(ctx, service, false); err != nil && !errors.Is(err, errUpNotConfirmed) {
+		return true, err
+	}
+	return true, nil
 }

@@ -21,6 +21,7 @@ type fakeCompose struct {
 	startOptions api.StartOptions
 	created      *types.Project
 	calls        []string
+	startBlocks  bool // Start waits for ctx, as a wait that never confirms
 }
 
 func (f *fakeCompose) Create(_ context.Context, project *types.Project, _ api.CreateOptions) error {
@@ -34,9 +35,13 @@ func (f *fakeCompose) Stop(context.Context, string, api.StopOptions) error {
 	return nil
 }
 
-func (f *fakeCompose) Start(_ context.Context, _ string, options api.StartOptions) error {
+func (f *fakeCompose) Start(ctx context.Context, _ string, options api.StartOptions) error {
 	f.startCalled = true
 	f.calls = append(f.calls, "start")
+	if f.startBlocks {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	f.startOptions = options
 	return f.startErr
 }
