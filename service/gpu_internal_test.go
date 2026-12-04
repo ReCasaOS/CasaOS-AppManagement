@@ -545,6 +545,50 @@ func TestCachedNvidiaStateKeepsReadyOverAProbeThatCouldNotAnswer(t *testing.T) {
 	}
 }
 
+// An nvidia-smi killed by its own timeout (under the overall deadline) is asked again after a
+// minute, not on every read; one that exits with an error after the usual 5 s.
+func TestCachedNvidiaStateAHungNvidiaSMIIsAskedOnceAMinute(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	nvidia := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}}
+	for name, tc := range map[string]struct {
+		smi       error
+		before    bool // the previous answer was ready
+		want      string
+		keptUntil time.Duration
+	}{
+		"nvidia-smi timeout":               {context.DeadlineExceeded, false, gpu.NvidiaNoDriver, 60 * time.Second},
+		"nvidia-smi exits 1":               {errors.New("exit status 1"), false, gpu.NvidiaNoDriver, 5 * time.Second},
+		"ready, then a nvidia-smi timeout": {context.DeadlineExceeded, true, gpu.NvidiaReady, 60 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetNvidiaCache(t, 0)
+			var offset time.Duration
+			now := func() time.Time { return time.Unix(1000, 0).Add(offset) }
+			probes := 0
+			p := readyProbes(tc.smi, []string{"nvidia"}, nil, nil)
+			smi := p.SMI
+			p.SMI = func(ctx context.Context) error { probes++; return smi(ctx) }
+			if tc.before {
+				cachedNvidiaState(context.Background(), nvidia, readyProbes(nil, []string{"nvidia"}, nil, nil), now)
+				offset += 5 * time.Second // past the ready answer's cache
+			}
+			start := offset
+			for ; offset-start < tc.keptUntil; offset += 5 * time.Second {
+				if got := cachedNvidiaState(context.Background(), nvidia, p, now); got != tc.want {
+					t.Fatalf("at +%s: state = %q, want %q", offset-start, got, tc.want)
+				}
+			}
+			if probes != 1 {
+				t.Fatalf("%d probes within %s, want 1", probes, tc.keptUntil)
+			}
+			cachedNvidiaState(context.Background(), nvidia, p, now)
+			if probes != 2 {
+				t.Fatalf("not asked again at +%s: %d probes", offset-start, probes)
+			}
+		})
+	}
+}
+
 func TestCachedNvidiaStateConcurrentCallersShareOneProbe(t *testing.T) {
 	resetNvidiaCache(t, 5*time.Second)
 	release := make(chan struct{})
