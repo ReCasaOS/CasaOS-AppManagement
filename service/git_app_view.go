@@ -324,6 +324,7 @@ type gitComposeService struct {
 	Pid         string `yaml:"pid"`
 	CapAdd      []any  `yaml:"cap_add"`
 	Devices     []any  `yaml:"devices"`
+	XCasaOS     any    `yaml:"x-casaos"` // any: a string or a list there must not fail the review
 }
 
 // gitComposeSummary is what the compose files at root will run.
@@ -398,6 +399,16 @@ func (s *gitComposeService) override(o gitComposeService) {
 	s.Volumes = append(s.Volumes, o.Volumes...)
 	s.CapAdd = append(s.CapAdd, o.CapAdd...)
 	s.Devices = append(s.Devices, o.Devices...)
+	if over, ok := o.XCasaOS.(map[string]any); ok && len(over) > 0 {
+		base, ok := s.XCasaOS.(map[string]any)
+		if !ok {
+			base = map[string]any{}
+		}
+		for k, v := range over {
+			base[k] = v
+		}
+		s.XCasaOS = base
+	}
 }
 
 func (s *gitComposeService) view(name string) GitComposeServiceView {
@@ -434,6 +445,9 @@ func (s *gitComposeService) view(name string) GitComposeServiceView {
 	}
 	if len(s.Devices) > 0 {
 		view.Sensitive = append(view.Sensitive, "devices")
+	}
+	if x, _ := s.XCasaOS.(map[string]any); x[common.ComposeExtensionPropertyNameGPU] == true {
+		view.Sensitive = append(view.Sensitive, "gpu")
 	}
 	if socket {
 		view.Sensitive = append(view.Sensitive, "docker_socket")

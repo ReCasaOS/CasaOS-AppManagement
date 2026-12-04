@@ -1,0 +1,436 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"github.com/compose-spec/compose-go/v2/types"
+	dockertypes "github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
+)
+
+func gpuSvc(want bool, mod func(*types.ServiceConfig)) types.ServiceConfig {
+	s := types.ServiceConfig{Name: "app", Extensions: types.Extensions{}}
+	if want {
+		s.Extensions["x-casaos"] = map[string]interface{}{"gpu": true}
+	}
+	if mod != nil {
+		mod(&s)
+	}
+	return s
+}
+
+func hostWith(gids ...int) gpu.Host {
+	var h gpu.Host
+	for _, g := range gids {
+		h.RenderNodes = append(h.RenderNodes, gpu.RenderNode{Path: "/dev/dri/renderD128", GID: g})
+	}
+	return h
+}
+
+func TestWithGPU(t *testing.T) {
+	dri := types.DeviceMapping{Source: "/dev/dri", Target: "/dev/dri", Permissions: "rwm"}
+	tests := []struct {
+		name        string
+		svc         types.ServiceConfig
+		host        gpu.Host
+		wantSame    bool
+		wantDevices []types.DeviceMapping
+		wantGroups  []string
+	}{
+		{name: "off, usable host", svc: gpuSvc(false, nil), host: hostWith(104), wantSame: true},
+		{name: "on, empty host", svc: gpuSvc(true, nil), host: gpu.Host{}, wantSame: true},
+		{name: "on, one node", svc: gpuSvc(true, nil), host: hostWith(104),
+			wantDevices: []types.DeviceMapping{dri}, wantGroups: []string{"104"}},
+		{name: "dri already there", host: hostWith(104),
+			svc: gpuSvc(true, func(s *types.ServiceConfig) {
+				s.Devices = []types.DeviceMapping{{Source: "/dev/dri", Target: "/dev/dri"}}
+			}),
+			wantDevices: []types.DeviceMapping{{Source: "/dev/dri", Target: "/dev/dri"}}, wantGroups: []string{"104"}},
+		{name: "render node only", host: hostWith(104),
+			svc: gpuSvc(true, func(s *types.ServiceConfig) {
+				s.Devices = []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/dri/renderD128"}}
+			}),
+			wantDevices: []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/dri/renderD128"}, dri},
+			wantGroups:  []string{"104"}},
+		{name: "groups merged", host: hostWith(104, 44),
+			svc: gpuSvc(true, func(s *types.ServiceConfig) {
+				s.GroupAdd = []string{"render", "104"}
+			}),
+			wantDevices: []types.DeviceMapping{dri}, wantGroups: []string{"render", "104", "44"}},
+		{name: "bad gids", svc: gpuSvc(true, nil), host: hostWith(-1, 0),
+			wantDevices: []types.DeviceMapping{dri}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := withGPU(tc.svc, tc.host)
+			if tc.wantSame {
+				if !reflect.DeepEqual(got, tc.svc) {
+					t.Fatalf("service changed: %+v", got)
+				}
+				return
+			}
+			if !reflect.DeepEqual(got.Devices, tc.wantDevices) {
+				t.Errorf("devices = %+v, want %+v", got.Devices, tc.wantDevices)
+			}
+			if !slices.Equal(got.GroupAdd, tc.wantGroups) {
+				t.Errorf("group_add = %v, want %v", got.GroupAdd, tc.wantGroups)
+			}
+		})
+	}
+}
+
+// The derived device must be what compose-go makes of the same line written in a file, since
+// compose passes it to the daemon as is: an empty Permissions gives the node without cgroup access.
+func TestDerivedDeviceIsTheOneAFileWouldGive(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "docker-compose.yml")
+	if err := os.WriteFile(f, []byte(`name: web
+services:
+  web:
+    image: alpine
+    devices:
+      - /dev/dri:/dev/dri
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	written, err := LoadComposeAppFromConfigFile("web", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived := withGPU(gpuSvc(true, nil), hostWith(104))
+	if !reflect.DeepEqual(derived.Devices, written.Services["web"].Devices) {
+		t.Fatalf("derived %+v, a file gives %+v", derived.Devices, written.Services["web"].Devices)
+	}
+}
+
+func TestGPUWanted(t *testing.T) {
+	ext := func(v interface{}) types.ServiceConfig {
+		return types.ServiceConfig{Extensions: types.Extensions{"x-casaos": v}}
+	}
+	tests := map[string]struct {
+		s    types.ServiceConfig
+		want bool
+	}{
+		"true":         {ext(map[string]interface{}{"gpu": true}), true},
+		"string true":  {ext(map[string]interface{}{"gpu": "true"}), false},
+		"one":          {ext(map[string]interface{}{"gpu": 1}), false},
+		"list":         {ext(map[string]interface{}{"gpu": []interface{}{true}}), false},
+		"false":        {ext(map[string]interface{}{"gpu": false}), false},
+		"x-casaos str": {ext("x"), false},
+		"x-casaos nil": {ext(nil), false},
+		"no x-casaos":  {types.ServiceConfig{}, false},
+		"no gpu key":   {ext(map[string]interface{}{"title": "t"}), false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := gpuWanted(tc.s); got != tc.want {
+				t.Errorf("gpuWanted = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWithGPUDoesNotMutate(t *testing.T) {
+	devs := make([]types.DeviceMapping, 1, 8)
+	devs[0] = types.DeviceMapping{Source: "/dev/x", Target: "/dev/x"}
+	groups := make([]string, 1, 8)
+	groups[0] = "render"
+	svc := gpuSvc(true, func(s *types.ServiceConfig) { s.Devices = devs; s.GroupAdd = groups })
+	a := &ComposeApp{Services: types.Services{"app": svc}}
+
+	got := a.withGPU(hostWith(104))
+	if got == a {
+		t.Fatal("expected a copy")
+	}
+	if !reflect.DeepEqual(a.Services["app"].Devices, devs) || !reflect.DeepEqual(a.Services["app"].GroupAdd, groups) {
+		t.Fatal("original service mutated")
+	}
+	if !reflect.DeepEqual(devs[:2][1], types.DeviceMapping{}) || groups[:2][1] != "" {
+		t.Fatal("backing array written")
+	}
+	if len(got.Services["app"].Devices) != 2 || len(got.Services["app"].GroupAdd) != 2 {
+		t.Fatalf("copy not derived: %+v", got.Services["app"])
+	}
+
+	b := &ComposeApp{Services: types.Services{"app": gpuSvc(false, nil)}}
+	if b.wantsGPU() || b.withGPU(hostWith(104)) != b {
+		t.Fatal("no requester: want same pointer")
+	}
+	if a.withGPU(gpu.Host{}) != a {
+		t.Fatal("unusable host: want same pointer")
+	}
+}
+
+// appOnDisk writes a one-service compose file and loads it back, as Start and Restart do.
+func appOnDisk(t *testing.T, gpuIntent bool) *ComposeApp {
+	t.Helper()
+	y := `name: web
+services:
+  web:
+    image: alpine
+`
+	if gpuIntent {
+		y += `    x-casaos:
+      gpu: true
+`
+	}
+	f := filepath.Join(t.TempDir(), "docker-compose.yml")
+	if err := os.WriteFile(f, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, err := LoadComposeAppFromConfigFile("web", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.ComposeFiles = []string{f}
+	return app
+}
+
+func TestStartGPUAppGoesThroughCreate(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	compose := &fakeCompose{}
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, false)
+	if err != nil || !handled {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	if compose.created == nil || compose.created.Services["web"].Devices[0].Source != gpu.DevDRI {
+		t.Fatal("Create must run with /dev/dri")
+	}
+	if !reflect.DeepEqual(compose.calls, []string{"create", "start"}) {
+		t.Fatalf("calls: %v", compose.calls)
+	}
+}
+
+func TestStartPlainAppDoesNotCreate(t *testing.T) {
+	compose := &fakeCompose{}
+	handled, err := appOnDisk(t, false).throughCreate(context.Background(), compose, false)
+	if err != nil || handled || len(compose.calls) != 0 {
+		t.Fatalf("handled=%v err=%v calls=%v", handled, err, compose.calls)
+	}
+}
+
+func TestRestartGPUAppStopsThenCreates(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	compose := &fakeCompose{}
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, true)
+	if err != nil || !handled {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	if compose.created.Services["web"].Devices[0].Source != gpu.DevDRI {
+		t.Fatal("Create must run with /dev/dri")
+	}
+	if !reflect.DeepEqual(compose.calls, []string{"stop", "create", "start"}) {
+		t.Fatalf("calls: %v", compose.calls)
+	}
+}
+
+func TestRestartPlainAppDoesNotStopOrCreate(t *testing.T) {
+	compose := &fakeCompose{}
+	handled, err := appOnDisk(t, false).throughCreate(context.Background(), compose, true)
+	if err != nil || handled || len(compose.calls) != 0 {
+		t.Fatalf("handled=%v err=%v calls=%v", handled, err, compose.calls)
+	}
+}
+
+func TestThroughCreateReloadsEveryComposeFile(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	dir := t.TempDir()
+	main := filepath.Join(dir, "docker-compose.yml")
+	override := filepath.Join(dir, "docker-compose.override.yml")
+	if err := os.WriteFile(main, []byte(`name: web
+services:
+  web:
+    image: alpine
+    x-casaos:
+      gpu: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(override, []byte(`services:
+  web:
+    environment:
+      DEBUG: "1"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, err := LoadComposeAppFromConfigFile("web", main+","+override)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	compose := &fakeCompose{}
+	if _, err := app.throughCreate(context.Background(), compose, false); err != nil {
+		t.Fatal(err)
+	}
+	web := compose.created.Services["web"]
+	if v := web.Environment["DEBUG"]; v == nil || *v != "1" {
+		t.Fatal("the override must reach Create")
+	}
+	if len(web.Devices) != 1 || web.Devices[0].Source != gpu.DevDRI {
+		t.Fatal("Create must run with /dev/dri")
+	}
+}
+
+// A plain Start reports a start that did not confirm, a plain Restart does not wait for one:
+// the re-create path answers as each of them would.
+func TestThroughCreateUnconfirmedStart(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), &fakeCompose{startBlocks: true}, false)
+	if !handled || !errors.Is(err, errUpNotConfirmed) {
+		t.Fatalf("Start: handled=%v err=%v, want the unconfirmed start reported", handled, err)
+	}
+	handled, err = appOnDisk(t, true).throughCreate(context.Background(), &fakeCompose{startBlocks: true}, true)
+	if !handled || err != nil {
+		t.Fatalf("Restart: handled=%v err=%v, want success", handled, err)
+	}
+}
+
+// A re-create that failed before compose created the containers falls back to the plain
+// Start/Restart (handled false, no error): the switch must never keep an app from starting.
+func TestThroughCreateFallsBackBeforeTheContainersExist(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	unreadable := appOnDisk(t, true)
+	unreadable.ComposeFiles = []string{filepath.Join(t.TempDir(), "gone.yml")}
+	noFile := appOnDisk(t, true)
+	noFile.ComposeFiles = nil
+
+	for name, tc := range map[string]struct {
+		app       *ComposeApp
+		compose   *fakeCompose
+		stopFirst bool
+		calls     []string
+	}{
+		"start, create fails":    {appOnDisk(t, true), &fakeCompose{createErr: errors.New("pull: offline")}, false, []string{"create"}},
+		"restart, create fails":  {appOnDisk(t, true), &fakeCompose{createErr: errors.New("pull: offline")}, true, []string{"stop", "create"}},
+		"start, file unreadable": {unreadable, &fakeCompose{}, false, nil},
+		"restart, no file":       {noFile, &fakeCompose{}, true, nil},
+	} {
+		handled, err := tc.app.throughCreate(context.Background(), tc.compose, tc.stopFirst)
+		if handled || err != nil {
+			t.Errorf("%s: handled=%v err=%v, want the plain path", name, handled, err)
+		}
+		if !slices.Equal(tc.compose.calls, tc.calls) {
+			t.Errorf("%s: calls %v, want %v", name, tc.compose.calls, tc.calls)
+		}
+	}
+}
+
+// Once the containers are created from the new definition, a failed start is the app's own
+// failure: no second start behind it.
+func TestThroughCreateReportsAFailedStartAfterCreate(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	failed := errors.New("container exited (1)")
+	compose := &fakeCompose{startErr: failed}
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, false)
+	if !handled || !errors.Is(err, failed) {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+}
+
+func TestGPUState(t *testing.T) {
+	withDRI := func(running bool) *dockertypes.ContainerJSON {
+		return &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+			State: &dockertypes.ContainerState{Running: running},
+			HostConfig: &container.HostConfig{
+				Resources: container.Resources{Devices: []container.DeviceMapping{{PathOnHost: "/dev/dri"}}},
+			},
+		}}
+	}
+	dri, stopped := withDRI(true), withDRI(false)
+	plain := &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+		State: &dockertypes.ContainerState{Running: true}, HostConfig: &container.HostConfig{},
+	}}
+
+	for name, tc := range map[string]struct {
+		wanted bool
+		host   gpu.Host
+		c      *dockertypes.ContainerJSON
+		want   string
+	}{
+		"does not ask":                       {false, hostWith(1), dri, "off"},
+		"container has /dev/dri":             {true, hostWith(1), dri, "active"},
+		"has it though the host lost it":     {true, gpu.Host{}, dri, "active"},
+		"asks, no container, host usable":    {true, hostWith(1), nil, "pending"},
+		"asks, container without the device": {true, hostWith(1), plain, "pending"},
+		"asks, no host-config at all":        {true, hostWith(1), &dockertypes.ContainerJSON{}, "pending"},
+		"asks, host cannot serve":            {true, gpu.Host{}, nil, "unavailable"},
+		"device but not running, usable":     {true, hostWith(1), stopped, "pending"},
+		"device but not running, host lost":  {true, gpu.Host{}, stopped, "unavailable"},
+		"device, no state at all":            {true, hostWith(1), &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: dri.HostConfig}}, "pending"},
+	} {
+		if got := gpuState(tc.wanted, tc.host, tc.c); got != tc.want {
+			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestGPUServiceStatesListsEveryService(t *testing.T) {
+	old := GPUInspectServices
+	t.Cleanup(func() { GPUInspectServices = old })
+	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		dri := func(running bool) dockertypes.ContainerJSON {
+			return dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+				State: &dockertypes.ContainerState{Running: running},
+				HostConfig: &container.HostConfig{
+					Resources: container.Resources{Devices: []container.DeviceMapping{{PathOnHost: "/dev/dri"}}},
+				},
+			}}
+		}
+		// several containers: active as soon as a running one has the device
+		return map[string][]dockertypes.ContainerJSON{"gpu": {dri(false), dri(true)}, "later": {dri(false)}}, nil
+	}
+	app := &ComposeApp{Services: types.Services{"gpu": gpuSvc(true, nil), "later": gpuSvc(true, nil), "plain": gpuSvc(false, nil)}}
+
+	got := GPUServiceStates(context.Background(), app, hostWith(1))
+	if want := map[string]string{"gpu": "active", "later": "pending", "plain": "off"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("states = %v, want %v", got, want)
+	}
+
+	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		t.Fatal("Docker must not be asked for an app that does not ask for the GPU")
+		return nil, nil
+	}
+	GPUServiceStates(context.Background(), &ComposeApp{Services: types.Services{"p": gpuSvc(false, nil)}}, hostWith(1))
+}
+
+func TestGPUServiceStatesSurvivesADockerError(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	old := GPUInspectServices
+	t.Cleanup(func() { GPUInspectServices = old })
+	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		return nil, errors.New("docker is down")
+	}
+	app := &ComposeApp{Services: types.Services{"gpu": gpuSvc(true, nil), "plain": gpuSvc(false, nil)}}
+
+	if got, want := GPUServiceStates(context.Background(), app, hostWith(1)), map[string]string{"gpu": "pending", "plain": "off"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("usable host: %v, want %v", got, want)
+	}
+	if got := GPUServiceStates(context.Background(), app, gpu.Host{}); got["gpu"] != "unavailable" {
+		t.Errorf("unusable host: %v", got)
+	}
+}

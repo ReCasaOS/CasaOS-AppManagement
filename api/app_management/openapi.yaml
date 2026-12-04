@@ -3276,6 +3276,29 @@ paths:
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
+  /gpu:
+    get:
+      summary: The host's graphics cards, and what an app's services have of them
+      description: Owner only. With `app`, every service of that app is listed under `services`.
+      operationId: getGPU
+      tags:
+        - Compose methods
+      parameters:
+        - name: app
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/GPUOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
   /before-update/{app}:
     get:
       summary: The copy of an app taken before its last update, and room for the next one
@@ -4058,6 +4081,17 @@ components:
               - properties:
                   data:
                     $ref: "#/components/schemas/UpdateChecks"
+
+    GPUOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    $ref: "#/components/schemas/GPU"
 
     VisibilityOK:
       description: OK
@@ -5015,6 +5049,51 @@ components:
         on:
           type: boolean
           description: Whether the app's updates take no copy of its data.
+
+    GPUCard:
+      type: object
+      required: [vendor, name, driver]
+      properties:
+        vendor:
+          type: string
+          description: intel, amd, nvidia or other.
+        name:
+          type: string
+        driver:
+          type: string
+          description: The bound driver, empty if none.
+
+    GPUServiceState:
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [off, active, pending, unavailable]
+          description: |
+            `off`: the service does not ask for the GPU. `active`: its container has /dev/dri.
+            `pending`: it asks, the host can serve it, the container does not have it yet.
+            `unavailable`: it asks, the host cannot serve it.
+
+    GPU:
+      type: object
+      required: [cards, usable]
+      properties:
+        cards:
+          type: array
+          items:
+            $ref: "#/components/schemas/GPUCard"
+        usable:
+          type: boolean
+        reason:
+          type: string
+          enum: [no_card, nvidia_not_supported, no_render_node]
+          description: Why the host cannot serve the GPU; absent when it can.
+        services:
+          type: object
+          description: Present only when `app` is given, keyed by service name.
+          additionalProperties:
+            $ref: "#/components/schemas/GPUServiceState"
 
     UpdateChecks:
       type: object
@@ -7301,8 +7380,8 @@ components:
           type: array
           description: |
             Options that give the service power over the host, only these values: `privileged`,
-            `network_mode_host`, `pid_host`, `cap_add`, `devices`, `docker_socket` (a bind of the
-            Docker socket).
+            `network_mode_host`, `pid_host`, `cap_add`, `devices`, `gpu` (the service asks for the
+            host's GPU), `docker_socket` (a bind of the Docker socket).
           items:
             type: string
           example:

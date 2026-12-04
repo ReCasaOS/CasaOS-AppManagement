@@ -902,7 +902,8 @@ func (a *ComposeApp) up(ctx context.Context, service composeCreateStarter, remov
 	// No deadline of our own here: the pull that precedes an apply has none either, and
 	// Create's own work is bounded by ctx. UpWaitTimeout is the wait for an app to
 	// report itself running or healthy AFTER it is started, which is what it says.
-	if err := service.Create(ctx, (*codegen.ComposeApp)(a), api.CreateOptions{
+	project := a.forCompose()
+	if err := service.Create(ctx, project, api.CreateOptions{
 		RemoveOrphans: removeOrphans,
 	}); err != nil {
 		logger.Error("failed to create compose app", zap.Error(err), zap.String("name", a.Name))
@@ -916,7 +917,7 @@ func (a *ComposeApp) up(ctx context.Context, service composeCreateStarter, remov
 		// the containers' labels, which carry no post_start or pre_start hook, so a container
 		// CasaOS created never ran its hooks. Every service has its containers here: they were
 		// just created.
-		return service.Start(ctx, a.Name, api.StartOptions{Project: (*codegen.ComposeApp)(a), Wait: true})
+		return service.Start(ctx, a.Name, api.StartOptions{Project: project, Wait: true})
 	}, a.everyContainerSettled); err != nil {
 		logger.Error("failed to start original compose app", zap.Error(err), zap.String("name", a.Name))
 		return err
@@ -1228,7 +1229,7 @@ func keepNewDefinition(err error) bool {
 
 func (a *ComposeApp) Create(ctx context.Context, options api.CreateOptions, service composeCreateStarter) error {
 	a.injectEnvVariableToComposeApp()
-	return service.Create(ctx, (*codegen.ComposeApp)(a), api.CreateOptions{})
+	return service.Create(ctx, a.forCompose(), api.CreateOptions{})
 }
 
 func (a *ComposeApp) PullAndInstall(ctx context.Context) error {
@@ -1302,7 +1303,8 @@ func (a *ComposeApp) PullAndInstall(ctx context.Context) error {
 		// With the project, not only its name. Given none, compose rebuilds the project from
 		// the containers' labels, which carry no post_start or pre_start hook, so a container
 		// CasaOS created never ran its hooks. Every service has its containers here: they were
-		// just created.
+		// just created. Not forCompose: Start reads the project for order and hooks only, devices
+		// were fixed when the containers were created.
 		return service.Start(ctx, a.Name, api.StartOptions{Project: (*codegen.ComposeApp)(a), Wait: true})
 	}, a.everyContainerSettled); err != nil {
 		go PublishEventWrapper(ctx, common.EventTypeContainerStartError, map[string]string{
@@ -1578,9 +1580,13 @@ func (a *ComposeApp) SetStatus(ctx context.Context, status codegen.RequestCompos
 				time.Sleep(2 * time.Second)
 			}
 
-			if err := waitForApp(ctx, a.Name, func(ctx context.Context) error {
-				return service.Start(ctx, a.Name, api.StartOptions{Wait: true})
-			}, a.everyContainerSettled); err != nil {
+			handled, err := a.throughCreate(ctx, service, false)
+			if !handled {
+				err = waitForApp(ctx, a.Name, func(ctx context.Context) error {
+					return service.Start(ctx, a.Name, api.StartOptions{Wait: true})
+				}, a.everyContainerSettled)
+			}
+			if err != nil {
 				go PublishEventWrapper(ctx, common.EventTypeAppStartError, map[string]string{
 					common.PropertyTypeMessage.Name: err.Error(),
 				})
@@ -1613,7 +1619,11 @@ func (a *ComposeApp) SetStatus(ctx context.Context, status codegen.RequestCompos
 
 			clearAppStopped(a.Name)
 
-			if err := service.Restart(ctx, a.Name, api.RestartOptions{}); err != nil {
+			handled, err := a.throughCreate(ctx, service, true)
+			if !handled {
+				err = service.Restart(ctx, a.Name, api.RestartOptions{})
+			}
+			if err != nil {
 				go PublishEventWrapper(ctx, common.EventTypeAppRestartError, map[string]string{
 					common.PropertyTypeMessage.Name: err.Error(),
 				})

@@ -132,6 +132,7 @@ func main() {
 		// ready when docker first tried to start them at boot
 		if _, err := crontab.AddFunc("@every 15s", func() {
 			service.MyService.Compose().RecoverAppsWaitingForStorage(ctx)
+			service.MyService.Compose().RecoverGPUApps(ctx)
 		}); err != nil {
 			panic(err)
 		}

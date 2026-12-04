@@ -12,6 +12,7 @@ const (
 	ComposeExtensionPropertyNameStoreAppID     = "store_app_id"
 	ComposeExtensionPropertyNameTitle          = "title"
 	ComposeExtensionPropertyNameIsUncontrolled = "is_uncontrolled"
+	ComposeExtensionPropertyNameGPU            = "gpu"
 
 	ComposeYAMLFileName = "docker-compose.yml"
 

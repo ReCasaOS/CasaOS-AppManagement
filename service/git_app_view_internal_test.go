@@ -88,6 +88,35 @@ func TestTheComposeReviewShowsTheFilesAsWrittenAndWhatIsSensitive(t *testing.T) 
 	})
 }
 
+func TestTheComposeReviewFlagsAServiceThatAsksForTheGPU(t *testing.T) {
+	root := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(root, "compose.yaml"), []byte(`services:
+  plex:
+    image: plex
+    x-casaos:
+      gpu: true
+  plain:
+    image: nginx
+    x-casaos:
+      gpu: false
+`), 0o644))
+	assert.NilError(t, os.WriteFile(filepath.Join(root, "compose.override.yaml"), []byte(`services:
+  plain:
+    x-casaos:
+      gpu: true
+`), 0o644))
+
+	summary, err := gitComposeSummary(root)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, summary.Services[0].Sensitive, []string{"gpu"}) // plain, asked by the override
+	assert.DeepEqual(t, summary.Services[1].Sensitive, []string{"gpu"}) // plex
+
+	assert.NilError(t, os.Remove(filepath.Join(root, "compose.override.yaml")))
+	summary, err = gitComposeSummary(root)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, summary.Services[0].Sensitive, []string{})
+}
+
 // The view is the API's `GitApp`: the fields the dashboard reads, null where the contract
 // says null, and the secrets never.
 func TestTheViewOfAGitAppIsTheContract(t *testing.T) {
@@ -192,4 +221,28 @@ func TestAGitAppWithoutContainersIsStillInTheGrid(t *testing.T) {
 	assert.DeepEqual(t, *items[0].Title, map[string]string{"en_us": "jarvis"})
 	assert.Equal(t, *items[0].Status, "")
 	assert.DeepEqual(t, items[0].Git, &codegen.GitAppGrid{State: "failed", Deployed: false})
+}
+
+// x-casaos that is not a table was ignored by the review before it read gpu; it still is.
+func TestTheComposeReviewIgnoresAnXCasaOSThatIsNotATable(t *testing.T) {
+	root := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(root, "compose.yaml"), []byte(`services:
+  odd:
+    image: nginx
+    x-casaos: just a note
+  listed:
+    image: nginx
+    x-casaos: [gpu]
+`), 0o644))
+	assert.NilError(t, os.WriteFile(filepath.Join(root, "compose.override.yaml"), []byte(`services:
+  odd:
+    x-casaos: [another]
+`), 0o644))
+
+	summary, err := gitComposeSummary(root)
+	assert.NilError(t, err)
+	assert.Equal(t, len(summary.Services), 2)
+	for _, s := range summary.Services {
+		assert.DeepEqual(t, s.Sensitive, []string{})
+	}
 }
