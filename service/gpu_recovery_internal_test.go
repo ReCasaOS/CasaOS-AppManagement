@@ -211,3 +211,12 @@ func TestGPUPassNeverRunsInsideStorageLoop(t *testing.T) {
 		t.Fatalf("no app may be started again afterwards, got %d starts", starts)
 	}
 }
+
+func TestRecoverGPUAppsLeavesAppCreatedWithoutAReservedCard(t *testing.T) {
+	stubDetectGPU(t, onlyCardReserved)
+	starts := fakeRecovery(t, recoveryApp(true), "web", inspected(true, ""))
+	storageDoneService().RecoverGPUApps(context.Background())
+	if *starts != 0 {
+		t.Fatalf("an app running without the reserved card must be left alone, got %d Start", *starts)
+	}
+}

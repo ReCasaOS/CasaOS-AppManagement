@@ -5150,6 +5150,11 @@ components:
         driver:
           type: string
           description: The bound driver, empty if none.
+        reserved:
+          type: boolean
+          description: |
+            The card is kept for virtual machines (listed by the VM module, or bound to `vfio-pci`).
+            Apps are never given it, and it does not count towards `usable`.
 
     GPUServiceState:
       type: object
@@ -5186,10 +5191,10 @@ components:
           type: boolean
         reason:
           type: string
-          enum: [no_card, nvidia_not_supported, nvidia_no_driver, nvidia_no_toolkit, nvidia_not_configured, no_render_node]
+          enum: [no_card, reserved_for_vms, nvidia_not_supported, nvidia_no_driver, nvidia_no_toolkit, nvidia_not_configured, no_render_node]
           description: |
-            Why the host cannot serve the GPU; absent when it can. `nvidia_not_supported` is no longer
-            sent; older interfaces still read it.
+            Why the host cannot serve the GPU; absent when it can. `reserved_for_vms`: every card is
+            kept for virtual machines. `nvidia_not_supported` is no longer sent; older interfaces still read it.
         nvidia:
           $ref: "#/components/schemas/GPUNvidia"
         services:

@@ -1232,3 +1232,24 @@ func TestGPUServiceStatesSurvivesADockerError(t *testing.T) {
 		t.Errorf("unusable host: %v", got)
 	}
 }
+
+// onlyCardReserved is the host the VM module leaves: its single card is kept for a virtual machine.
+func onlyCardReserved() gpu.Host {
+	return gpu.Host{Reserved: []gpu.Card{{Vendor: "amd", Address: "0000:01:00.0", Reserved: true}}}
+}
+
+func TestAppWantingAReservedCardStartsWithoutIt(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, onlyCardReserved)
+
+	compose := &fakeCompose{}
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, false)
+	if err != nil || !handled {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	got := compose.created.Services["web"]
+	if len(got.Devices) != 0 || len(got.GroupAdd) != 0 || len(got.Gpus) != 0 {
+		t.Fatalf("no device, group or NVIDIA request for a reserved card, got %+v %v %v", got.Devices, got.GroupAdd, got.Gpus)
+	}
+}

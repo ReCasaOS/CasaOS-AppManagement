@@ -3,6 +3,7 @@ package v2
 import (
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
@@ -22,9 +23,9 @@ func (a *AppManagement) GetGPU(ctx echo.Context, params codegen.GetGPUParams) er
 	}
 
 	host := service.GPUHost()
-	data := codegen.GPU{Cards: make([]codegen.GPUCard, 0, len(host.Cards)), Usable: host.Usable()}
-	for _, c := range host.Cards {
-		data.Cards = append(data.Cards, codegen.GPUCard{Vendor: c.Vendor, Name: c.Name, Driver: c.Driver})
+	data := codegen.GPU{Cards: make([]codegen.GPUCard, 0, len(host.Cards)+len(host.Reserved)), Usable: host.Usable()}
+	for _, c := range slices.Concat(host.Cards, host.Reserved) {
+		data.Cards = append(data.Cards, codegen.GPUCard{Vendor: c.Vendor, Name: c.Name, Driver: c.Driver, Reserved: &c.Reserved})
 	}
 	if reason := host.Reason(); reason != "" {
 		r := codegen.GPUReason(reason)

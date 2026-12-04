@@ -52,9 +52,9 @@ func TestDetectIntel(t *testing.T) {
 	node := addNode(t, dri, "renderD128")
 	addNode(t, dri, "card0")
 
-	h := Detect(pci, dri, gid(104))
+	h := Detect(pci, dri, "", gid(104))
 
-	if want := []Card{{"intel", "Intel GPU (8086:4680)", "i915"}}; !reflect.DeepEqual(h.Cards, want) {
+	if want := []Card{{Vendor: "intel", Name: "Intel GPU (8086:4680)", Driver: "i915", Address: "0000:00:02.0"}}; !reflect.DeepEqual(h.Cards, want) {
 		t.Errorf("Cards = %+v, want %+v", h.Cards, want)
 	}
 	if want := []RenderNode{{node, 104}}; !reflect.DeepEqual(h.RenderNodes, want) {
@@ -68,7 +68,7 @@ func TestDetectIntel(t *testing.T) {
 func TestDetectSkipsNonDisplay(t *testing.T) {
 	pci := t.TempDir()
 	addCard(t, pci, "0000:00:1f.6", "0x020000", "0x8086", "0x15f9", "e1000e")
-	if h := Detect(pci, t.TempDir(), gid(0)); len(h.Cards) != 0 {
+	if h := Detect(pci, t.TempDir(), "", gid(0)); len(h.Cards) != 0 {
 		t.Errorf("Cards = %+v, want none", h.Cards)
 	}
 }
@@ -82,7 +82,7 @@ func TestReasonNoCard(t *testing.T) {
 func TestReasonNvidiaOnly(t *testing.T) {
 	pci := t.TempDir()
 	addCard(t, pci, "0000:01:00.0", "0x030200", "0x10de", "0x2204", "nvidia")
-	h := Detect(pci, t.TempDir(), gid(0))
+	h := Detect(pci, t.TempDir(), "", gid(0))
 	h.NVIDIA = NvidiaNoDriver
 	if got := h.Reason(); got != "nvidia_no_driver" {
 		t.Errorf("Reason = %q", got)
@@ -123,7 +123,7 @@ func TestUsableWithARenderNode(t *testing.T) {
 func TestReasonNoRenderNode(t *testing.T) {
 	pci := t.TempDir()
 	addCard(t, pci, "0000:00:02.0", "0x030000", "0x8086", "0x4680", "")
-	h := Detect(pci, t.TempDir(), gid(0))
+	h := Detect(pci, t.TempDir(), "", gid(0))
 	if h.Cards[0].Driver != "" {
 		t.Errorf("Driver = %q, want empty", h.Cards[0].Driver)
 	}
@@ -133,7 +133,7 @@ func TestReasonNoRenderNode(t *testing.T) {
 }
 
 func TestDetectMissingDirs(t *testing.T) {
-	h := Detect("/nonexistent/pci", "/nonexistent/dri", gid(0))
+	h := Detect("/nonexistent/pci", "/nonexistent/dri", "", gid(0))
 	if !reflect.DeepEqual(h, Host{}) || h.Reason() != "no_card" {
 		t.Errorf("Host = %+v, Reason = %q", h, h.Reason())
 	}
@@ -142,7 +142,7 @@ func TestDetectMissingDirs(t *testing.T) {
 func TestGIDUnreadable(t *testing.T) {
 	dri := t.TempDir()
 	node := addNode(t, dri, "renderD128")
-	h := Detect(t.TempDir(), dri, func(string) (int, error) { return 0, errors.New("boom") })
+	h := Detect(t.TempDir(), dri, "", func(string) (int, error) { return 0, errors.New("boom") })
 	if want := []RenderNode{{node, -1}}; !reflect.DeepEqual(h.RenderNodes, want) {
 		t.Errorf("RenderNodes = %+v, want %+v", h.RenderNodes, want)
 	}
@@ -211,5 +211,90 @@ func TestHasCDIAll(t *testing.T) {
 		if got := HasCDIAll(tc.devices); got != tc.want {
 			t.Errorf("HasCDIAll(%q) = %v, want %v", tc.devices, got, tc.want)
 		}
+	}
+}
+
+func reservedFile(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "gpu-reserved")
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// addDRM gives a PCI card the render node its host driver makes under <card>/drm.
+func addDRM(t *testing.T, sysPCI, card, node string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(sysPCI, card, "drm", node), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReservedByFile(t *testing.T) {
+	pci, dri := t.TempDir(), t.TempDir()
+	addCard(t, pci, "0000:01:00.0", "0x030000", "0x1002", "0x744c", "amdgpu")
+	addDRM(t, pci, "0000:01:00.0", "renderD128")
+	addNode(t, dri, "renderD128")
+
+	h := Detect(pci, dri, reservedFile(t, "\n 0000:01:00.0 \n"), gid(104))
+
+	if len(h.Cards) != 0 || len(h.Reserved) != 1 || !h.Reserved[0].Reserved || h.Reserved[0].Address != "0000:01:00.0" {
+		t.Fatalf("Cards = %+v, Reserved = %+v", h.Cards, h.Reserved)
+	}
+	if len(h.RenderNodes) != 0 || h.Usable() {
+		t.Errorf("the reserved card's render node must not make the host usable: %+v", h.RenderNodes)
+	}
+}
+
+func TestReservedByDriver(t *testing.T) {
+	pci := t.TempDir()
+	addCard(t, pci, "0000:01:00.0", "0x030000", "0x10de", "0x2204", "vfio-pci")
+	h := Detect(pci, t.TempDir(), "", gid(0))
+	if len(h.Cards) != 0 || len(h.Reserved) != 1 || h.Reserved[0].Driver != "vfio-pci" {
+		t.Fatalf("Cards = %+v, Reserved = %+v", h.Cards, h.Reserved)
+	}
+	if h.HasNVIDIACard() {
+		t.Error("a card bound to vfio-pci is not an NVIDIA card for the apps")
+	}
+}
+
+func TestReservedFileMissingOrGarbage(t *testing.T) {
+	for name, file := range map[string]string{
+		"missing": filepath.Join(t.TempDir(), "nope"),
+		"empty":   reservedFile(t, ""),
+		"garbage": reservedFile(t, "\x00\xff not an address\n0000:99:00.0\n"),
+		"folder":  t.TempDir(),
+	} {
+		pci := t.TempDir()
+		addCard(t, pci, "0000:01:00.0", "0x030000", "0x8086", "0x4680", "i915")
+		if h := Detect(pci, t.TempDir(), file, gid(0)); len(h.Cards) != 1 || len(h.Reserved) != 0 {
+			t.Errorf("%s: Cards = %+v, Reserved = %+v", name, h.Cards, h.Reserved)
+		}
+	}
+}
+
+func TestOneNvidiaReservedOneIntel(t *testing.T) {
+	pci, dri := t.TempDir(), t.TempDir()
+	addCard(t, pci, "0000:00:02.0", "0x030000", "0x8086", "0x4680", "i915")
+	addCard(t, pci, "0000:01:00.0", "0x030200", "0x10de", "0x2204", "vfio-pci")
+	addNode(t, dri, "renderD128")
+
+	h := Detect(pci, dri, "", gid(104))
+
+	if len(h.Cards) != 1 || h.Cards[0].Vendor != "intel" || len(h.Reserved) != 1 {
+		t.Fatalf("Cards = %+v, Reserved = %+v", h.Cards, h.Reserved)
+	}
+	if !h.DRIUsable() || h.Reason() != "" {
+		t.Errorf("DRIUsable = %v, Reason = %q", h.DRIUsable(), h.Reason())
+	}
+}
+
+func TestOnlyCardReserved(t *testing.T) {
+	pci := t.TempDir()
+	addCard(t, pci, "0000:01:00.0", "0x030000", "0x1002", "0x744c", "vfio-pci")
+	h := Detect(pci, t.TempDir(), "", gid(0))
+	if h.Usable() || h.Reason() != "reserved_for_vms" {
+		t.Errorf("Usable = %v, Reason = %q", h.Usable(), h.Reason())
 	}
 }

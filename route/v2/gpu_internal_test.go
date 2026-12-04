@@ -183,3 +183,18 @@ func TestGetGPUSaysWhatTheNvidiaCardLacks(t *testing.T) {
 	assert.Equal(t, string(data["reason"]), `"nvidia_no_toolkit"`)
 	assert.Equal(t, string(data["nvidia"]), `{"state":"no_toolkit"}`)
 }
+
+func TestGetGPUListsAReservedCardAndSaysSo(t *testing.T) {
+	host := gpu.Host{Reserved: []gpu.Card{{Vendor: "amd", Name: "AMD GPU", Address: "0000:01:00.0", Reserved: true}}}
+	gpuApps(t, nil, host, func() (map[string][]dockertypes.ContainerJSON, error) { return nil, nil })
+
+	var body struct {
+		Data struct {
+			Cards  []struct{ Reserved bool } `json:"cards"`
+			Usable bool                      `json:"usable"`
+			Reason string                    `json:"reason"`
+		} `json:"data"`
+	}
+	assert.NilError(t, json.Unmarshal(getGPU(t, true, codegen.GetGPUParams{}).Body.Bytes(), &body))
+	assert.Assert(t, len(body.Data.Cards) == 1 && body.Data.Cards[0].Reserved && !body.Data.Usable && body.Data.Reason == "reserved_for_vms", "%+v", body.Data)
+}
