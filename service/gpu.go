@@ -3,6 +3,7 @@ package service
 import (
 	"strconv"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/compose-spec/compose-go/v2/types"
@@ -51,6 +52,17 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	}
 	s.GroupAdd = groups
 	return s
+}
+
+// detectGPU reads the host's GPUs; a variable so tests can replace it.
+var detectGPU = func() gpu.Host { return gpu.Detect(gpu.SysPCI, gpu.DevDRI, gpu.FileGID) }
+
+// forCompose is the project compose is handed: a itself unless a service asks for the GPU.
+func (a *ComposeApp) forCompose() *codegen.ComposeApp {
+	if !a.wantsGPU() {
+		return (*codegen.ComposeApp)(a)
+	}
+	return (*codegen.ComposeApp)(a.withGPU(detectGPU()))
 }
 
 // wantsGPU reports whether at least one service asks for the GPU.

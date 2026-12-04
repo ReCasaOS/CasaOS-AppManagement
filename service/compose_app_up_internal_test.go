@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/compose/v5/pkg/api"
@@ -96,4 +98,85 @@ func TestUpStartsWithTheProjectItsHooksComeFrom(t *testing.T) {
 	if project == nil || len(project.Services["web"].PostStart) != 1 {
 		t.Fatal("the start must be given the app's project, which is where its hooks are")
 	}
+}
+
+func gpuApp() *ComposeApp {
+	return &ComposeApp{Name: "jellyfin", Services: types.Services{
+		"web": {Name: "web", Extensions: map[string]any{
+			common.ComposeExtensionNameXCasaOS: map[string]interface{}{common.ComposeExtensionPropertyNameGPU: true},
+		}},
+	}}
+}
+
+func stubDetectGPU(t *testing.T, f func() gpu.Host) {
+	old := detectGPU
+	detectGPU = f
+	t.Cleanup(func() { detectGPU = old })
+}
+
+func oneRenderNode() gpu.Host {
+	return gpu.Host{RenderNodes: []gpu.RenderNode{{Path: "/dev/dri/renderD128", GID: 104}}}
+}
+
+func requireGPUDerived(t *testing.T, project *types.Project, app *ComposeApp) {
+	t.Helper()
+	got := project.Services["web"]
+	if len(got.Devices) != 1 || got.Devices[0].Source != gpu.DevDRI || len(got.GroupAdd) != 1 || got.GroupAdd[0] != "104" {
+		t.Fatalf("compose must get /dev/dri and group 104, got %+v %v", got.Devices, got.GroupAdd)
+	}
+	if w := app.Services["web"]; len(w.Devices) != 0 || len(w.GroupAdd) != 0 {
+		t.Fatal("the app itself must not carry the derived keys")
+	}
+}
+
+func TestUpGivesGPU(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, oneRenderNode)
+
+	app, compose := gpuApp(), &fakeCompose{}
+	if err := app.up(context.Background(), compose, false); err != nil {
+		t.Fatal(err)
+	}
+	requireGPUDerived(t, compose.created, app)
+	requireGPUDerived(t, compose.startOptions.Project, app)
+}
+
+func TestUpWithoutGPUIntentUnchanged(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, func() gpu.Host { t.Fatal("detectGPU must not run for an app without the intent"); return gpu.Host{} })
+
+	app, compose := &ComposeApp{Name: "nextcloud"}, &fakeCompose{}
+	if err := app.up(context.Background(), compose, false); err != nil {
+		t.Fatal(err)
+	}
+	if compose.created != (*types.Project)(app) {
+		t.Fatal("the project handed to compose must be the app itself")
+	}
+}
+
+func TestUpGPUWantedNoneUsable(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, func() gpu.Host { return gpu.Host{} })
+
+	app, compose := gpuApp(), &fakeCompose{}
+	if err := app.up(context.Background(), compose, false); err != nil {
+		t.Fatal(err)
+	}
+	if compose.created == nil || len(compose.created.Services["web"].Devices) != 0 {
+		t.Fatal("Create must run, without /dev/dri")
+	}
+}
+
+func TestCreateGivesGPU(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	stubDetectGPU(t, oneRenderNode)
+
+	app, compose := gpuApp(), &fakeCompose{}
+	if err := app.Create(context.Background(), api.CreateOptions{}, compose); err != nil {
+		t.Fatal(err)
+	}
+	requireGPUDerived(t, compose.created, app)
 }
