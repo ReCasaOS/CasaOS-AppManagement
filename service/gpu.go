@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
@@ -24,9 +25,19 @@ func gpuWanted(s types.ServiceConfig) bool {
 }
 
 // withGPU returns s unchanged unless it asks for the GPU and the host can serve it;
-// otherwise a copy with /dev/dri and the render-node groups added. Never mutates s's slices.
+// otherwise a copy with /dev/dri and the render-node groups added (when the host has DRI nodes
+// for it) and the NVIDIA card requested (when Docker can give it and s does not ask for it itself).
+// Never mutates s's slices.
 func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
-	if !gpuWanted(s) || !host.Usable() {
+	if !gpuWanted(s) {
+		return s
+	}
+	if host.NVIDIA == gpu.NvidiaReady && !asksNVIDIAItself(s) {
+		// what the loader makes of `gpus: all`; compose adds the gpu capability when it sends it
+		s.Gpus = append(make([]types.DeviceRequest, 0, len(s.Gpus)+1), s.Gpus...)
+		s.Gpus = append(s.Gpus, types.DeviceRequest{Count: -1})
+	}
+	if !host.DRIUsable() {
 		return s
 	}
 
@@ -64,7 +75,11 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 }
 
 // detectGPU reads the host's GPUs; a variable so tests can replace it.
-var detectGPU = func() gpu.Host { return gpu.Detect(gpu.SysPCI, gpu.DevDRI, gpu.FileGID) }
+var detectGPU = func() gpu.Host {
+	h := gpu.Detect(gpu.SysPCI, gpu.DevDRI, gpu.FileGID)
+	h.NVIDIA = cachedNvidiaState(context.Background(), h, nvidiaProbes(), time.Now)
+	return h
+}
 
 // forCompose is the project compose is handed: a itself unless a service asks for the GPU.
 func (a *ComposeApp) forCompose() *codegen.ComposeApp {
@@ -87,7 +102,7 @@ func (a *ComposeApp) wantsGPU() bool {
 // withGPU returns a itself when there is nothing to derive, else a shallow copy whose
 // Services map is new and whose requesting services are replaced.
 func (a *ComposeApp) withGPU(host gpu.Host) *ComposeApp {
-	if !host.Usable() || !a.wantsGPU() {
+	if !(host.DRIUsable() || host.NVIDIA == gpu.NvidiaReady) || !a.wantsGPU() {
 		return a
 	}
 	c := *a

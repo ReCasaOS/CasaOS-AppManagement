@@ -8,7 +8,9 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
@@ -142,10 +144,14 @@ func TestWithGPUDoesNotMutate(t *testing.T) {
 	devs[0] = types.DeviceMapping{Source: "/dev/x", Target: "/dev/x"}
 	groups := make([]string, 1, 8)
 	groups[0] = "render"
-	svc := gpuSvc(true, func(s *types.ServiceConfig) { s.Devices = devs; s.GroupAdd = groups })
+	gpus := make([]types.DeviceRequest, 0, 8) // empty with spare room: an append would write into it
+	svc := gpuSvc(true, func(s *types.ServiceConfig) { s.Devices = devs; s.GroupAdd = groups; s.Gpus = gpus })
 	a := &ComposeApp{Services: types.Services{"app": svc}}
 
-	got := a.withGPU(hostWith(104))
+	got := a.withGPU(nvidiaHost(gpu.NvidiaReady, 104))
+	if len(a.Services["app"].Gpus) != 0 || !reflect.DeepEqual(gpus[:1][0], types.DeviceRequest{}) || len(got.Services["app"].Gpus) != 1 {
+		t.Fatal("Gpus: original touched or copy not derived")
+	}
 	if got == a {
 		t.Fatal("expected a copy")
 	}
@@ -165,6 +171,130 @@ func TestWithGPUDoesNotMutate(t *testing.T) {
 	}
 	if a.withGPU(gpu.Host{}) != a {
 		t.Fatal("unusable host: want same pointer")
+	}
+}
+
+func nvidiaHost(state string, gids ...int) gpu.Host {
+	h := hostWith(gids...)
+	h.NVIDIA = state
+	return h
+}
+
+func TestWithGPUNvidia(t *testing.T) {
+	dri := types.DeviceMapping{Source: "/dev/dri", Target: "/dev/dri", Permissions: "rwm"}
+	card := []types.DeviceRequest{{Count: -1}}
+	nvidiaOnly := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}, NVIDIA: gpu.NvidiaReady}
+	intelReady := nvidiaHost(gpu.NvidiaReady, 104)
+	fileGpus := []types.DeviceRequest{{Driver: "nvidia", Count: 1, Capabilities: []string{"gpu", "video"}}}
+	reservation := func(d types.DeviceRequest) func(*types.ServiceConfig) {
+		return func(s *types.ServiceConfig) {
+			s.Deploy = &types.DeployConfig{Resources: types.Resources{Reservations: &types.Resource{Devices: []types.DeviceRequest{d}}}}
+		}
+	}
+	tests := []struct {
+		name        string
+		svc         types.ServiceConfig
+		host        gpu.Host
+		wantSame    bool
+		wantDevices []types.DeviceMapping
+		wantGroups  []string
+		wantGpus    []types.DeviceRequest
+	}{
+		{name: "on, NVIDIA ready only", svc: gpuSvc(true, nil), host: nvidiaOnly, wantGpus: card},
+		{name: "on, ready and Intel", svc: gpuSvc(true, nil), host: intelReady,
+			wantDevices: []types.DeviceMapping{dri}, wantGroups: []string{"104"}, wantGpus: card},
+		{name: "on, no_toolkit and Intel", svc: gpuSvc(true, nil), host: nvidiaHost(gpu.NvidiaNoToolkit, 104),
+			wantDevices: []types.DeviceMapping{dri}, wantGroups: []string{"104"}},
+		{name: "on, no_driver alone", svc: gpuSvc(true, nil), host: gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}, NVIDIA: gpu.NvidiaNoDriver}, wantSame: true},
+		{name: "gpus: already there", svc: gpuSvc(true, func(s *types.ServiceConfig) { s.Gpus = fileGpus }), host: nvidiaOnly, wantSame: true},
+		{name: "gpus: there, Intel too", svc: gpuSvc(true, func(s *types.ServiceConfig) { s.Gpus = fileGpus }), host: intelReady,
+			wantDevices: []types.DeviceMapping{dri}, wantGroups: []string{"104"}, wantGpus: fileGpus},
+		{name: "reservation, gpu capability", svc: gpuSvc(true, reservation(types.DeviceRequest{Capabilities: []string{"gpu"}})), host: nvidiaOnly, wantSame: true},
+		{name: "reservation, nvidia driver", svc: gpuSvc(true, reservation(types.DeviceRequest{Driver: "nvidia"})), host: nvidiaOnly, wantSame: true},
+		{name: "reservation of something else", svc: gpuSvc(true, reservation(types.DeviceRequest{Driver: "amd", Capabilities: []string{"tpu"}})), host: nvidiaOnly, wantGpus: card},
+		{name: "runtime: nvidia", svc: gpuSvc(true, func(s *types.ServiceConfig) { s.Runtime = "nvidia" }), host: nvidiaOnly, wantSame: true},
+		{name: "off, ready", svc: gpuSvc(false, nil), host: intelReady, wantSame: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := withGPU(tc.svc, tc.host)
+			if tc.wantSame {
+				if !reflect.DeepEqual(got, tc.svc) {
+					t.Fatalf("service changed: %+v", got)
+				}
+				return
+			}
+			if !reflect.DeepEqual(got.Gpus, tc.wantGpus) {
+				t.Errorf("gpus = %+v, want %+v", got.Gpus, tc.wantGpus)
+			}
+			if !reflect.DeepEqual(got.Devices, tc.wantDevices) {
+				t.Errorf("devices = %+v, want %+v", got.Devices, tc.wantDevices)
+			}
+			if !slices.Equal(got.GroupAdd, tc.wantGroups) {
+				t.Errorf("group_add = %v, want %v", got.GroupAdd, tc.wantGroups)
+			}
+		})
+	}
+
+	// a requester on a host that can only serve NVIDIA still gets a derived project
+	a := &ComposeApp{Services: types.Services{"app": gpuSvc(true, nil)}}
+	if got := a.withGPU(nvidiaOnly); got == a || !reflect.DeepEqual(got.Services["app"].Gpus, card) || len(a.Services["app"].Gpus) != 0 {
+		t.Fatal("expected a copy with the NVIDIA request, the original untouched")
+	}
+}
+
+// compose-go loads `gpus: all` as {Count: -1}; the derived request must be that, since compose
+// hands it to the daemon as is.
+func TestDerivedGpuRequestIsTheOneAFileWouldGive(t *testing.T) {
+	app, err := NewComposeAppFromYAML([]byte("name: a\nservices:\n  a:\n    image: alpine\n    gpus: all\n"), true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived := withGPU(gpuSvc(true, nil), nvidiaHost(gpu.NvidiaReady))
+	if len(app.Services["a"].Gpus) != 1 || len(derived.Gpus) != 1 || !reflect.DeepEqual(derived.Gpus[0], app.Services["a"].Gpus[0]) {
+		t.Fatalf("derived %+v, a file gives %+v", derived.Gpus, app.Services["a"].Gpus)
+	}
+}
+
+func TestCachedNvidiaState(t *testing.T) {
+	nvidiaCache.Lock()
+	nvidiaCache.set = false
+	nvidiaCache.Unlock()
+
+	calls := 0
+	probes := gpu.Probes{
+		LookPath: func(string) (string, error) { calls++; return "", errors.New("none") },
+	}
+	h := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}}
+	clock := time.Unix(1000, 0)
+	now := func() time.Time { return clock }
+
+	if got := cachedNvidiaState(context.Background(), h, probes, now); got != gpu.NvidiaNoDriver {
+		t.Fatalf("state = %q", got)
+	}
+	first := calls
+	clock = clock.Add(4 * time.Second)
+	cachedNvidiaState(context.Background(), h, probes, now)
+	if calls != first {
+		t.Fatalf("probes ran again within 5 s: %d calls, want %d", calls, first)
+	}
+	clock = clock.Add(2 * time.Second)
+	cachedNvidiaState(context.Background(), h, probes, now)
+	if calls != 2*first {
+		t.Fatalf("probes did not run again after 5 s: %d calls, want %d", calls, 2*first)
+	}
+}
+
+func TestNoProbeWithoutIntent(t *testing.T) {
+	old := nvidiaProbes
+	t.Cleanup(func() { nvidiaProbes = old })
+	nvidiaProbes = func() gpu.Probes {
+		t.Fatal("no NVIDIA probe may run for an app without the intent")
+		return gpu.Probes{}
+	}
+	app := &ComposeApp{Name: "plain", Services: types.Services{"a": gpuSvc(false, nil)}}
+	if got := app.forCompose(); got != (*codegen.ComposeApp)(app) {
+		t.Fatal("the project handed to compose must be the app itself")
 	}
 }
 
