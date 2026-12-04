@@ -2,6 +2,7 @@
 package gpu
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ type RenderNode struct {
 type Host struct {
 	Cards       []Card
 	RenderNodes []RenderNode
+	NVIDIA      string // one of the Nvidia* states, "" when not probed
 }
 
 var vendors = map[string][2]string{
@@ -77,10 +79,13 @@ func Detect(sysPCI, devDRI string, gidOf func(path string) (int, error)) Host {
 	return h
 }
 
-// Usable reports whether at least one render node exists and the cards, if any, are not all
-// NVIDIA (not supported yet; nvidia-drm makes a render node). A host with no PCI card (an ARM
+// DRIUsable reports whether at least one render node exists and the cards, if any, are not all
+// NVIDIA (those go through the NVIDIA runtime, not /dev/dri). A host with no PCI card (an ARM
 // board) is usable from its render node alone.
-func (h Host) Usable() bool { return len(h.RenderNodes) > 0 && !h.nvidiaOnly() }
+func (h Host) DRIUsable() bool { return len(h.RenderNodes) > 0 && !h.nvidiaOnly() }
+
+// Usable reports whether the switch can serve something: DRI nodes or a ready NVIDIA stack.
+func (h Host) Usable() bool { return h.DRIUsable() || h.NVIDIA == NvidiaReady }
 
 func (h Host) nvidiaOnly() bool {
 	for _, c := range h.Cards {
@@ -91,15 +96,72 @@ func (h Host) nvidiaOnly() bool {
 	return len(h.Cards) > 0
 }
 
-// Reason is "" when Usable, else "no_card", "nvidia_not_supported" or "no_render_node".
+// Reason is "" when Usable, else "no_card", "nvidia_<state>" or "no_render_node".
 func (h Host) Reason() string {
 	switch {
 	case h.Usable():
 		return ""
-	case len(h.Cards) == 0:
+	case len(h.Cards) == 0 && h.NVIDIA == "":
 		return "no_card"
-	case h.nvidiaOnly():
-		return "nvidia_not_supported"
+	case (h.nvidiaOnly() || len(h.Cards) == 0) && h.NVIDIA != "":
+		return "nvidia_" + h.NVIDIA
 	}
 	return "no_render_node"
+}
+
+// NVIDIA states, in the order they are decided.
+const (
+	NvidiaNone          = ""               // no NVIDIA card seen, no nvidia-smi on the PATH
+	NvidiaNoDriver      = "no_driver"      // nvidia-smi missing, failing or too slow
+	NvidiaNoToolkit     = "no_toolkit"     // nvidia-ctk missing from the PATH
+	NvidiaNotConfigured = "not_configured" // Docker has neither an "nvidia" runtime nor a discovered "nvidia.com/gpu" device
+	NvidiaReady         = "ready"
+)
+
+// Probes is what NvidiaState asks the host, injected for tests.
+type Probes struct {
+	LookPath func(file string) (string, error)
+	SMI      func(ctx context.Context) error // nvidia-smi answers
+	// Docker returns the daemon's runtime names and discovered device IDs (docker info:
+	// Runtimes, DiscoveredDevices[].ID).
+	Docker func(ctx context.Context) (runtimes, devices []string, err error)
+}
+
+func (h Host) HasNVIDIACard() bool {
+	for _, c := range h.Cards {
+		if c.Vendor == "nvidia" {
+			return true
+		}
+	}
+	return false
+}
+
+// NvidiaState stops at the first failing step; with no NVIDIA card and no nvidia-smi it runs no
+// probe beyond the PATH lookup.
+func NvidiaState(ctx context.Context, h Host, p Probes) string {
+	_, smiErr := p.LookPath("nvidia-smi")
+	if smiErr != nil && !h.HasNVIDIACard() {
+		return NvidiaNone
+	}
+	if smiErr != nil || p.SMI(ctx) != nil {
+		return NvidiaNoDriver
+	}
+	if _, err := p.LookPath("nvidia-ctk"); err != nil {
+		return NvidiaNoToolkit
+	}
+	runtimes, devices, err := p.Docker(ctx)
+	if err != nil {
+		return NvidiaNotConfigured
+	}
+	for _, r := range runtimes {
+		if r == "nvidia" {
+			return NvidiaReady
+		}
+	}
+	for _, d := range devices {
+		if strings.HasPrefix(d, "nvidia.com/gpu") {
+			return NvidiaReady
+		}
+	}
+	return NvidiaNotConfigured
 }

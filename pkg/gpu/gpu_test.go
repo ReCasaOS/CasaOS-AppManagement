@@ -1,6 +1,7 @@
 package gpu
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -82,7 +83,8 @@ func TestReasonNvidiaOnly(t *testing.T) {
 	pci := t.TempDir()
 	addCard(t, pci, "0000:01:00.0", "0x030200", "0x10de", "0x2204", "nvidia")
 	h := Detect(pci, t.TempDir(), gid(0))
-	if got := h.Reason(); got != "nvidia_not_supported" {
+	h.NVIDIA = NvidiaNoDriver
+	if got := h.Reason(); got != "nvidia_no_driver" {
 		t.Errorf("Reason = %q", got)
 	}
 }
@@ -95,7 +97,9 @@ func TestUsableWithARenderNode(t *testing.T) {
 		usable bool
 		reason string
 	}{
-		"only NVIDIA cards, nvidia-drm render node": {Host{Cards: []Card{nvidia}, RenderNodes: node}, false, "nvidia_not_supported"},
+		"only NVIDIA cards, nvidia-drm render node": {Host{Cards: []Card{nvidia}, RenderNodes: node, NVIDIA: NvidiaNoDriver}, false, "nvidia_no_driver"},
+		"only NVIDIA cards, ready":                  {Host{Cards: []Card{nvidia}, RenderNodes: node, NVIDIA: NvidiaReady}, true, ""},
+		"Intel and a toolkit-less NVIDIA":           {Host{Cards: []Card{intel, nvidia}, RenderNodes: node, NVIDIA: NvidiaNoToolkit}, true, ""},
 		"no PCI card at all (ARM board)":            {Host{RenderNodes: node}, true, ""},
 		"Intel and NVIDIA":                          {Host{Cards: []Card{intel, nvidia}, RenderNodes: node}, true, ""},
 	} {
@@ -130,5 +134,53 @@ func TestGIDUnreadable(t *testing.T) {
 	h := Detect(t.TempDir(), dri, func(string) (int, error) { return 0, errors.New("boom") })
 	if want := []RenderNode{{node, -1}}; !reflect.DeepEqual(h.RenderNodes, want) {
 		t.Errorf("RenderNodes = %+v, want %+v", h.RenderNodes, want)
+	}
+}
+
+func TestNvidiaState(t *testing.T) {
+	nv, intel := Host{Cards: []Card{{Vendor: "nvidia"}}}, Host{Cards: []Card{{Vendor: "intel"}}}
+	boom := errors.New("boom")
+	for name, tc := range map[string]struct {
+		h          Host
+		noSMI      bool // nvidia-smi absent from the PATH
+		noCTK      bool
+		smiErr     error
+		runtimes   []string
+		devices    []string
+		dockerErr  error
+		want       string
+		wantProbed bool // SMI or Docker was called
+	}{
+		"no card, no nvidia-smi":        {h: intel, noSMI: true, want: NvidiaNone},
+		"card, nvidia-smi absent":       {h: nv, noSMI: true, want: NvidiaNoDriver},
+		"card, nvidia-smi fails":        {h: nv, smiErr: boom, want: NvidiaNoDriver, wantProbed: true},
+		"no nvidia-ctk":                 {h: nv, noCTK: true, want: NvidiaNoToolkit, wantProbed: true},
+		"runc only":                     {h: nv, runtimes: []string{"runc"}, want: NvidiaNotConfigured, wantProbed: true},
+		"nvidia runtime":                {h: nv, runtimes: []string{"runc", "nvidia"}, want: NvidiaReady, wantProbed: true},
+		"CDI device":                    {h: nv, runtimes: []string{"runc"}, devices: []string{"nvidia.com/gpu=all"}, want: NvidiaReady, wantProbed: true},
+		"foreign device only":           {h: nv, runtimes: []string{"runc"}, devices: []string{"docker.com/gpu=webgpu"}, want: NvidiaNotConfigured, wantProbed: true},
+		"no PCI card, nvidia-smi there": {h: Host{}, runtimes: []string{"nvidia"}, want: NvidiaReady, wantProbed: true},
+		"docker fails":                  {h: nv, dockerErr: boom, want: NvidiaNotConfigured, wantProbed: true},
+	} {
+		probed := false
+		p := Probes{
+			LookPath: func(f string) (string, error) {
+				if (f == "nvidia-smi" && tc.noSMI) || (f == "nvidia-ctk" && tc.noCTK) {
+					return "", boom
+				}
+				return "/usr/bin/" + f, nil
+			},
+			SMI: func(context.Context) error { probed = true; return tc.smiErr },
+			Docker: func(context.Context) ([]string, []string, error) {
+				probed = true
+				return tc.runtimes, tc.devices, tc.dockerErr
+			},
+		}
+		if got := NvidiaState(context.Background(), tc.h, p); got != tc.want {
+			t.Errorf("%s: state = %q, want %q", name, got, tc.want)
+		}
+		if probed != tc.wantProbed {
+			t.Errorf("%s: probed = %v, want %v", name, probed, tc.wantProbed)
+		}
 	}
 }
