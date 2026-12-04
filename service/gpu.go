@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -233,26 +234,29 @@ func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreat
 // GPUHost reads the host's GPUs; a variable so route tests can replace it.
 var GPUHost = func() gpu.Host { return detectGPU() }
 
-// gpuState is what one service has of the GPU: off if it does not ask; active if its container
-// runs with a /dev/dri device or a gpu device request; else (no container, or one not running) pending when the host can
+// gpuState is what one service has of the GPU: off if it does not ask. A running container is
+// active when it has a gpu device request, or when its file asks NVIDIA itself; one with /dev/dri
+// only is active too, unless the host's NVIDIA is ready: then a restart would add the card, and it
+// is pending. Else (no container, one not running, or one with neither) pending when the host can
 // serve it, unavailable when not.
-func gpuState(wanted bool, host gpu.Host, c *dockertypes.ContainerJSON) string {
+func gpuState(wanted, asksNVIDIA bool, host gpu.Host, c *dockertypes.ContainerJSON) string {
 	if !wanted {
 		return "off"
 	}
 	if c != nil && c.ContainerJSONBase != nil && c.State != nil && c.State.Running && c.HostConfig != nil {
-		for _, d := range c.HostConfig.Devices {
-			if strings.HasPrefix(d.PathOnHost, "/dev/dri") {
-				return "active"
-			}
-		}
 		for _, r := range c.HostConfig.DeviceRequests {
 			for _, caps := range r.Capabilities {
-				for _, capability := range caps {
-					if capability == "gpu" {
-						return "active"
-					}
+				if slices.Contains(caps, "gpu") {
+					return "active"
 				}
+			}
+		}
+		if asksNVIDIA {
+			return "active"
+		}
+		for _, d := range c.HostConfig.Devices {
+			if strings.HasPrefix(d.PathOnHost, "/dev/dri") && host.NVIDIA != gpu.NvidiaReady {
+				return "active"
 			}
 		}
 	}
@@ -317,10 +321,10 @@ func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[str
 
 	states := make(map[string]string, len(a.Services))
 	for name, svc := range a.Services {
-		wanted := gpuWanted(svc)
-		state := gpuState(wanted, host, nil)
+		wanted, asks := gpuWanted(svc), asksNVIDIAItself(svc)
+		state := gpuState(wanted, asks, host, nil)
 		for i := range containers[name] {
-			if s := gpuState(wanted, host, &containers[name][i]); s == "active" {
+			if s := gpuState(wanted, asks, host, &containers[name][i]); s == "active" {
 				state = s
 			}
 		}

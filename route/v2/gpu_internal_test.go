@@ -176,4 +176,10 @@ func TestGetGPUSaysWhatTheNvidiaCardLacks(t *testing.T) {
 	data = gpuData(t, only)
 	assert.Equal(t, string(data["usable"]), "true")
 	assert.Equal(t, string(data["nvidia"]), `{"state":"ready"}`)
+
+	// no PCI card (a passthrough the PCI scan misses), nvidia-smi on the PATH, no toolkit, no render node
+	data = gpuData(t, gpu.Host{NVIDIA: gpu.NvidiaNoToolkit})
+	assert.Equal(t, string(data["usable"]), "false")
+	assert.Equal(t, string(data["reason"]), `"nvidia_no_toolkit"`)
+	assert.Equal(t, string(data["nvidia"]), `{"state":"no_toolkit"}`)
 }

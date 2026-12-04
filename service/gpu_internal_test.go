@@ -834,30 +834,41 @@ func TestGPUState(t *testing.T) {
 		}}
 	}
 	nvidia := gpu.Host{NVIDIA: gpu.NvidiaReady}
+	intelReady := nvidiaHost(gpu.NvidiaReady, 1)
+	nvidiaOnly := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}, NVIDIA: gpu.NvidiaReady}
 
 	for name, tc := range map[string]struct {
 		wanted bool
 		host   gpu.Host
 		c      *dockertypes.ContainerJSON
 		want   string
+		asks   bool // the file asks NVIDIA itself
 	}{
-		"does not ask":                       {false, hostWith(1), dri, "off"},
-		"container has /dev/dri":             {true, hostWith(1), dri, "active"},
-		"has it though the host lost it":     {true, gpu.Host{}, dri, "active"},
-		"asks, no container, host usable":    {true, hostWith(1), nil, "pending"},
-		"asks, container without the device": {true, hostWith(1), plain, "pending"},
-		"asks, no host-config at all":        {true, hostWith(1), &dockertypes.ContainerJSON{}, "pending"},
-		"asks, host cannot serve":            {true, gpu.Host{}, nil, "unavailable"},
-		"device but not running, usable":     {true, hostWith(1), stopped, "pending"},
-		"device but not running, host lost":  {true, gpu.Host{}, stopped, "unavailable"},
-		"running with a gpu request":         {true, nvidia, withRequest(true, []string{"gpu"}), "active"},
-		"gpu request among other lists":      {true, nvidia, withRequest(true, []string{"tpu"}, []string{"utility", "gpu"}), "active"},
-		"gpu request but not running":        {true, nvidia, withRequest(false, []string{"gpu"}), "pending"},
-		"request for another capability":     {true, nvidia, withRequest(true, []string{"tpu"}), "pending"},
-		"request without capabilities":       {true, nvidia, withRequest(true), "pending"},
-		"device, no state at all":            {true, hostWith(1), &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: dri.HostConfig}}, "pending"},
+		"does not ask":                       {false, hostWith(1), dri, "off", false},
+		"container has /dev/dri":             {true, hostWith(1), dri, "active", false},
+		"has it though the host lost it":     {true, gpu.Host{}, dri, "active", false},
+		"asks, no container, host usable":    {true, hostWith(1), nil, "pending", false},
+		"asks, container without the device": {true, hostWith(1), plain, "pending", false},
+		"asks, no host-config at all":        {true, hostWith(1), &dockertypes.ContainerJSON{}, "pending", false},
+		"asks, host cannot serve":            {true, gpu.Host{}, nil, "unavailable", false},
+		"device but not running, usable":     {true, hostWith(1), stopped, "pending", false},
+		"device but not running, host lost":  {true, gpu.Host{}, stopped, "unavailable", false},
+		"running with a gpu request":         {true, nvidia, withRequest(true, []string{"gpu"}), "active", false},
+		"gpu request among other lists":      {true, nvidia, withRequest(true, []string{"tpu"}, []string{"utility", "gpu"}), "active", false},
+		"gpu request but not running":        {true, nvidia, withRequest(false, []string{"gpu"}), "pending", false},
+		"request for another capability":     {true, nvidia, withRequest(true, []string{"tpu"}), "pending", false},
+		"request without capabilities":       {true, nvidia, withRequest(true), "pending", false},
+		"device, no state at all":            {true, hostWith(1), &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: dri.HostConfig}}, "pending", false},
+		// NVIDIA ready: a restart would add the card to a container that has only /dev/dri
+		"/dev/dri only, NVIDIA ready":         {true, intelReady, dri, "pending", false},
+		"/dev/dri and the request, ready":     {true, intelReady, withRequest(true, []string{"gpu"}), "active", false},
+		"/dev/dri only, NVIDIA not ready":     {true, nvidiaHost(gpu.NvidiaNoToolkit, 1), dri, "active", false},
+		"asks NVIDIA itself, runs":            {true, nvidiaOnly, plain, "active", true},
+		"asks NVIDIA itself, /dev/dri, ready": {true, intelReady, dri, "active", true},
+		"asks NVIDIA itself, stopped":         {true, nvidiaOnly, stopped, "pending", true},
+		"does not ask, runs with a request":   {false, nvidia, withRequest(true, []string{"gpu"}), "off", false},
 	} {
-		if got := gpuState(tc.wanted, tc.host, tc.c); got != tc.want {
+		if got := gpuState(tc.wanted, tc.asks, tc.host, tc.c); got != tc.want {
 			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)
 		}
 	}
@@ -890,6 +901,27 @@ func TestGPUServiceStatesListsEveryService(t *testing.T) {
 		return nil, nil
 	}
 	GPUServiceStates(context.Background(), &ComposeApp{Services: types.Services{"p": gpuSvc(false, nil)}}, hostWith(1))
+}
+
+// GPUServiceStates tells gpuState which services ask NVIDIA themselves: on an NVIDIA-only host a
+// hand-written `runtime: nvidia` has neither /dev/dri nor a device request, and runs with the card.
+func TestGPUServiceStatesAServiceAskingNvidiaItself(t *testing.T) {
+	old := GPUInspectServices
+	t.Cleanup(func() { GPUInspectServices = old })
+	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		running := dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+			State: &dockertypes.ContainerState{Running: true}, HostConfig: &container.HostConfig{},
+		}}
+		return map[string][]dockertypes.ContainerJSON{"own": {running}, "ours": {running}}, nil
+	}
+	app := &ComposeApp{Services: types.Services{
+		"own":  gpuSvc(true, func(s *types.ServiceConfig) { s.Runtime = "nvidia" }),
+		"ours": gpuSvc(true, nil),
+	}}
+	host := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}, NVIDIA: gpu.NvidiaReady}
+	if got, want := GPUServiceStates(context.Background(), app, host), map[string]string{"own": "active", "ours": "pending"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("states = %v, want %v", got, want)
+	}
 }
 
 func TestGPUServiceStatesSurvivesADockerError(t *testing.T) {
