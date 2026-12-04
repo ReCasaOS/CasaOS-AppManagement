@@ -678,6 +678,40 @@ func TestThroughCreateReportsAFailedStartAfterCreate(t *testing.T) {
 	if !handled || !errors.Is(err, failed) {
 		t.Fatalf("handled=%v err=%v", handled, err)
 	}
+	if len(compose.creates) != 1 {
+		t.Fatalf("no NVIDIA request of ours: no second attempt, calls %v", compose.calls)
+	}
+
+	// on a ready host the failure is not cured by dropping the request: still reported, after one retry
+	stubDetectGPU(t, readyWithNode)
+	compose = &fakeCompose{startErr: failed}
+	handled, err = appOnDisk(t, true).throughCreate(context.Background(), compose, false)
+	if !handled || !errors.Is(err, failed) || !slices.Equal(compose.calls, []string{"create", "start", "create", "start"}) {
+		t.Fatalf("handled=%v err=%v calls=%v", handled, err, compose.calls)
+	}
+}
+
+// A Restart "to use the card" on a host whose `ready` was wrong ends with the app started
+// without the card, reported as a success.
+func TestThroughCreateCuredByDroppingTheNvidiaRequest(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, readyWithNode)
+
+	compose := &fakeCompose{startErrs: []error{errors.New("no known GPU vendor")}}
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, true)
+	if !handled || err != nil || !slices.Equal(compose.calls, []string{"stop", "create", "start", "create", "start"}) {
+		t.Fatalf("handled=%v err=%v calls=%v", handled, err, compose.calls)
+	}
+
+	// the retry's Create failing is reported, not taken for a re-create that never reached the
+	// containers: the first Create made them
+	broken := errors.New("create refused")
+	compose = &fakeCompose{startErrs: []error{errors.New("no known GPU vendor")}, createErrs: []error{nil, broken}}
+	handled, err = appOnDisk(t, true).throughCreate(context.Background(), compose, false)
+	if !handled || !errors.Is(err, broken) {
+		t.Fatalf("handled=%v err=%v calls=%v", handled, err, compose.calls)
+	}
 }
 
 func TestGPUState(t *testing.T) {

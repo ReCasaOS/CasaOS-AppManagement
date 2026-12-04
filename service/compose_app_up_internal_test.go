@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -20,14 +21,22 @@ type fakeCompose struct {
 	startErr     error
 	startCalled  bool
 	startOptions api.StartOptions
+	startErrs    []error // when set, the error of each Start in turn (nil past the end), instead of startErr
+	createErrs   []error // the error of each Create in turn, createErr past the end
 	created      *types.Project
+	creates      []*types.Project // every project Create was given
+	starts       []*types.Project // every project Start was given
 	calls        []string
 	startBlocks  bool // Start waits for ctx, as a wait that never confirms
 }
 
 func (f *fakeCompose) Create(_ context.Context, project *types.Project, _ api.CreateOptions) error {
 	f.created = project
+	f.creates = append(f.creates, project)
 	f.calls = append(f.calls, "create")
+	if n := len(f.creates); n <= len(f.createErrs) {
+		return f.createErrs[n-1]
+	}
 	return f.createErr
 }
 
@@ -44,6 +53,13 @@ func (f *fakeCompose) Start(ctx context.Context, _ string, options api.StartOpti
 		return ctx.Err()
 	}
 	f.startOptions = options
+	f.starts = append(f.starts, options.Project)
+	if f.startErrs != nil {
+		if n := len(f.starts); n <= len(f.startErrs) {
+			return f.startErrs[n-1]
+		}
+		return nil
+	}
 	return f.startErr
 }
 
@@ -181,6 +197,103 @@ func TestUpGPUWantedNoneUsable(t *testing.T) {
 	}
 	if compose.created == nil || len(compose.created.Services["web"].Devices) != 0 {
 		t.Fatal("Create must run, without /dev/dri")
+	}
+}
+
+// a render node and an NVIDIA stack said ready
+func readyWithNode() gpu.Host {
+	h := oneRenderNode()
+	h.NVIDIA = gpu.NvidiaReady
+	return h
+}
+
+func requireNvidiaRequest(t *testing.T, project *types.Project, want bool) {
+	t.Helper()
+	got := project.Services["web"].Gpus
+	if want && !reflect.DeepEqual(got, []types.DeviceRequest{{Count: -1}}) {
+		t.Fatalf("compose must get the NVIDIA request, got %+v", got)
+	}
+	if !want && len(got) != 0 {
+		t.Fatalf("compose must get no NVIDIA request, got %+v", got)
+	}
+}
+
+func TestUpGivesNvidia(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, readyWithNode)
+
+	app, compose := gpuApp(), &fakeCompose{}
+	if err := app.up(context.Background(), compose, false); err != nil {
+		t.Fatal(err)
+	}
+	requireGPUDerived(t, compose.created, app)
+	requireNvidiaRequest(t, compose.created, true)
+	requireNvidiaRequest(t, compose.startOptions.Project, true)
+	if len(app.Services["web"].Gpus) != 0 {
+		t.Fatal("the app itself must not carry the derived request")
+	}
+}
+
+// Docker 29 without NVIDIA creates the container with the request and refuses to start it
+// ("failed to discover GPU vendor from CDI"): the app is created and started again without it.
+func TestUpStartsAgainWithoutTheNvidiaRequestDockerCannotServe(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	stubDetectGPU(t, readyWithNode)
+
+	app := gpuApp()
+	compose := &fakeCompose{startErrs: []error{errors.New("failed to discover GPU vendor from CDI: no known GPU vendor found")}}
+	if err := app.up(context.Background(), compose, false); err != nil {
+		t.Fatalf("the second attempt came up: %v", err)
+	}
+	if !reflect.DeepEqual(compose.calls, []string{"create", "start", "create", "start"}) {
+		t.Fatalf("calls: %v", compose.calls)
+	}
+	requireNvidiaRequest(t, compose.creates[0], true)
+	requireNvidiaRequest(t, compose.creates[1], false)
+	requireGPUDerived(t, compose.creates[1], app) // /dev/dri stays
+	requireNvidiaRequest(t, compose.starts[1], false)
+}
+
+func TestUpRetryWithoutNvidiaIsOnceAndOnlyForOurRequest(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+
+	refused, again := errors.New("no known GPU vendor"), errors.New("still refused")
+	fileAsks := gpuApp()
+	web := fileAsks.Services["web"]
+	web.Gpus = []types.DeviceRequest{{Driver: "nvidia", Count: 1}}
+	fileAsks.Services["web"] = web
+
+	for name, tc := range map[string]struct {
+		app      *ComposeApp
+		host     func() gpu.Host
+		errs     []error
+		want     error
+		creates  int
+		noDetect bool
+	}{
+		"start not confirmed":      {gpuApp(), readyWithNode, []error{fmt.Errorf("x: %w", errUpNotConfirmed)}, errUpNotConfirmed, 1, false},
+		"request from the file":    {fileAsks, readyWithNode, []error{refused}, refused, 1, false},
+		"app without the intent":   {&ComposeApp{Name: "plain"}, nil, []error{refused}, refused, 1, true},
+		"no NVIDIA, DRI only":      {gpuApp(), oneRenderNode, []error{refused}, refused, 1, false},
+		"second attempt fails too": {gpuApp(), readyWithNode, []error{refused, again}, again, 2, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.noDetect {
+				stubDetectGPU(t, func() gpu.Host { t.Fatal("detectGPU must not run for an app without the intent"); return gpu.Host{} })
+			} else {
+				stubDetectGPU(t, tc.host)
+			}
+			compose := &fakeCompose{startErrs: tc.errs}
+			if err := tc.app.up(context.Background(), compose, false); !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if len(compose.creates) != tc.creates || len(compose.starts) != tc.creates {
+				t.Fatalf("calls: %v, want %d create(s) and start(s)", compose.calls, tc.creates)
+			}
+		})
 	}
 }
 
