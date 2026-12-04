@@ -64,6 +64,19 @@ func TestAbsentPartsOfTheBoxAreSkippedWithAReason(t *testing.T) {
 // folder too, never left out for its size, and a restore may put it back. A box
 // that has none has no such file, and that is a skip. The verification schedule
 // stays last, which the tests around this one count on.
+// The addresses the box watches are on the fixed list as well, by the same rule.
+func TestSystemBackupHoldsTheWatchedAddresses(t *testing.T) {
+	atTheDefaultDataRoot(t)
+
+	const monitors = "/var/lib/casaos/monitors.json"
+	if paths := systemBackupPaths(); !slices.Contains(paths, monitors) || paths[len(paths)-1] != VerificationSchedulePath {
+		t.Fatalf("the watched addresses are part of the box, and the verification schedule stays last: %v", paths)
+	}
+	if !systemRestorable(monitors) || !slices.Contains(systemSecretFiles, monitors) {
+		t.Fatal("a restore may put the watched addresses back, to root only")
+	}
+}
+
 func TestSystemBackupHoldsTheAPIWidgets(t *testing.T) {
 	atTheDefaultDataRoot(t)
 
