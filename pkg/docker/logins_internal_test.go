@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	cliconfig "github.com/docker/cli/cli/config"
+	"github.com/docker/cli/cli/config/types"
 )
 
 // loginHome points Docker's config at an empty folder and has the registry take every login but a password of "wrong".
@@ -145,8 +147,9 @@ func TestAConfigThatKeepsItsLoginsInAHelperIsLeftAlone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Logins(); !errors.Is(err, ErrLoginHelper) {
-		t.Fatal(err)
+	// the list is empty, and a change says why
+	if logins, err := Logins(); err != nil || len(logins) != 0 {
+		t.Fatalf("%v %v", logins, err)
 	}
 	if _, err := SaveLogin(context.Background(), "ghcr.io", "a", "p"); !errors.Is(err, ErrLoginHelper) {
 		t.Fatal(err)
@@ -156,5 +159,57 @@ func TestAConfigThatKeepsItsLoginsInAHelperIsLeftAlone(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(home, "config.json")); string(got) != text {
 		t.Fatalf("%s", got)
+	}
+}
+
+// The update check and the tag listing sign in by themselves, with the login a pull would send: whatever the password holds.
+func TestTheUpdateCheckSignsInWithTheLoginAsTyped(t *testing.T) {
+	for _, password := range []string{"s3cret", "p?", "pp?", "ppp?", "~~~", "é", "a:b", "p>q"} {
+		encoded, err := EncodeAuth(types.AuthConfig{Username: "ci", Password: password})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := base64.StdEncoding.EncodeToString([]byte("ci:" + password))
+		if got := TransformAuth(encoded); got != want {
+			t.Errorf("%q: %q, want %q", password, got, want)
+		}
+	}
+}
+
+// A real registry, when one is named: LOGIN_REGISTRY=host:port LOGIN_USER=… LOGIN_PASSWORD=…, on the Docker this test reaches.
+func TestALoginIsTakenByARealRegistryAndServesAPull(t *testing.T) {
+	server, user, password := os.Getenv("LOGIN_REGISTRY"), os.Getenv("LOGIN_USER"), os.Getenv("LOGIN_PASSWORD")
+	if server == "" {
+		t.Skip("LOGIN_REGISTRY is not set")
+	}
+	t.Setenv("DOCKER_CONFIG", "")
+	previous := cliconfig.Dir()
+	cliconfig.SetDir(filepath.Join(t.TempDir(), ".docker"))
+	t.Cleanup(func() { cliconfig.SetDir(previous) })
+	image := server + "/nothing/here:latest"
+	pull := func() string {
+		err := PullImage(context.Background(), image, func(out io.ReadCloser) { _, _ = io.Copy(io.Discard, out) })
+		if err == nil {
+			t.Fatal("an image that is not there was pulled")
+		}
+		return err.Error()
+	}
+
+	before := pull()
+	if _, err := SaveLogin(context.Background(), server, user, password+"x"); !errors.Is(err, ErrLoginInvalid) {
+		t.Fatalf("a wrong password: %v", err)
+	}
+	if logins, _ := Logins(); len(logins) != 0 {
+		t.Fatalf("a refused login was kept: %v", logins)
+	}
+	login, err := SaveLogin(context.Background(), server, user, password)
+	if err != nil || login != (Login{server, user}) {
+		t.Fatalf("%v %v", login, err)
+	}
+	after := pull()
+	t.Logf("without the login: %s", before)
+	t.Logf("with the login: %s", after)
+	if before == after {
+		t.Fatal("the login changed nothing to the pull")
 	}
 }

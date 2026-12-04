@@ -64,6 +64,7 @@ func LoginServer(typed string) (string, error) {
 
 // loginFile is Docker's config for the user this process runs as, the one `docker login` writes
 // for root: ~/.docker/config.json, or $DOCKER_CONFIG. A file that is not there yet is an empty one.
+// A config that keeps its logins in a credential helper is not one to write to.
 func loginFile() (*configfile.ConfigFile, error) {
 	file, err := cliconfig.Load(cliconfig.Dir())
 	if err != nil {
@@ -75,9 +76,13 @@ func loginFile() (*configfile.ConfigFile, error) {
 	return file, nil
 }
 
-// Logins lists the registries the box has a login for, by name.
+// Logins lists the registries the box has a login for in that file, by name. A config that keeps
+// its logins in a credential helper has none there: the list is empty, and a change says why.
 func Logins() ([]Login, error) {
 	file, err := loginFile()
+	if errors.Is(err, ErrLoginHelper) {
+		return []Login{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
