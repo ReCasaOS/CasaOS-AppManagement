@@ -29,6 +29,8 @@ type ComposeService struct {
 	installationInProgress sync.Map
 	_recoveryDone          atomic.Bool
 	_recoveryStartedAt     time.Time
+	gpuMu                  sync.Mutex
+	gpuTried               map[string]bool
 }
 
 func (s *ComposeService) PrepareWorkingDirectory(name string) (string, error) {
