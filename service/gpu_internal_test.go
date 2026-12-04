@@ -300,7 +300,7 @@ func resetNvidiaCache(t *testing.T, deadline time.Duration) {
 	}
 	clear := func() {
 		nvidiaCache.Lock()
-		nvidiaCache.set, nvidiaCache.flight, nvidiaCache.running, nvidiaCache.state = false, nil, false, ""
+		nvidiaCache.set, nvidiaCache.flight, nvidiaCache.running, nvidiaCache.state, nvidiaCache.kept = false, nil, false, "", false
 		nvidiaCache.Unlock()
 	}
 	clear()
@@ -467,7 +467,7 @@ func TestCachedNvidiaStateDeadlineAnswer(t *testing.T) {
 		"no card, nvidia-smi found, too slow":       {gpu.Host{}, true, gpu.NvidiaNoDriver},
 	} {
 		t.Run(name, func(t *testing.T) {
-			resetNvidiaCache(t, 30*time.Millisecond)
+			resetNvidiaCache(t, 200*time.Millisecond) // every row hangs; the steps before the hang have time to record
 			release := make(chan struct{})
 			t.Cleanup(func() { close(release) })
 			p := gpu.Probes{
@@ -508,38 +508,58 @@ func readyProbes(smi error, runtimes []string, info error, hang <-chan struct{})
 	}
 }
 
-// A run that could not read the host keeps a previous ready; a real answer replaces it.
+// A run that could not read the host keeps a previous answered ready, for one period only; a real
+// answer replaces it, and an answered ready makes the grace available again.
 func TestCachedNvidiaStateKeepsReadyOverAProbeThatCouldNotAnswer(t *testing.T) {
 	logger.LogInitConsoleOnly()
 	nvidia := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}}
-	ready := readyProbes(nil, []string{"nvidia"}, nil, nil)
-	for name, tc := range map[string]struct {
-		first bool // the first run answered ready
-		then  func(hang <-chan struct{}) gpu.Probes
-		want  string
-	}{
-		"ready, then a timeout":        {true, func(h <-chan struct{}) gpu.Probes { return readyProbes(nil, []string{"nvidia"}, nil, h) }, gpu.NvidiaReady},
-		"ready, then Info fails":       {true, func(<-chan struct{}) gpu.Probes { return readyProbes(nil, nil, errors.New("EOF"), nil) }, gpu.NvidiaReady},
-		"ready, then nvidia-smi fails": {true, func(<-chan struct{}) gpu.Probes { return readyProbes(errors.New("exit 9"), nil, nil, nil) }, gpu.NvidiaNoDriver},
-		"ready, then no runtime":       {true, func(<-chan struct{}) gpu.Probes { return readyProbes(nil, []string{"runc"}, nil, nil) }, gpu.NvidiaNotConfigured},
-		"never ready, then a timeout":  {false, func(h <-chan struct{}) gpu.Probes { return readyProbes(nil, []string{"nvidia"}, nil, h) }, gpu.NvidiaNotConfigured},
-		"never ready, then Info fails": {false, func(<-chan struct{}) gpu.Probes { return readyProbes(nil, nil, errors.New("EOF"), nil) }, gpu.NvidiaNotConfigured},
+	// one probe run each: ready, runc (answered, no runtime), smiFail (exit status), smiTimeout
+	// (nvidia-smi killed by its timeout), info (Info error), deadline (Docker hangs past the deadline)
+	type step struct{ run, want string }
+	R, NC, ND := gpu.NvidiaReady, gpu.NvidiaNotConfigured, gpu.NvidiaNoDriver
+	for name, steps := range map[string][]step{
+		"ready, then nvidia-smi fails":       {{"ready", R}, {"smiFail", ND}},
+		"ready, then no runtime":             {{"ready", R}, {"runc", NC}},
+		"never ready, then a deadline":       {{"runc", NC}, {"deadline", NC}},
+		"never ready, then Info fails":       {{"runc", NC}, {"info", NC}},
+		"nvidia-smi timeout twice":           {{"ready", R}, {"smiTimeout", R}, {"smiTimeout", ND}},
+		"deadline twice":                     {{"ready", R}, {"deadline", R}, {"deadline", NC}},
+		"Info fails twice":                   {{"ready", R}, {"info", R}, {"info", NC}},
+		"an answered ready renews the grace": {{"ready", R}, {"smiTimeout", R}, {"ready", R}, {"smiTimeout", R}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			resetNvidiaCache(t, 50*time.Millisecond)
-			release := make(chan struct{})
-			t.Cleanup(func() { close(release) })
+			resetNvidiaCache(t, 0)
 			clock := time.Unix(1000, 0)
 			now := func() time.Time { return clock }
-
-			first := ready
-			if !tc.first {
-				first = readyProbes(nil, []string{"runc"}, nil, nil)
-			}
-			cachedNvidiaState(context.Background(), nvidia, first, now)
-			clock = clock.Add(6 * time.Second) // past the cache
-			if got := cachedNvidiaState(context.Background(), nvidia, tc.then(release), now); got != tc.want {
-				t.Fatalf("state = %q, want %q", got, tc.want)
+			for i, st := range steps {
+				var hang chan struct{}
+				var p gpu.Probes
+				nvidiaProbeDeadline = 5 * time.Second // only the deadline step may reach it
+				switch st.run {
+				case "ready":
+					p = readyProbes(nil, []string{"nvidia"}, nil, nil)
+				case "runc":
+					p = readyProbes(nil, []string{"runc"}, nil, nil)
+				case "smiFail":
+					p = readyProbes(errors.New("exit status 9"), nil, nil, nil)
+				case "smiTimeout":
+					p = readyProbes(context.DeadlineExceeded, nil, nil, nil)
+				case "info":
+					p = readyProbes(nil, nil, errors.New("EOF"), nil)
+				case "deadline":
+					hang = make(chan struct{})
+					nvidiaProbeDeadline = 30 * time.Millisecond
+					p = readyProbes(nil, []string{"nvidia"}, nil, hang)
+				}
+				got := cachedNvidiaState(context.Background(), nvidia, p, now)
+				if hang != nil {
+					close(hang)
+					waitProbeReturned(t)
+				}
+				if got != st.want {
+					t.Fatalf("step %d (%s): state = %q, want %q", i, st.run, got, st.want)
+				}
+				clock = clock.Add(61 * time.Second) // past any cache
 			}
 		})
 	}

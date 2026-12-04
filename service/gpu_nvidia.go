@@ -71,6 +71,7 @@ var nvidiaCache struct {
 	state  string
 	at     time.Time
 	ttl    time.Duration // how long state is kept
+	kept   bool          // state is a ready kept over a run that could not answer, not an answer
 	set    bool
 	flight *nvidiaFlight
 	// running is set while a probe goroutine is alive, abandoned or not; only that goroutine clears it
@@ -104,7 +105,8 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 		// answered is false when the run could not read the host (the deadline, or Docker's Info
 		// failing): then a previous ready is kept, so an update or a re-applied variable does not
 		// re-create a running app without its card over a hiccup. up's retry without the request
-		// is the net if that ready is wrong. byProbe clears the running marker in the same step, so a
+		// is the net if that ready is wrong. Only an answered ready is kept, and for one period: the
+		// next run that cannot answer gives its own state. byProbe clears the running marker in the same step, so a
 		// cleared marker means the probe's answer was offered.
 		resolve := func(state string, answered, byProbe bool, ttl time.Duration) (applied, kept bool) {
 			c.Lock()
@@ -115,15 +117,15 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 				c.Unlock()
 				return false, false
 			}
-			kept = !answered && c.set && c.state == gpu.NvidiaReady && state != gpu.NvidiaReady
+			kept = !answered && c.set && c.state == gpu.NvidiaReady && !c.kept && state != gpu.NvidiaReady
 			if kept {
 				state = gpu.NvidiaReady
 			}
-			c.state, c.at, c.ttl, c.set, c.flight = state, now(), ttl, true, nil
+			c.state, c.at, c.ttl, c.kept, c.set, c.flight = state, now(), ttl, kept, true, nil
 			close(f.done)
 			c.Unlock()
 			if kept {
-				logger.Warn("the NVIDIA probe could not answer, so its last answer, ready, is kept")
+				logger.Warn("the NVIDIA probe could not answer, so its last answer, ready, is kept for one more period")
 			}
 			return true, kept
 		}
