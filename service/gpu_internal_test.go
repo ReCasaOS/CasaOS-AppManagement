@@ -10,6 +10,8 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
+	dockertypes "github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
 )
 
 func gpuSvc(want bool, mod func(*types.ServiceConfig)) types.ServiceConfig {
@@ -269,5 +271,58 @@ func TestThroughCreateUnconfirmedStartIsNotAFailure(t *testing.T) {
 	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, false)
 	if !handled || err != nil {
 		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+}
+
+func TestGPUState(t *testing.T) {
+	dri := &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: &container.HostConfig{
+		Resources: container.Resources{Devices: []container.DeviceMapping{{PathOnHost: "/dev/dri"}}},
+	}}}
+	plain := &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: &container.HostConfig{}}}
+
+	for name, tc := range map[string]struct {
+		wanted bool
+		host   gpu.Host
+		c      *dockertypes.ContainerJSON
+		want   string
+	}{
+		"does not ask":                       {false, hostWith(1), dri, "off"},
+		"container has /dev/dri":             {true, hostWith(1), dri, "active"},
+		"has it though the host lost it":     {true, gpu.Host{}, dri, "active"},
+		"asks, no container, host usable":    {true, hostWith(1), nil, "pending"},
+		"asks, container without the device": {true, hostWith(1), plain, "pending"},
+		"asks, no host-config at all":        {true, hostWith(1), &dockertypes.ContainerJSON{}, "pending"},
+		"asks, host cannot serve":            {true, gpu.Host{}, nil, "unavailable"},
+	} {
+		if got := gpuState(tc.wanted, tc.host, tc.c); got != tc.want {
+			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestGPUServiceStatesListsEveryService(t *testing.T) {
+	old := gpuInspectServices
+	t.Cleanup(func() { gpuInspectServices = old })
+	gpuInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		return map[string][]dockertypes.ContainerJSON{"gpu": {{ContainerJSONBase: &dockertypes.ContainerJSONBase{HostConfig: &container.HostConfig{
+			Resources: container.Resources{Devices: []container.DeviceMapping{{PathOnHost: "/dev/dri"}}},
+		}}}}}, nil
+	}
+	app := &ComposeApp{Services: types.Services{"gpu": gpuSvc(true, nil), "later": gpuSvc(true, nil), "plain": gpuSvc(false, nil)}}
+
+	got, err := GPUServiceStates(context.Background(), app, hostWith(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"gpu": "active", "later": "pending", "plain": "off"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("states = %v, want %v", got, want)
+	}
+
+	gpuInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		t.Fatal("Docker must not be asked for an app that does not ask for the GPU")
+		return nil, nil
+	}
+	if _, err := GPUServiceStates(context.Background(), &ComposeApp{Services: types.Services{"p": gpuSvc(false, nil)}}, hostWith(1)); err != nil {
+		t.Fatal(err)
 	}
 }

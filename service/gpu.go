@@ -11,6 +11,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/compose/v5/pkg/api"
+	dockertypes "github.com/docker/docker/api/types"
 )
 
 // gpuWanted reports whether services.<name>.x-casaos.gpu is exactly the boolean true.
@@ -128,4 +129,78 @@ func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreat
 		return true, err
 	}
 	return true, nil
+}
+
+// GPUHost reads the host's GPUs.
+func GPUHost() gpu.Host { return detectGPU() }
+
+// gpuState is what one service has of the GPU: off if it does not ask; active if its container
+// already has a /dev/dri device; else pending when the host can serve it, unavailable when not.
+func gpuState(wanted bool, host gpu.Host, c *dockertypes.ContainerJSON) string {
+	if !wanted {
+		return "off"
+	}
+	if c != nil && c.ContainerJSONBase != nil && c.HostConfig != nil {
+		for _, d := range c.HostConfig.Devices {
+			if strings.HasPrefix(d.PathOnHost, "/dev/dri") {
+				return "active"
+			}
+		}
+	}
+	if host.Usable() {
+		return "pending"
+	}
+	return "unavailable"
+}
+
+// gpuInspectServices seam: the containers of each service that asks for the GPU, by service name.
+var gpuInspectServices = func(ctx context.Context, a *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+	apiService, dockerClient, err := apiService()
+	if err != nil {
+		return nil, err
+	}
+	defer dockerClient.Close()
+
+	summaries, err := apiService.Ps(ctx, a.Name, api.PsOptions{All: true})
+	if err != nil {
+		return nil, err
+	}
+
+	out := map[string][]dockertypes.ContainerJSON{}
+	for _, summary := range summaries {
+		if svc, ok := a.Services[summary.Service]; !ok || !gpuWanted(svc) {
+			continue
+		}
+		c, err := MyService.Docker().DescribeContainer(ctx, summary.ID)
+		if err != nil {
+			return nil, err
+		}
+		out[summary.Service] = append(out[summary.Service], *c)
+	}
+	return out, nil
+}
+
+// GPUServiceStates gives the GPU state of every service of a. A service with several containers
+// is active as soon as one of them has the GPU. Docker is asked only if a service asks for it.
+func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) (map[string]string, error) {
+	var containers map[string][]dockertypes.ContainerJSON
+	if a.wantsGPU() {
+		var err error
+		if containers, err = gpuInspectServices(ctx, a); err != nil {
+			return nil, err
+		}
+	}
+
+	states := make(map[string]string, len(a.Services))
+	for name, svc := range a.Services {
+		wanted := gpuWanted(svc)
+		state := gpuState(wanted, host, nil)
+		for i := range containers[name] {
+			if s := gpuState(wanted, host, &containers[name][i]); s == "active" {
+				state = s
+			}
+		}
+		states[name] = state
+	}
+	return states, nil
 }
