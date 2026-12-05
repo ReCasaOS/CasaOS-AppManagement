@@ -64,3 +64,53 @@ func TestCloseIsRefusedWhileKeptFilesAreAside(t *testing.T) {
 	syncs, _ := enabled(t)
 	assert.Len(t, syncs, 2, "everything stays held")
 }
+
+func TestResticChecksSkipTheDestinationsOfTheClonedBox(t *testing.T) {
+	checksInTempDir(t)
+	useCloneMarker(t)
+	require.NoError(t, writeCloneMarker([]BackupSchedule{{Destination: "nas"}}, ""))
+	checker := &fakeChecker{destinations: []string{"nas", "mine"}, kept: map[string]bool{"nas": true, "mine": true}}
+
+	RunDueResticChecks(t.Context(), checkDay, checker)
+
+	assert.Equal(t, []string{"mine"}, checker.checked)
+}
+
+func TestResticChecksWithoutAMarkerCheckEveryDestination(t *testing.T) {
+	checksInTempDir(t)
+	useCloneMarker(t)
+	checker := &fakeChecker{destinations: []string{"nas", "mine"}, kept: map[string]bool{"nas": true, "mine": true}}
+
+	RunDueResticChecks(t.Context(), checkDay, checker)
+
+	assert.Equal(t, []string{"nas", "mine"}, checker.checked)
+}
+
+func TestResticChecksWithAnUnreadableMarkerSkipNothing(t *testing.T) {
+	checksInTempDir(t)
+	useCloneMarker(t)
+	writeTo(t, CloneMarkerPath, "{")
+	checker := &fakeChecker{destinations: []string{"nas"}, kept: map[string]bool{"nas": true}}
+
+	RunDueResticChecks(t.Context(), checkDay, checker)
+
+	assert.Equal(t, []string{"nas"}, checker.checked)
+}
+
+func TestTheMarkerHoldsTheDestinationTheCloneWasReadFrom(t *testing.T) {
+	lister, destinations := closingBox(t)
+	useCloneMarker(t)
+	useVerificationSchedule(t)
+	// no schedule of the clone names "nas", where it was read from
+	require.NoError(t, SaveBackupSchedules([]BackupSchedule{{App: "blog", Destination: "offsite", Every: ScheduleDaily, At: "03:00", Enabled: true}}))
+	_, err := updateRebuild(func(job *Rebuild) error { job.Mode = RebuildModeClone; return nil })
+	require.NoError(t, err)
+
+	_, err = CloseRebuild(lister, destinations)
+	require.NoError(t, err)
+
+	marker, err := LoadCloneMarker()
+	require.NoError(t, err)
+	require.NotNil(t, marker)
+	assert.ElementsMatch(t, []string{"nas", "offsite"}, marker.Destinations)
+}

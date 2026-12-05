@@ -276,8 +276,13 @@ func LoadCloneMarker() (*CloneMarker, error) {
 	return marker, nil
 }
 
-func writeCloneMarker(schedules []BackupSchedule) error {
+// writeCloneMarker writes the destinations of the schedules and the one the clone was read
+// from, when it is known: the other box backs up to that one too.
+func writeCloneMarker(schedules []BackupSchedule, source string) error {
 	marker := CloneMarker{Destinations: []string{}, At: time.Now().UTC()}
+	if source != "" {
+		marker.Destinations = append(marker.Destinations, source)
+	}
 	for _, schedule := range schedules {
 		if !slices.Contains(marker.Destinations, schedule.Destination) {
 			marker.Destinations = append(marker.Destinations, schedule.Destination)

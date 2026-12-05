@@ -176,7 +176,7 @@ func CloseRebuild(lister backupLister, destinations func() ([]string, error)) ([
 			return nil, err
 		}
 		// the marker comes before the job goes: a clone without it would not guard its destinations
-		if err := writeCloneMarker(schedules); err != nil {
+		if err := writeCloneMarker(schedules, job.Destination); err != nil {
 			return nil, err
 		}
 	}
