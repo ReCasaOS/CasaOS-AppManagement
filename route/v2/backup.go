@@ -415,7 +415,7 @@ func (a *AppManagement) BackupSchedules(ctx echo.Context) error {
 // Every schedule is checked before any is saved. A list saved half-valid is a box
 // where some backups run and some silently never will, and nothing on the screen
 // tells the two apart.
-func (a *AppManagement) SetBackupSchedules(ctx echo.Context) error {
+func (a *AppManagement) SetBackupSchedules(ctx echo.Context, params codegen.SetBackupSchedulesParams) error {
 	var incoming []codegen.BackupSchedule
 	if err := ctx.Bind(&incoming); err != nil {
 		message := err.Error()
@@ -447,7 +447,7 @@ func (a *AppManagement) SetBackupSchedules(ctx echo.Context) error {
 		schedules = append(schedules, schedule)
 	}
 
-	if err := service.GuardCloneSchedules(existing, schedules, ctx.QueryParam("confirm_shared") == "true"); err != nil {
+	if err := service.GuardCloneSchedules(existing, schedules, params.ConfirmShared != nil && *params.ConfirmShared); err != nil {
 		if errors.Is(err, service.ErrCloneSharedDestination) {
 			message := err.Error()
 			return ctx.JSON(http.StatusConflict, codegen.ResponseConflict{Message: &message})

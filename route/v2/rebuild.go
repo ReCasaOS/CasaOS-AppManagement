@@ -76,6 +76,21 @@ func (a *AppManagement) GetRebuild(ctx echo.Context) error {
 	return rebuildOK(ctx, "OK", data)
 }
 
+func rebuildRequestFrom(body codegen.RebuildRequest) service.RebuildRequest {
+	request := service.RebuildRequest{Destination: body.Destination, BoxStamp: body.BoxStamp}
+	if body.Mode != nil {
+		request.Mode = string(*body.Mode)
+	}
+	for _, app := range body.Apps {
+		request.Apps = append(request.Apps, service.RebuildApp{Name: app.Name, Stamp: app.Stamp, Data: app.Data != nil && *app.Data})
+	}
+	if body.AllowMissing != nil {
+		request.AllowMissing = *body.AllowMissing
+	}
+
+	return request
+}
+
 func (a *AppManagement) StartRebuild(ctx echo.Context) error {
 	var body codegen.RebuildRequest
 	if err := ctx.Bind(&body); err != nil {
@@ -85,13 +100,7 @@ func (a *AppManagement) StartRebuild(ctx echo.Context) error {
 	if job, err := service.LoadRebuild(); job != nil || err != nil {
 		return backupBadRequest(ctx, service.ErrRebuildOpen)
 	}
-	request := service.RebuildRequest{Destination: body.Destination, BoxStamp: body.BoxStamp}
-	for _, app := range body.Apps {
-		request.Apps = append(request.Apps, service.RebuildApp{Name: app.Name, Stamp: app.Stamp})
-	}
-	if body.AllowMissing != nil {
-		request.AllowMissing = *body.AllowMissing
-	}
+	request := rebuildRequestFrom(body)
 	if err := service.ValidateRebuild(ctx.Request().Context(), restic.NewRouter(), request); err != nil {
 		return backupBadRequest(ctx, err)
 	}

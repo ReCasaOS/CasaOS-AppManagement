@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	"github.com/labstack/echo/v4"
 	"gotest.tools/v3/assert"
@@ -86,19 +87,19 @@ func TestSetBackupSchedulesAnswers409OnSharedDestination(t *testing.T) {
 	t.Cleanup(func() { service.CloneMarkerPath = was })
 	assert.NilError(t, os.WriteFile(service.CloneMarkerPath, []byte(`{"destinations":["offsite"]}`), 0o600))
 
-	put := func(url string) *httptest.ResponseRecorder {
+	put := func(confirm bool) *httptest.ResponseRecorder {
 		body := `[{"app":"nextcloud","destination":"offsite","every":"daily","at":"03:00","enabled":true}]`
-		request := httptest.NewRequest(http.MethodPut, url, strings.NewReader(body))
+		request := httptest.NewRequest(http.MethodPut, "/v2/app_management/backup/schedules", strings.NewReader(body))
 		request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		recorder := httptest.NewRecorder()
-		assert.NilError(t, (&AppManagement{}).SetBackupSchedules(echo.New().NewContext(request, recorder)))
+		assert.NilError(t, (&AppManagement{}).SetBackupSchedules(echo.New().NewContext(request, recorder), codegen.SetBackupSchedulesParams{ConfirmShared: &confirm}))
 
 		return recorder
 	}
 
-	refused := put("/v2/app_management/backup/schedules")
+	refused := put(false)
 	assert.Equal(t, refused.Code, http.StatusConflict)
 	assert.Assert(t, strings.Contains(refused.Body.String(), service.ErrCloneSharedDestination.Error()))
 
-	assert.Equal(t, put("/v2/app_management/backup/schedules?confirm_shared=true").Code, http.StatusOK)
+	assert.Equal(t, put(true).Code, http.StatusOK)
 }

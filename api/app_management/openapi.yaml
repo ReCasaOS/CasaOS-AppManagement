@@ -996,6 +996,15 @@ paths:
       operationId: setBackupSchedules
       tags:
         - Backup methods
+      parameters:
+        - name: confirm_shared
+          in: query
+          required: false
+          description: |
+            Say yes to a schedule that sends a clone's backups to the destination the
+            other box also writes to; without it the list is refused with 409.
+          schema:
+            type: boolean
       requestBody:
         $ref: "#/components/requestBodies/RequestBackupSchedules"
       responses:
@@ -1003,6 +1012,8 @@ paths:
           $ref: "#/components/responses/ResponseOK"
         "400":
           $ref: "#/components/responses/ResponseBadRequest"
+        "409":
+          $ref: "#/components/responses/ResponseConflict"
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
@@ -6517,10 +6528,25 @@ components:
                 type: string
               stamp:
                 type: string
+              data:
+                type: boolean
+                default: false
+                description: |
+                  In a clone, bring the app's data as well; without it only the app is
+                  installed. A rebuild always brings the data.
         allow_missing:
           type: array
           items:
             type: string
+        mode:
+          type: string
+          enum: ["rebuild", "clone"]
+          default: rebuild
+          description: |
+            `rebuild` puts this box back as it was. `clone` takes the settings, the
+            accounts and the chosen apps of the other box, and keeps this box's own
+            identity and disks. The answer of `GET /backup/rebuild` gives `mode` and each
+            app's `data` as they were asked.
 
     RestoreRequest:
       required:
