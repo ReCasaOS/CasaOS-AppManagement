@@ -36,6 +36,12 @@ const (
 	RebuildAppSkipped = "skipped"
 )
 
+// The modes of a rebuild: the box as it was, or a clone that keeps this box's identity.
+const (
+	RebuildModeRebuild = "rebuild"
+	RebuildModeClone   = "clone"
+)
+
 // RebuildApp is one app of a rebuild.
 type RebuildApp struct {
 	Name    string            `json:"name"`
@@ -48,6 +54,8 @@ type RebuildApp struct {
 	Reinstall bool `json:"reinstall,omitempty"`
 	// Folders are the host folders its backup holds, to see which apps share one.
 	Folders []string `json:"folders,omitempty"`
+	// Data asks, in a clone, for the app's data too: without it only the app is installed.
+	Data bool `json:"data,omitempty"`
 }
 
 // RebuildPaused is a scheduled task the closing of a rebuild leaves off.
@@ -61,6 +69,7 @@ type RebuildPaused struct {
 // Rebuild is the document.
 type Rebuild struct {
 	Destination string       `json:"destination"`
+	Mode        string       `json:"mode,omitempty"`
 	BoxStamp    string       `json:"box_stamp"`
 	BoxDone     bool         `json:"box_done,omitempty"`
 	Phase       string       `json:"phase"`

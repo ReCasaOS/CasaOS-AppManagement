@@ -55,6 +55,7 @@ func NewRebuilder(restorer rebuildRestorer, docker backupDocker, install Restore
 type RebuildRequest struct {
 	Destination  string
 	BoxStamp     string
+	Mode         string
 	Apps         []RebuildApp // name and stamp of each app to restore
 	AllowMissing []string
 }
@@ -142,7 +143,7 @@ func (r Rebuilder) open(request RebuildRequest) error {
 
 	apps := []RebuildApp{}
 	for _, app := range request.Apps {
-		apps = append(apps, RebuildApp{Name: app.Name, Stamp: app.Stamp, State: RebuildAppTodo})
+		apps = append(apps, RebuildApp{Name: app.Name, Stamp: app.Stamp, State: RebuildAppTodo, Data: app.Data})
 	}
 	// the oldest backup first: of two apps holding one folder, the newer backup stays
 	sort.SliceStable(apps, func(i, j int) bool {
@@ -154,7 +155,7 @@ func (r Rebuilder) open(request RebuildRequest) error {
 	})
 
 	return saveRebuild(&Rebuild{
-		Destination: request.Destination, BoxStamp: request.BoxStamp, Phase: RebuildPhaseBox,
+		Destination: request.Destination, Mode: request.Mode, BoxStamp: request.BoxStamp, Phase: RebuildPhaseBox,
 		Apps: apps, AllowMissing: request.AllowMissing, StartedAt: time.Now().UTC(),
 	})
 }
@@ -183,7 +184,7 @@ func (r Rebuilder) Resume() error {
 			switch app.State {
 			case RebuildAppRunning, RebuildAppPartial, RebuildAppFailed:
 				again = append(again, app)
-				job.Apps[i] = RebuildApp{Name: app.Name, Stamp: app.Stamp, State: RebuildAppTodo, Reinstall: true, Folders: app.Folders}
+				job.Apps[i] = RebuildApp{Name: app.Name, Stamp: app.Stamp, State: RebuildAppTodo, Reinstall: true, Folders: app.Folders, Data: app.Data}
 			}
 		}
 		// an app restored again puts its folders back as its backup had them: the newer
@@ -258,9 +259,18 @@ func (r Rebuilder) RecoverAtStart() {
 	}
 }
 
-// startUnits starts the services a box restore stops.
+// startUnits starts the services a box restore stops, after putting back the files of this
+// box a clone set aside. If they cannot be put back, local-storage stays down: it must
+// never run on the other box's database.
 func (r Rebuilder) startUnits() {
+	putBackErr := putKeptBack()
+	if putBackErr != nil {
+		logger.Error("this box's own files could not be put back: its storage stays stopped", zap.Error(putBackErr))
+	}
 	for i := len(systemUnits) - 1; i >= 0; i-- {
+		if putBackErr != nil && systemUnits[i] == "casaos-local-storage" {
+			continue
+		}
 		if err := r.Units.Start(systemUnits[i]); err != nil {
 			logger.Error("a service did not start again after a rebuild cut short", zap.Error(err), zap.String("unit", systemUnits[i]))
 		}
@@ -423,7 +433,7 @@ func (r Rebuilder) restoreBox(ctx context.Context, job *Rebuild) error {
 	if err := r.putDestination(); err != nil {
 		return err
 	}
-	_, err := rebuildRestoreBox(ctx, r.Restorer, r.Units, SystemRestoreOptions{Destination: job.Destination, Stamp: job.BoxStamp})
+	_, err := rebuildRestoreBox(ctx, r.Restorer, r.Units, SystemRestoreOptions{Destination: job.Destination, Stamp: job.BoxStamp, Clone: job.Mode == RebuildModeClone})
 	// put back after a failure too: what stays in rclone's configuration then holds the
 	// destination in use, and what the owner repairs there is kept when trying again
 	putErr := r.putDestination()
@@ -480,7 +490,7 @@ func (r Rebuilder) restoreApp(ctx context.Context, job *Rebuild, i int) error {
 		installed = apps[app.Name]
 	}
 	report, err := rebuildRestoreApp(ctx, installed, r.Docker, r.Restorer, r.Install,
-		RestoreOptions{Destination: job.Destination, App: app.Name, Stamp: app.Stamp})
+		RestoreOptions{Destination: job.Destination, App: app.Name, Stamp: app.Stamp, NoData: job.Mode == RebuildModeClone && !app.Data})
 	switch {
 	case err != nil:
 		return set(RebuildAppFailed, err.Error(), nil)
