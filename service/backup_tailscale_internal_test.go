@@ -91,6 +91,7 @@ func TestRestoreLeavesARunningTailscale(t *testing.T) {
 	fileHolds(t, tailscaleStatePath, "mine")
 	noTemporaryState(t)
 	assert.DeepEqual(t, report.Skipped, []BackupEntry{{Path: tailscaleStatePath, Skip: "Tailscale already runs on this machine: left as it is"}})
+	assert.DeepEqual(t, report.Notes, []string{"the place of this box on the relay's private network was not put back: Tailscale already runs on this machine: left as it is"})
 	assert.Equal(t, len(units.calls), 0)
 }
 
@@ -104,6 +105,7 @@ func TestRestoreLeavesAnEnabledTailscale(t *testing.T) {
 	_, statErr := os.Stat(tailscaleStatePath)
 	assert.Assert(t, os.IsNotExist(statErr))
 	assert.Equal(t, report.Skipped[0].Skip, "Tailscale is set to start on this machine: left as it is")
+	assert.DeepEqual(t, report.Notes, []string{"the place of this box on the relay's private network was not put back: Tailscale is set to start on this machine: left as it is"})
 	assert.Equal(t, len(units.calls), 0)
 }
 
@@ -174,6 +176,7 @@ func TestCloneNeverStartsTailscale(t *testing.T) {
 	assert.Assert(t, os.IsNotExist(statErr))
 	assert.Equal(t, len(units.calls), 0)
 	assert.Equal(t, len(report.Restored), 0)
+	assert.Equal(t, len(report.Notes), 0, "left out by design: nothing to say")
 }
 
 func TestTailscaleStateIsRootOnly(t *testing.T) {
@@ -374,6 +377,7 @@ func TestRestoreLeavesAStateThatCannotBeRead(t *testing.T) {
 	assert.Assert(t, os.IsNotExist(statErr))
 	noTemporaryState(t)
 	assert.Equal(t, report.Skipped[0].Skip, "the backup's Tailscale state cannot be read: left out")
+	assert.DeepEqual(t, report.Notes, []string{"the place of this box on the relay's private network was not put back: the backup's Tailscale state cannot be read: left out"})
 	assert.Equal(t, len(units.calls), 0)
 }
 

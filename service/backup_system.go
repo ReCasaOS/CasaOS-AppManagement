@@ -488,6 +488,8 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 				}
 				if skip != "" {
 					report.Skipped = append(report.Skipped, BackupEntry{Path: operation.Target, Skip: skip})
+					// the rebuild shows the notes, not the skipped list
+					report.Notes = append(report.Notes, "the place of this box on the relay's private network was not put back: "+skip)
 
 					continue
 				}
