@@ -105,6 +105,9 @@ type RestoreOptions struct {
 	// it names them -- onto the app as it is, over what is there and deleting nothing.
 	// Empty restores the whole backup, as it was.
 	Paths []string
+	// NoData installs the app from the backup's compose file and .env when it is not
+	// installed, and copies nothing of its volumes or binds: it starts as new.
+	NoData bool
 	// Containers lists the app's containers; nil means ask Docker. A seam for the
 	// tests, as on BackupOptions.
 	Containers func(ctx context.Context) (map[string][]codegen.ContainerSummary, error)
@@ -129,6 +132,7 @@ var (
 	ErrRestoreNeedsDestination = errors.New("a restore needs a destination")
 	ErrRestoreNeedsApp         = errors.New("a restore needs an app")
 	ErrRestoreNeedsStamp       = errors.New("a restore needs the backup to restore from")
+	ErrRestorePathsNoData      = errors.New("a restore of some files cannot leave the data out")
 	ErrRestorePathsNeedApp     = errors.New("a restore of some files needs the app installed: install it, or restore the whole backup")
 )
 
@@ -148,6 +152,8 @@ func RestoreBackup(ctx context.Context, installed *ComposeApp, docker backupDock
 		return report, ErrRestoreNeedsApp
 	case opts.Stamp == "":
 		return report, ErrRestoreNeedsStamp
+	case opts.NoData && len(opts.Paths) > 0:
+		return report, ErrRestorePathsNoData
 	}
 
 	// listed from the start, before the hold it takes once the manifest is read
@@ -224,6 +230,9 @@ func restoreBackup(ctx context.Context, installed *ComposeApp, docker backupDock
 			return report, fmt.Errorf("could not install `%s` from its backup: %w", opts.App, err)
 		}
 		report.Installed = true
+	}
+	if opts.NoData {
+		return report, nil
 	}
 
 	// Where things go: worked out from the app as it is here and now, the same way

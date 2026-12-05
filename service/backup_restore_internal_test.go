@@ -260,6 +260,75 @@ func TestAnAppThatIsNotInstalledIsInstalledFromItsBackupFirst(t *testing.T) {
 	}
 }
 
+// An app taken without its data is installed from the backup's compose file and
+// .env, and nothing of its volumes or binds is copied.
+func TestRestoreNoDataInstallsOnly(t *testing.T) {
+	logInTempDir(t)
+
+	app, _ := appWithOneBindAndOneVolume(t)
+	restorer, _ := backupOf(t, app)
+
+	calls := 0
+	var gotCompose, gotEnv []byte
+	install := func(_ context.Context, _ string, compose, env []byte) (*ComposeApp, error) {
+		calls++
+		gotCompose, gotEnv = compose, env
+
+		return app, nil
+	}
+
+	report, err := RestoreBackup(context.Background(), nil, &fakeBackupDocker{mountpoints: demoMountpoints()}, restorer, install, RestoreOptions{
+		Destination: "offsite", App: "demo", Stamp: restoreStamp, NoData: true, Containers: running("c1"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if calls != 1 || string(gotCompose) != "content of compose/docker-compose.yml" || string(gotEnv) != "content of compose/.env" {
+		t.Fatalf("installed %d times with %q and %q", calls, gotCompose, gotEnv)
+	}
+	if len(restorer.restored) != 0 {
+		t.Fatalf("no volume and no bind may be copied: %+v", restorer.restored)
+	}
+	if !report.Installed || len(report.Restored) != 0 || len(report.Missing) != 0 {
+		t.Fatalf("%+v", report)
+	}
+}
+
+func TestRestoreNoDataOnInstalledAppDoesNothing(t *testing.T) {
+	logInTempDir(t)
+
+	app, _ := appWithOneBindAndOneVolume(t)
+	restorer, _ := backupOf(t, app)
+
+	report, err := RestoreBackup(context.Background(), app, &fakeBackupDocker{mountpoints: demoMountpoints()}, restorer, noInstall, RestoreOptions{
+		Destination: "offsite", App: "demo", Stamp: restoreStamp, NoData: true, Containers: running("c1"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restorer.restored) != 0 || report.Installed || len(report.Restored) != 0 || len(report.Missing) != 0 {
+		t.Fatalf("%+v %+v", report, restorer.restored)
+	}
+}
+
+func TestRestoreNoDataWithPathsRefused(t *testing.T) {
+	logInTempDir(t)
+
+	app, _ := appWithOneBindAndOneVolume(t)
+	restorer, _ := backupOf(t, app)
+
+	_, err := RestoreBackup(context.Background(), app, &fakeBackupDocker{mountpoints: demoMountpoints()}, restorer, noInstall, RestoreOptions{
+		Destination: "offsite", App: "demo", Stamp: restoreStamp, NoData: true, Paths: []string{"config"}, Containers: running("c1"),
+	})
+	if err == nil || err.Error() != "a restore of some files cannot leave the data out" {
+		t.Fatalf("want the refusal, got %v", err)
+	}
+	if len(restorer.restored) != 0 {
+		t.Fatalf("nothing may be written: %+v", restorer.restored)
+	}
+}
+
 // A backup of one app must not be poured into another, whatever the request says.
 func TestABackupOfAnotherAppIsRefused(t *testing.T) {
 	logInTempDir(t)
