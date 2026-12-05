@@ -99,6 +99,10 @@ type unitControl interface {
 	Stop(unit string) error
 	Start(unit string) error
 	Restart(unit string) error
+	// Active and Enabled are whether the unit runs, and whether it starts at boot
+	Active(unit string) bool
+	Enabled(unit string) bool
+	Enable(unit string) error
 }
 
 type systemdControl struct{}
@@ -107,6 +111,18 @@ func (systemdControl) Stop(unit string) error  { return exec.Command("systemctl"
 func (systemdControl) Start(unit string) error { return exec.Command("systemctl", "start", unit).Run() }
 func (systemdControl) Restart(unit string) error {
 	return exec.Command("systemctl", "restart", unit).Run()
+}
+
+func (systemdControl) Active(unit string) bool {
+	return exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil
+}
+
+func (systemdControl) Enabled(unit string) bool {
+	return exec.Command("systemctl", "is-enabled", "--quiet", unit).Run() == nil
+}
+
+func (systemdControl) Enable(unit string) error {
+	return exec.Command("systemctl", "enable", unit).Run()
 }
 
 // Systemd is the real thing.
@@ -383,7 +399,7 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 	ctx = backupEventContext(ctx, &ComposeApp{Name: SystemBackupName}, opts.Destination, opts.Stamp, "restore")
 	publishBackupBegin(ctx)
 
-	rcloneTouched, gatewayTouched := false, false
+	rcloneTouched, gatewayTouched, tailscaleBack := false, false, false
 	err = func() (result error) {
 		release, err := holdUnits(units, systemUnits)
 		keptBackFailed := false
@@ -396,6 +412,14 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 		if err != nil {
 			return err
 		}
+
+		// before the units of the box are released, a failed copy later on included: the
+		// state is in place, and the box is this node
+		defer func() {
+			if tailscaleBack {
+				report.Notes = append(report.Notes, startTailscale(ctx, units)...)
+			}
+		}()
 
 		if opts.Clone {
 			// the folders around this box's own files come back as mirrors of the other
@@ -449,6 +473,21 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			// this box's path, not the one the manifest's Source names
 			operation.Source = operation.Target
 			remote := path.Join(root, operation.Destination)
+			if operation.Target == tailscaleStatePath {
+				skip, err := putTailscaleState(ctx, restorer, units, opts.Destination, remote)
+				if err != nil {
+					return fmt.Errorf("restoring %s: %w", operation.Source, err)
+				}
+				if skip != "" {
+					report.Skipped = append(report.Skipped, BackupEntry{Path: operation.Target, Skip: skip})
+
+					continue
+				}
+				tailscaleBack = true
+				report.Restored = append(report.Restored, operation)
+
+				continue
+			}
 			switch {
 			case operation.Directory && operation.Empty:
 				err = restoreMarkedFolder(ctx, restorer, opts.Destination, remote, operation.Source)

@@ -15,7 +15,11 @@ import (
 
 type fakeUnits struct {
 	stopped, started, restarted []string
-	failStop                    string
+	failStop, failStart         string
+	// what Active and Enabled answer, what they were asked, and Enable and Start of tailscaled in order
+	active, enabled           bool
+	activeAsked, enabledAsked []string
+	calls                     []string
 }
 
 func (f *fakeUnits) Stop(unit string) error {
@@ -27,8 +31,38 @@ func (f *fakeUnits) Stop(unit string) error {
 	return nil
 }
 
-func (f *fakeUnits) Start(unit string) error   { f.started = append(f.started, unit); return nil }
+func (f *fakeUnits) Start(unit string) error {
+	if unit == f.failStart {
+		return errors.New("systemd said no")
+	}
+	if unit == "tailscaled" {
+		// in order with Enable, apart from the units of the box
+		f.calls = append(f.calls, "start "+unit)
+
+		return nil
+	}
+	f.started = append(f.started, unit)
+
+	return nil
+}
 func (f *fakeUnits) Restart(unit string) error { f.restarted = append(f.restarted, unit); return nil }
+func (f *fakeUnits) Active(unit string) bool {
+	f.activeAsked = append(f.activeAsked, unit)
+
+	return f.active
+}
+
+func (f *fakeUnits) Enabled(unit string) bool {
+	f.enabledAsked = append(f.enabledAsked, unit)
+
+	return f.enabled
+}
+
+func (f *fakeUnits) Enable(unit string) error {
+	f.calls = append(f.calls, "enable "+unit)
+
+	return nil
+}
 
 // What the box is, outside the data folder: planned like bind mounts, with the
 // absent ones skipped and said so.

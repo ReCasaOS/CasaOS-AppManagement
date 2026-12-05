@@ -4,6 +4,7 @@ import (
 	"context"
 	stdjson "encoding/json"
 	"errors"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -51,6 +52,10 @@ func (f *fakeRestorer) RestoreFile(_ context.Context, _, remotePath, hostPath st
 		return errors.New("destination refused it")
 	}
 	f.restored = append(f.restored, restoredCall{"file", remotePath, hostPath})
+	// Tailscale's state is fetched beside its target: what lands there is the backup's file
+	if hostPath == tailscaleStatePath+".restored" {
+		return os.WriteFile(hostPath, []byte("backup"), 0o600)
+	}
 
 	return nil
 }
