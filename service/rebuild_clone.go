@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/constants"
 )
@@ -227,4 +229,81 @@ func clearTelemetryID(file string) error {
 	}
 
 	return writeSecret(file, content)
+}
+
+// cloneOffReason is why everything that came with a clone's settings stays off.
+const cloneOffReason = "it came with the settings of the box this one was cloned from: two boxes writing to one destination mix their backups, and the retention of one deletes those of the other"
+
+// ErrCloneSharedDestination is a backup schedule switched on toward a destination the
+// box this one was cloned from also writes to.
+var ErrCloneSharedDestination = errors.New("this destination is used by the box this one was cloned from")
+
+// CloneMarker is what a closed clone remembers: the destinations its schedules came with.
+type CloneMarker struct {
+	Destinations []string  `json:"destinations"`
+	At           time.Time `json:"at"`
+}
+
+var CloneMarkerPath = filepath.Join(constants.DefaultDataPath, "clone.json")
+
+// LoadCloneMarker is nil, nil on a box that was never cloned.
+func LoadCloneMarker() (*CloneMarker, error) {
+	content, err := os.ReadFile(CloneMarkerPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	marker := &CloneMarker{}
+	if err := stdjson.Unmarshal(content, marker); err != nil {
+		return nil, fmt.Errorf("the clone marker cannot be read: %w", err)
+	}
+
+	return marker, nil
+}
+
+func writeCloneMarker(schedules []BackupSchedule) error {
+	marker := CloneMarker{Destinations: []string{}, At: time.Now().UTC()}
+	for _, schedule := range schedules {
+		if !slices.Contains(marker.Destinations, schedule.Destination) {
+			marker.Destinations = append(marker.Destinations, schedule.Destination)
+		}
+	}
+	content, err := stdjson.MarshalIndent(marker, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	return writeSecret(CloneMarkerPath, content)
+}
+
+// cloneGuard refuses a schedule newly switched on toward a destination of the box this one
+// was cloned from, unless the owner confirmed it.
+func cloneGuard(before, after []BackupSchedule, marker *CloneMarker, confirmed bool) error {
+	if marker == nil || confirmed {
+		return nil
+	}
+	wasOn := func(next BackupSchedule) bool {
+		return slices.ContainsFunc(before, func(old BackupSchedule) bool {
+			return old.Enabled && old.App == next.App && old.Destination == next.Destination
+		})
+	}
+	for _, next := range after {
+		if next.Enabled && slices.Contains(marker.Destinations, next.Destination) && !wasOn(next) {
+			return ErrCloneSharedDestination
+		}
+	}
+
+	return nil
+}
+
+// GuardCloneSchedules is cloneGuard against the marker on disk.
+func GuardCloneSchedules(before, after []BackupSchedule, confirmed bool) error {
+	marker, err := LoadCloneMarker()
+	if err != nil {
+		return err
+	}
+
+	return cloneGuard(before, after, marker, confirmed)
 }

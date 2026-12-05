@@ -447,6 +447,15 @@ func (a *AppManagement) SetBackupSchedules(ctx echo.Context) error {
 		schedules = append(schedules, schedule)
 	}
 
+	if err := service.GuardCloneSchedules(existing, schedules, ctx.QueryParam("confirm_shared") == "true"); err != nil {
+		if errors.Is(err, service.ErrCloneSharedDestination) {
+			message := err.Error()
+			return ctx.JSON(http.StatusConflict, codegen.ResponseConflict{Message: &message})
+		}
+
+		return backupError(ctx, err)
+	}
+
 	if err := service.SaveBackupSchedules(schedules); err != nil {
 		return backupError(ctx, err)
 	}

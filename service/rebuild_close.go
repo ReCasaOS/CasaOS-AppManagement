@@ -37,6 +37,7 @@ func pausePlan(job *Rebuild, lister backupLister, destinations func() ([]string,
 	if err != nil {
 		return nil, err
 	}
+	clone := job != nil && job.Mode == RebuildModeClone
 	known, err := destinations()
 	if err != nil {
 		return nil, err
@@ -74,6 +75,8 @@ func pausePlan(job *Rebuild, lister backupLister, destinations func() ([]string,
 		}
 		why := ""
 		switch state, inRebuild := states[schedule.App]; {
+		case clone:
+			why = cloneOffReason
 		case job == nil:
 			why = "the rebuild cannot be read, so nothing says what came back"
 		case inRebuild && state != RebuildAppDone:
@@ -83,6 +86,17 @@ func pausePlan(job *Rebuild, lister backupLister, destinations func() ([]string,
 		}
 		if why != "" {
 			paused = append(paused, RebuildPaused{Kind: "backup", Name: schedule.App, Destination: schedule.Destination, Reason: why})
+		}
+	}
+
+	// restic checks have no switch of their own: they follow the destinations, and only read
+	if clone {
+		verification, err := GetVerificationSchedule()
+		if err != nil {
+			return nil, err
+		}
+		if verification.Enabled {
+			paused = append(paused, RebuildPaused{Kind: "verification", Name: "verification", Reason: cloneOffReason})
 		}
 	}
 
@@ -133,6 +147,10 @@ func CloseRebuild(lister backupLister, destinations func() ([]string, error)) ([
 	if err != nil {
 		return nil, err
 	}
+	schedules, err := BackupSchedules()
+	if err != nil {
+		return nil, err
+	}
 
 	tasks, err := SyncTasks()
 	if err != nil {
@@ -148,6 +166,15 @@ func CloseRebuild(lister backupLister, destinations func() ([]string, error)) ([
 	}
 	if err := switchOffSchedules(paused); err != nil {
 		return nil, err
+	}
+	if job != nil && job.Mode == RebuildModeClone {
+		if err := switchOffVerification(paused); err != nil {
+			return nil, err
+		}
+		// the marker comes before the job goes: a clone without it would not guard its destinations
+		if err := writeCloneMarker(schedules); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := os.Remove(rebuildDestinationPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -178,4 +205,17 @@ func switchOffSchedules(paused []RebuildPaused) error {
 	}
 
 	return writeSchedules(schedules)
+}
+
+func switchOffVerification(paused []RebuildPaused) error {
+	if !slices.ContainsFunc(paused, func(p RebuildPaused) bool { return p.Kind == "verification" }) {
+		return nil
+	}
+	verification, err := GetVerificationSchedule()
+	if err != nil {
+		return err
+	}
+	verification.Enabled = false
+
+	return SetVerificationSchedule(verification)
 }
