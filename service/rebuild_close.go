@@ -139,6 +139,10 @@ func CloseRebuild(lister backupLister, destinations func() ([]string, error)) ([
 	rebuildRunLock.Lock()
 	defer rebuildRunLock.Unlock()
 
+	// the tasks stay held until this box's own files are back
+	if keptPending() {
+		return nil, ErrKeptPending
+	}
 	job, err := closable()
 	if err != nil {
 		return nil, err

@@ -216,6 +216,11 @@ func RunSystemBackup(ctx context.Context, copier BackupCopier, units unitControl
 		return BackupManifest{}, errors.New("a backup needs a name to file it under")
 	}
 
+	// a clone's restore may leave the other box's database where this box's is
+	if keptPending() {
+		return BackupManifest{}, ErrKeptPending
+	}
+
 	// before anything is stopped: a box that cannot be read is no backup
 	manifest, err := PlanSystemBackup(realSystemFS())
 	if err != nil {
@@ -343,6 +348,12 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 	}
 	if opts.Stamp == "" {
 		return report, ErrRestoreNeedsStamp
+	}
+
+	// before anything is stopped or copied: the files set aside are this box's, not to be
+	// mixed with a restore that is not the clone's own
+	if !opts.Clone && keptPending() {
+		return report, ErrKeptPending
 	}
 
 	defer markInProgress(SystemBackupName, "restore")()

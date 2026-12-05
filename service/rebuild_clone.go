@@ -110,6 +110,19 @@ type keptEntry struct {
 
 func keptList() string { return filepath.Join(cloneKeptDir, "kept.json") }
 
+// ErrKeptPending is what a task that needs this box's own files says while a clone still
+// holds them aside.
+var ErrKeptPending = errors.New("this box's own files, set aside by a clone, are not back yet: resume the clone")
+
+// keptPending is whether a clone still holds this box's own files aside: until they are back,
+// the database folder may hold the other box's.
+func keptPending() bool {
+	_, err := os.Stat(keptList())
+
+	// a list that cannot be told from absent counts as there: refusing is the safe side
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 func syncAll() error {
 	if out, err := exec.Command("sync").CombinedOutput(); err != nil {
 		return fmt.Errorf("flush to disk: %w: %s", err, strings.TrimSpace(string(out)))
