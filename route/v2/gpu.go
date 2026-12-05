@@ -55,8 +55,8 @@ func (a *AppManagement) GetGPU(ctx echo.Context, params codegen.GetGPUParams) er
 
 		states := service.GPUServiceStates(ctx.Request().Context(), app, host)
 		services := make(map[string]codegen.GPUServiceState, len(states))
-		for name, state := range states {
-			services[name] = codegen.GPUServiceState{State: codegen.GPUServiceStateState(state)}
+		for name, s := range states {
+			services[name] = codegen.GPUServiceState{State: codegen.GPUServiceStateState(s.State), UsesCard: s.UsesCard}
 		}
 		data.Services = &services
 	}

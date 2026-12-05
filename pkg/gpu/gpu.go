@@ -25,7 +25,12 @@ type Card struct {
 	Address string
 	// Reserved: kept for virtual machines (listed in the reserved file, or bound to vfio-pci)
 	Reserved bool
+	// RenderNode is the card's render node under devDRI ("/dev/dri/renderD128"), "" if it has none
+	RenderNode string
 }
+
+// ByPathRender is the udev link to the card's render node, which follows the card, not the node's number.
+func (c Card) ByPathRender() string { return DevDRI + "/by-path/pci-" + c.Address + "-render" }
 
 type RenderNode struct {
 	Path string
@@ -79,9 +84,14 @@ func Detect(sysPCI, devDRI, reservedFile string, gidOf func(path string) (int, e
 			c.Driver = filepath.Base(target)
 		}
 		c.Address = d.Name()
+		drm, _ := os.ReadDir(filepath.Join(dir, "drm"))
+		for _, n := range drm {
+			if strings.HasPrefix(n.Name(), "renderD") {
+				c.RenderNode = filepath.Join(devDRI, n.Name())
+			}
+		}
 		if c.Reserved = c.Driver == "vfio-pci" || slices.ContainsFunc(byFile, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), c.Address) }); c.Reserved {
 			h.Reserved = append(h.Reserved, c)
-			drm, _ := os.ReadDir(filepath.Join(dir, "drm"))
 			for _, n := range drm {
 				kept[n.Name()] = true
 			}

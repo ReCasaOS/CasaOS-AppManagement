@@ -199,6 +199,42 @@ func TestGetGPUListsAReservedCardAndSaysSo(t *testing.T) {
 	assert.Assert(t, len(body.Data.Cards) == 1 && body.Data.Cards[0].Reserved && !body.Data.Usable && body.Data.Reason == "reserved_for_vms", "%+v", body.Data)
 }
 
+func TestGetGPUListsFreeAndReservedCards(t *testing.T) {
+	host := usableHost()
+	host.Reserved = []gpu.Card{{Vendor: "nvidia", Name: "RTX", Address: "0000:01:00.0", Reserved: true}}
+	gpuApps(t, nil, host, func() (map[string][]dockertypes.ContainerJSON, error) { return nil, nil })
+
+	var body struct {
+		Data struct {
+			Cards []map[string]interface{} `json:"cards"`
+		} `json:"data"`
+	}
+	assert.NilError(t, json.Unmarshal(getGPU(t, true, codegen.GetGPUParams{}).Body.Bytes(), &body))
+	assert.Equal(t, len(body.Data.Cards), 2, "%v", body.Data.Cards)
+	for _, c := range body.Data.Cards {
+		_, reserved := c["reserved"]
+		assert.Equal(t, reserved, c["vendor"] == "nvidia", "only the reserved card says so: %v", c)
+		_, reason := c["reason"]
+		assert.Assert(t, !reason, "a card has no reason: %v", c)
+	}
+}
+
+func TestGetGPUSaysWhichServicesUseACard(t *testing.T) {
+	app := "plex"
+	running := dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+		State: &dockertypes.ContainerState{Running: true},
+		HostConfig: &dockercontainer.HostConfig{
+			Resources: dockercontainer.Resources{DeviceRequests: []dockercontainer.DeviceRequest{{Driver: "nvidia"}}},
+		},
+	}}
+	gpuApps(t, twoServices(), usableHost(), func() (map[string][]dockertypes.ContainerJSON, error) {
+		return map[string][]dockertypes.ContainerJSON{"db": {running}}, nil
+	})
+	answer := getGPU(t, true, codegen.GetGPUParams{App: &app})
+	assert.Assert(t, strings.Contains(answer.Body.String(), `"db":{"state":"off","uses_card":true}`), answer.Body.String())
+	assert.Assert(t, strings.Contains(answer.Body.String(), `"web":{"state":"pending","uses_card":false}`), answer.Body.String())
+}
+
 func TestGetGPUOmitsReservedWhenNoCardIsReserved(t *testing.T) {
 	gpuApps(t, nil, usableHost(), func() (map[string][]dockertypes.ContainerJSON, error) { return nil, nil })
 	assert.Assert(t, !strings.Contains(getGPU(t, true, codegen.GetGPUParams{}).Body.String(), "reserved"))

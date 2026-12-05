@@ -323,3 +323,28 @@ func TestOnlyNvidiaReservedByFileIsNotUsable(t *testing.T) {
 		t.Errorf("Usable = %v, Reason = %q", h.Usable(), h.Reason())
 	}
 }
+
+func TestDetectSaysWhichRenderNodeBelongsToWhichCard(t *testing.T) {
+	pci, dri := t.TempDir(), t.TempDir()
+	addCard(t, pci, "0000:00:02.0", "0x030000", "0x8086", "0x4680", "i915")
+	addCard(t, pci, "0000:01:00.0", "0x030000", "0x10de", "0x2684", "nvidia")
+	addNode(t, dri, "renderD128")
+	addNode(t, dri, "renderD129")
+	for addr, node := range map[string]string{"0000:00:02.0": "renderD128", "0000:01:00.0": "renderD129"} {
+		if err := os.MkdirAll(filepath.Join(pci, addr, "drm", node), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h := Detect(pci, dri, reservedFile(t, "0000:01:00.0\n"), gid(104))
+
+	if len(h.Cards) != 1 || h.Cards[0].RenderNode != filepath.Join(dri, "renderD128") {
+		t.Errorf("free card = %+v", h.Cards)
+	}
+	if len(h.Reserved) != 1 || h.Reserved[0].RenderNode != filepath.Join(dri, "renderD129") {
+		t.Errorf("reserved card = %+v", h.Reserved)
+	}
+	if got := h.Cards[0].ByPathRender(); got != "/dev/dri/by-path/pci-0000:00:02.0-render" {
+		t.Errorf("ByPathRender = %q", got)
+	}
+}

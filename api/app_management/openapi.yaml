@@ -5157,8 +5157,13 @@ components:
 
     GPUServiceState:
       type: object
-      required: [state]
+      required: [state, uses_card]
       properties:
+        uses_card:
+          type: boolean
+          description: |
+            A container of the service is running or paused with a graphics card (a /dev/dri or /dev/nvidia* device, an NVIDIA or gpu
+            device request, or an NVIDIA CDI device), whatever asked for it: the switch or the app's own compose keys.
         state:
           type: string
           enum: [off, active, pending, unavailable]
