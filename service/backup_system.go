@@ -283,6 +283,23 @@ func holdUnits(units unitControl, names []string) (release func(), err error) {
 	return release, nil
 }
 
+// startUnitsAfterPutBack starts the units of a box restore, in reverse. When this box's own
+// files could not be put back (putBackErr), local-storage stays down: it must never run on
+// the other box's database.
+func startUnitsAfterPutBack(units unitControl, putBackErr error) {
+	if putBackErr != nil {
+		logger.Error("this box's own files could not be put back: its storage stays stopped", zap.Error(putBackErr))
+	}
+	for i := len(systemUnits) - 1; i >= 0; i-- {
+		if putBackErr != nil && systemUnits[i] == "casaos-local-storage" {
+			continue
+		}
+		if err := units.Start(systemUnits[i]); err != nil {
+			logger.Error("a service did not start again after the copy", zap.Error(err), zap.String("unit", systemUnits[i]))
+		}
+	}
+}
+
 // SystemBackupOnDemand runs one backup of the box and records it.
 func SystemBackupOnDemand(ctx context.Context, copier BackupCopier, units unitControl, opts SystemBackupOptions) (BackupManifest, error) {
 	record := BackupRunRecord{
@@ -346,7 +363,13 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 	rcloneTouched, gatewayTouched := false, false
 	err = func() (result error) {
 		release, err := holdUnits(units, systemUnits)
-		defer release()
+		keptBackFailed := false
+		defer func() {
+			if keptBackFailed {
+				return
+			}
+			release()
+		}()
 		if err != nil {
 			return err
 		}
@@ -359,7 +382,13 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			}
 			// runs before release: on success and on failure alike
 			defer func() {
-				result = errors.Join(result, putKeptBack(), clearTelemetryID(path.Join(systemDataRoot, "telemetry.json")))
+				putErr := putKeptBack()
+				if putErr != nil {
+					// storage must not start on the other box's database
+					keptBackFailed = true
+					startUnitsAfterPutBack(units, putErr)
+				}
+				result = errors.Join(result, putErr, clearTelemetryID(path.Join(systemDataRoot, "telemetry.json")))
 			}()
 		}
 

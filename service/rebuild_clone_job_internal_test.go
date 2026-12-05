@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 
@@ -33,7 +35,11 @@ func TestCloneRunPassesCloneAndNoData(t *testing.T) {
 
 	assert.True(t, box.Clone)
 	assert.Equal(t, map[string]bool{"blog": true, "wiki": false}, noData)
-	assert.True(t, f.job().Apps[0].Data || f.job().Apps[1].Data, "the choice is kept in the document")
+	data := map[string]bool{}
+	for _, app := range f.job().Apps {
+		data[app.Name] = app.Data
+	}
+	assert.Equal(t, map[string]bool{"blog": false, "wiki": true}, data, "the choice is kept in the document")
 }
 
 func TestRebuildModeIgnoresData(t *testing.T) {
@@ -125,4 +131,78 @@ func TestCloneAbsentDiskStillSkipsAppWithoutData(t *testing.T) {
 	require.NoError(t, f.startMode(RebuildModeClone, RebuildApp{Name: "film", Stamp: "2026-11-25", Data: false}))
 
 	assert.Equal(t, RebuildAppSkipped, f.states()["film"])
+}
+
+// a retry of a failed clone app keeps the choice of its data
+func TestResumeOfAFailedCloneAppKeepsData(t *testing.T) {
+	f := newRebuildFixture(t)
+	f.fails["wiki"] = errors.New("no image")
+	var noData []bool
+	wasApp := rebuildRestoreApp
+	rebuildRestoreApp = func(ctx context.Context, i *ComposeApp, d backupDocker, r BackupRestorer, in RestoreInstaller, opts RestoreOptions) (RestoreReport, error) {
+		if opts.App == "wiki" {
+			noData = append(noData, opts.NoData)
+		}
+
+		return wasApp(ctx, i, d, r, in, opts)
+	}
+	require.NoError(t, f.startMode(RebuildModeClone, RebuildApp{Name: "wiki", Stamp: "2026-11-10", Data: true}))
+	require.Equal(t, RebuildAppFailed, f.states()["wiki"])
+
+	f.fails = map[string]error{}
+	require.NoError(t, f.Resume())
+	assert.Equal(t, []bool{false, false}, noData)
+	assert.True(t, f.job().Apps[0].Data)
+}
+
+func TestRecoverPutsKeptBackWhateverThePhase(t *testing.T) {
+	for name, setup := range map[string]func(*rebuildFixture){
+		"failed": func(f *rebuildFixture) {
+			require.NoError(t, saveRebuild(&Rebuild{Destination: "nas", BoxStamp: "box", Mode: RebuildModeClone, Phase: RebuildPhaseFailed}))
+		},
+		"no job": func(f *rebuildFixture) { require.NoError(t, removeRebuild()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			file, f := cutCloneBox(t)
+			setup(f)
+			f.RecoverAtStart()
+
+			assert.Equal(t, "mine", readFrom(t, file))
+			assert.Equal(t, []string{"casaos", "casaos-user-service", "casaos-local-storage"}, f.units.stopped)
+			assert.Len(t, f.units.started, 3)
+		})
+	}
+}
+
+func TestRecoverWithoutKeptListTouchesNothingInAFailedPhase(t *testing.T) {
+	f := newRebuildFixture(t)
+	require.NoError(t, saveRebuild(&Rebuild{Destination: "nas", BoxStamp: "box", Phase: RebuildPhaseFailed}))
+	f.RecoverAtStart()
+
+	assert.Empty(t, f.units.stopped)
+	assert.Empty(t, f.units.started)
+}
+
+// breaksKeptList spoils the list of kept files while the restore runs, so the put-back fails.
+type breaksKeptList struct{ *cloneRestorer }
+
+func (b breaksKeptList) RestoreDirectory(ctx context.Context, destination, remotePath, hostPath string) error {
+	if err := os.WriteFile(keptList(), []byte("{"), 0o600); err != nil {
+		return err
+	}
+
+	return b.cloneRestorer.RestoreDirectory(ctx, destination, remotePath, hostPath)
+}
+
+func TestCloneRestoreNeverStartsStorageWhenPutBackFails(t *testing.T) {
+	data, _ := cloneBox(t)
+	db := path.Join(data, "db")
+	writeTo(t, path.Join(db, "local-storage.db"), "mine")
+	restorer := cloneBackup(t, db)
+	units := &fakeUnits{}
+
+	_, err := restoreAsClone(breaksKeptList{restorer}, units, true)
+
+	assert.Error(t, err)
+	assert.ElementsMatch(t, []string{"casaos-user-service", "casaos"}, units.started)
 }

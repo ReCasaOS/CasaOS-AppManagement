@@ -230,10 +230,24 @@ func AbortRebuild() error {
 // restore stops services before it copies: they are started again, or nobody could sign in
 // to resume. Nothing resumes by itself.
 func (r Rebuilder) RecoverAtStart() {
+	// a clone cut short, or whose put-back failed, left this box's files set aside: they come
+	// back whatever the job says, with the services stopped meanwhile
+	revived := false
+	if _, err := os.Stat(keptList()); err == nil {
+		for _, unit := range systemUnits {
+			if err := r.Units.Stop(unit); err != nil {
+				logger.Error("a service did not stop to put this box's files back", zap.Error(err), zap.String("unit", unit))
+			}
+		}
+		r.startUnits()
+		revived = true
+	}
 	if _, err := LoadRebuild(); err != nil {
 		// nobody can tell where it stopped: the services are started, or nobody signs in
 		logger.Error("the rebuild under way cannot be read", zap.Error(err))
-		r.startUnits()
+		if !revived {
+			r.startUnits()
+		}
 
 		return
 	}
@@ -254,7 +268,7 @@ func (r Rebuilder) RecoverAtStart() {
 		logger.Error("a rebuild cut short could not be marked", zap.Error(err))
 		return
 	}
-	if box {
+	if box && !revived {
 		r.startUnits()
 	}
 }
@@ -263,18 +277,7 @@ func (r Rebuilder) RecoverAtStart() {
 // box a clone set aside. If they cannot be put back, local-storage stays down: it must
 // never run on the other box's database.
 func (r Rebuilder) startUnits() {
-	putBackErr := putKeptBack()
-	if putBackErr != nil {
-		logger.Error("this box's own files could not be put back: its storage stays stopped", zap.Error(putBackErr))
-	}
-	for i := len(systemUnits) - 1; i >= 0; i-- {
-		if putBackErr != nil && systemUnits[i] == "casaos-local-storage" {
-			continue
-		}
-		if err := r.Units.Start(systemUnits[i]); err != nil {
-			logger.Error("a service did not start again after a rebuild cut short", zap.Error(err), zap.String("unit", systemUnits[i]))
-		}
-	}
+	startUnitsAfterPutBack(r.Units, putKeptBack())
 }
 
 // keepAgain keeps the destination as rclone's configuration has it now, when it has it.
