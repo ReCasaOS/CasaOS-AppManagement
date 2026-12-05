@@ -58,6 +58,8 @@ var systemExclusions = []struct{ pattern, reason string }{
 	{"backups/holding.json", "what is being held right now"},
 	{"backups/bisync", "the state of a sync, rebuilt by the next one"},
 	{"rebuild.json", "a rebuild under way on this box, not state to carry to another"},
+	{"clone-kept", "what a clone under way keeps of this box, not state to carry to another"},
+	{"clone.json", "says this box was cloned from another: true of this box only"},
 	{"rebuild-destination.conf", "the destination a rebuild under way keeps, keys included"},
 	{"git_apps/work", "build worktrees, made again at the next deployment"},
 	{"gateway/guard-state.json", "bans in progress, rewritten by the gateway from memory"},
@@ -83,11 +85,8 @@ func systemClass(p string) string {
 	if !under {
 		return "config"
 	}
-	switch strings.SplitN(rel, "/", 2)[0] {
-	case "fleet", "tls":
-		return "identity"
-	case "docker_root":
-		return "machine"
+	if class, _ := cloneLeft(path.Join(systemDataRoot, strings.SplitN(rel, "/", 2)[0])); class != "" {
+		return class
 	}
 
 	return "config"

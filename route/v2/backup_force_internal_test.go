@@ -3,10 +3,12 @@ package v2
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	"github.com/labstack/echo/v4"
 	"gotest.tools/v3/assert"
@@ -74,4 +76,30 @@ func TestTheOperationsSayWhenAnUpgradeIsOpen(t *testing.T) {
 			false: `"os_upgrade_open":false`, true: `"os_upgrade_open":true`,
 		}[open]), recorder.Body.String())
 	}
+}
+
+func TestSetBackupSchedulesAnswers409OnSharedDestination(t *testing.T) {
+	schedulesIn(t, []service.BackupSchedule{{
+		App: "nextcloud", Destination: "offsite", Every: service.ScheduleDaily, At: "03:00", Enabled: false,
+	}})
+	was := service.CloneMarkerPath
+	service.CloneMarkerPath = filepath.Join(t.TempDir(), "clone.json")
+	t.Cleanup(func() { service.CloneMarkerPath = was })
+	assert.NilError(t, os.WriteFile(service.CloneMarkerPath, []byte(`{"destinations":["offsite"]}`), 0o600))
+
+	put := func(confirm bool) *httptest.ResponseRecorder {
+		body := `[{"app":"nextcloud","destination":"offsite","every":"daily","at":"03:00","enabled":true}]`
+		request := httptest.NewRequest(http.MethodPut, "/v2/app_management/backup/schedules", strings.NewReader(body))
+		request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		recorder := httptest.NewRecorder()
+		assert.NilError(t, (&AppManagement{}).SetBackupSchedules(echo.New().NewContext(request, recorder), codegen.SetBackupSchedulesParams{ConfirmShared: &confirm}))
+
+		return recorder
+	}
+
+	refused := put(false)
+	assert.Equal(t, refused.Code, http.StatusConflict)
+	assert.Assert(t, strings.Contains(refused.Body.String(), service.ErrCloneSharedDestination.Error()))
+
+	assert.Equal(t, put(true).Code, http.StatusOK)
 }
