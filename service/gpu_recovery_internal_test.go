@@ -165,13 +165,13 @@ func TestRecoverGPUAppsMarksBeforeStart(t *testing.T) {
 	}
 }
 
-func TestGPUContainerIDs(t *testing.T) {
+func TestServiceContainerIDs(t *testing.T) {
 	app := &ComposeApp{Services: types.Services{"gpu": gpuSvc(true, nil), "plain": gpuSvc(false, nil)}}
-	got := gpuContainerIDs(app, []api.ContainerSummary{{ID: "a", Service: "gpu"}, {ID: "b", Service: "plain"}, {ID: "c", Service: "other"}})
-	if len(got) != 1 || len(got["gpu"]) != 1 || got["gpu"][0] != "a" {
-		t.Fatalf("want only the GPU service's container, by service, got %v", got)
+	got := serviceContainerIDs(app, []api.ContainerSummary{{ID: "a", Service: "gpu"}, {ID: "b", Service: "plain"}, {ID: "c", Service: "other"}})
+	if len(got) != 2 || len(got["gpu"]) != 1 || got["gpu"][0] != "a" || len(got["plain"]) != 1 || got["plain"][0] != "b" {
+		t.Fatalf("want the containers of the app's services, by service, got %v", got)
 	}
-	if got := gpuContainerIDs(app, nil); len(got) != 0 {
+	if got := serviceContainerIDs(app, nil); len(got) != 0 {
 		t.Fatalf("no container must give none, got %v", got)
 	}
 }
@@ -209,5 +209,14 @@ func TestGPUPassNeverRunsInsideStorageLoop(t *testing.T) {
 	svc.RecoverGPUApps(context.Background())
 	if starts != 2 {
 		t.Fatalf("no app may be started again afterwards, got %d starts", starts)
+	}
+}
+
+func TestRecoverGPUAppsLeavesAppCreatedWithoutAReservedCard(t *testing.T) {
+	stubDetectGPU(t, onlyCardReserved)
+	starts := fakeRecovery(t, recoveryApp(true), "web", inspected(true, ""))
+	storageDoneService().RecoverGPUApps(context.Background())
+	if *starts != 0 {
+		t.Fatalf("an app running without the reserved card must be left alone, got %d Start", *starts)
 	}
 }

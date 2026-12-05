@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -59,9 +60,7 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	if !hasDRI {
 		devices := make([]types.DeviceMapping, 0, len(s.Devices)+1)
 		devices = append(devices, s.Devices...)
-		// "rwm" is what compose-go sets for a device written in a file; the daemon takes the field
-		// verbatim, and an empty one gives the container the node without cgroup access
-		s.Devices = append(devices, types.DeviceMapping{Source: gpu.DevDRI, Target: gpu.DevDRI, Permissions: "rwm"})
+		s.Devices = append(devices, driDevices(host)...)
 	}
 
 	groups := make([]string, 0, len(s.GroupAdd)+len(host.RenderNodes))
@@ -83,12 +82,51 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	return s
 }
 
+// byPathExists tells whether a udev link exists; a variable so tests need no /dev.
+var byPathExists = func(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// driDevices is the /dev/dri folder; with a card kept for virtual machines it is each free card's
+// render node through its by-path link (the link follows the card, so the reserved one is never
+// handed out), and the folder again when a free card has no such link.
+// "rwm" is what compose-go sets for a device written in a file; the daemon takes the field
+// verbatim, and an empty one gives the container the node without cgroup access.
+func driDevices(host gpu.Host) []types.DeviceMapping {
+	folder := []types.DeviceMapping{{Source: gpu.DevDRI, Target: gpu.DevDRI, Permissions: "rwm"}}
+	if len(host.Reserved) == 0 {
+		return folder
+	}
+	var nodes []types.DeviceMapping
+	for _, c := range host.Cards {
+		if c.RenderNode == "" {
+			continue
+		}
+		if !byPathExists(c.ByPathRender()) {
+			return folder
+		}
+		nodes = append(nodes, types.DeviceMapping{Source: c.ByPathRender(), Target: c.RenderNode, Permissions: "rwm"})
+	}
+	if len(nodes) == 0 {
+		return folder
+	}
+	return nodes
+}
+
 var nvidiaCDIDevice = types.DeviceMapping{Source: gpu.NvidiaCDIAll, Target: gpu.NvidiaCDIAll, Permissions: "rwm"}
 
 // detectGPU reads the host's GPUs; a variable so tests can replace it.
 var detectGPU = func() gpu.Host {
-	h := gpu.Detect(gpu.SysPCI, gpu.DevDRI, gpu.FileGID)
-	h.NVIDIA, h.NVIDIACDI = cachedNvidia(context.Background(), h, nvidiaProbes(), time.Now)
+	h := gpu.Detect(gpu.SysPCI, gpu.DevDRI, gpu.ReservedFile, gpu.FileGID)
+	return withNvidiaProbe(h, func(h gpu.Host) (string, bool) {
+		return cachedNvidia(context.Background(), h, nvidiaProbes(), time.Now)
+	})
+}
+
+// withNvidiaProbe sets h's NVIDIA state from probe, which is not run (the state stays none) when
+// every NVIDIA card is kept for virtual machines.
+func withNvidiaProbe(h gpu.Host, probe func(gpu.Host) (string, bool)) gpu.Host {
+	if !h.AllNvidiaReserved() {
+		h.NVIDIA, h.NVIDIACDI = probe(h)
+	}
 	return h
 }
 
@@ -299,7 +337,7 @@ func gpuState(wanted, asksNVIDIA bool, host gpu.Host, c *dockertypes.ContainerJS
 // GPUInspectServices is a seam for tests: inspectGPUServices.
 var GPUInspectServices = inspectGPUServices
 
-// inspectGPUServices inspects the containers of the services that ask for the GPU, by service name.
+// inspectGPUServices inspects the containers of every service, by service name.
 func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
 	apiService, dockerClient, err := apiService()
 	if err != nil {
@@ -313,7 +351,7 @@ func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]docker
 	}
 
 	out := map[string][]dockertypes.ContainerJSON{}
-	for name, ids := range gpuContainerIDs(a, summaries) {
+	for name, ids := range serviceContainerIDs(a, summaries) {
 		for _, id := range ids {
 			c, err := MyService.Docker().DescribeContainer(ctx, id)
 			if err != nil {
@@ -325,40 +363,65 @@ func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]docker
 	return out, nil
 }
 
-// gpuContainerIDs keeps the containers that belong to a service asking for the GPU, by service name.
-func gpuContainerIDs(a *ComposeApp, summaries []api.ContainerSummary) map[string][]string {
+// serviceContainerIDs keeps the containers that belong to a service of a, by service name.
+func serviceContainerIDs(a *ComposeApp, summaries []api.ContainerSummary) map[string][]string {
 	ids := map[string][]string{}
 	for _, summary := range summaries {
-		if svc, ok := a.Services[summary.Service]; ok && gpuWanted(svc) {
+		if _, ok := a.Services[summary.Service]; ok {
 			ids[summary.Service] = append(ids[summary.Service], summary.ID)
 		}
 	}
 	return ids
 }
 
-// GPUServiceStates gives the GPU state of every service of a. A service with several containers
-// is active as soon as one of them has the GPU. Docker is asked only if a service asks for it; if
-// it fails the answer is logged and the states are those of an app with no container.
-func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[string]string {
-	var containers map[string][]dockertypes.ContainerJSON
-	if a.wantsGPU() {
-		var err error
-		if containers, err = GPUInspectServices(ctx, a); err != nil {
-			logger.Error("failed to inspect the containers of an app for its GPU state", zap.Error(err), zap.String("name", a.Name))
-			containers = nil
+// usesCard reports whether c is running or paused with a graphics card: a /dev/dri or /dev/nvidia*
+// device, an NVIDIA or gpu-capable device request, or an NVIDIA CDI id. It is read from the
+// container, whatever asked for the card (our switch or the app's own keys).
+func usesCard(c *dockertypes.ContainerJSON) bool {
+	if c == nil || c.ContainerJSONBase == nil || c.State == nil || !(c.State.Running || c.State.Paused) || c.HostConfig == nil {
+		return false
+	}
+	for _, d := range c.HostConfig.Devices {
+		if p := d.PathOnHost; p == "/dev/dri" || strings.HasPrefix(p, "/dev/dri/") || strings.HasPrefix(p, "/dev/nvidia") {
+			return true
 		}
 	}
+	for _, r := range c.HostConfig.DeviceRequests {
+		if r.Driver == "nvidia" || slices.ContainsFunc(r.DeviceIDs, isNvidiaCDI) || slices.ContainsFunc(r.Capabilities, func(caps []string) bool { return slices.Contains(caps, "gpu") }) {
+			return true
+		}
+	}
+	return false
+}
 
-	states := make(map[string]string, len(a.Services))
+// ServiceGPU is what the box says of one service: its GPU state and whether a container of it
+// holds a card now.
+type ServiceGPU struct {
+	State    string
+	UsesCard bool
+}
+
+// GPUServiceStates gives the GPU state of every service of a, and whether it uses a card. A service
+// with several containers is active as soon as one of them has the GPU, and uses a card as soon as
+// one does. If Docker fails the answer is logged and the services are those of an app with no container.
+func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[string]ServiceGPU {
+	containers, err := GPUInspectServices(ctx, a)
+	if err != nil {
+		logger.Error("failed to inspect the containers of an app for its GPU state", zap.Error(err), zap.String("name", a.Name))
+		containers = nil
+	}
+
+	states := make(map[string]ServiceGPU, len(a.Services))
 	for name, svc := range a.Services {
 		wanted, asks := gpuWanted(svc), asksNVIDIAItself(svc)
-		state := gpuState(wanted, asks, host, nil)
+		out := ServiceGPU{State: gpuState(wanted, asks, host, nil)}
 		for i := range containers[name] {
 			if s := gpuState(wanted, asks, host, &containers[name][i]); s == "active" {
-				state = s
+				out.State = s
 			}
+			out.UsesCard = out.UsesCard || usesCard(&containers[name][i])
 		}
-		states[name] = state
+		states[name] = out
 	}
 	return states
 }

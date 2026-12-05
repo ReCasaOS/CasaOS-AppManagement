@@ -3,6 +3,7 @@ package v2
 import (
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
@@ -22,9 +23,13 @@ func (a *AppManagement) GetGPU(ctx echo.Context, params codegen.GetGPUParams) er
 	}
 
 	host := service.GPUHost()
-	data := codegen.GPU{Cards: make([]codegen.GPUCard, 0, len(host.Cards)), Usable: host.Usable()}
-	for _, c := range host.Cards {
-		data.Cards = append(data.Cards, codegen.GPUCard{Vendor: c.Vendor, Name: c.Name, Driver: c.Driver})
+	data := codegen.GPU{Cards: make([]codegen.GPUCard, 0, len(host.Cards)+len(host.Reserved)), Usable: host.Usable()}
+	for _, c := range slices.Concat(host.Cards, host.Reserved) {
+		card := codegen.GPUCard{Vendor: c.Vendor, Name: c.Name, Driver: c.Driver}
+		if c.Reserved {
+			card.Reserved = &c.Reserved
+		}
+		data.Cards = append(data.Cards, card)
 	}
 	if reason := host.Reason(); reason != "" {
 		r := codegen.GPUReason(reason)
@@ -50,8 +55,8 @@ func (a *AppManagement) GetGPU(ctx echo.Context, params codegen.GetGPUParams) er
 
 		states := service.GPUServiceStates(ctx.Request().Context(), app, host)
 		services := make(map[string]codegen.GPUServiceState, len(states))
-		for name, state := range states {
-			services[name] = codegen.GPUServiceState{State: codegen.GPUServiceStateState(state)}
+		for name, s := range states {
+			services[name] = codegen.GPUServiceState{State: codegen.GPUServiceStateState(s.State), UsesCard: s.UsesCard}
 		}
 		data.Services = &services
 	}

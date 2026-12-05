@@ -13,13 +13,24 @@ import (
 const (
 	SysPCI = "/sys/bus/pci/devices"
 	DevDRI = "/dev/dri"
+	// ReservedFile is written by the VM module: one PCI address per line, the cards kept for virtual machines.
+	ReservedFile = "/var/lib/casaos/gpu-reserved"
 )
 
 type Card struct {
 	Vendor string // "intel", "amd", "nvidia", "other"
 	Name   string // "Intel GPU (8086:4680)"
 	Driver string // bound driver name, "" if none
+	// Address is the PCI address, "0000:01:00.0"
+	Address string
+	// Reserved: kept for virtual machines (listed in the reserved file, or bound to vfio-pci)
+	Reserved bool
+	// RenderNode is the card's render node under devDRI ("/dev/dri/renderD128"), "" if it has none
+	RenderNode string
 }
+
+// ByPathRender is the udev link to the card's render node, which follows the card, not the node's number.
+func (c Card) ByPathRender() string { return DevDRI + "/by-path/pci-" + c.Address + "-render" }
 
 type RenderNode struct {
 	Path string
@@ -27,7 +38,9 @@ type RenderNode struct {
 }
 
 type Host struct {
-	Cards       []Card
+	Cards []Card
+	// Reserved holds the cards kept for virtual machines; Cards holds only the others
+	Reserved    []Card
 	RenderNodes []RenderNode
 	NVIDIA      string // one of the Nvidia* states, "" when not probed
 	// NVIDIACDI: Docker lists the CDI device NvidiaCDIAll, read in the same probe run as NVIDIA
@@ -46,9 +59,14 @@ func readHex(dir, file string) string {
 }
 
 // Detect reads sysPCI and devDRI; gidOf returns a file's group (injected for tests).
-// A missing or unreadable folder gives an empty Host, never an error.
-func Detect(sysPCI, devDRI string, gidOf func(path string) (int, error)) Host {
+// A missing or unreadable folder gives an empty Host, never an error. A card whose address is a
+// line of reservedFile, or that vfio-pci drives, goes to Host.Reserved; a missing or unreadable
+// reservedFile reserves nothing.
+func Detect(sysPCI, devDRI, reservedFile string, gidOf func(path string) (int, error)) Host {
 	var h Host
+	list, _ := os.ReadFile(reservedFile)
+	byFile := strings.Split(string(list), "\n")
+	kept := map[string]bool{} // render nodes of reserved cards: they stay while the card keeps its host driver
 	devs, _ := os.ReadDir(sysPCI)
 	for _, d := range devs {
 		dir := filepath.Join(sysPCI, d.Name())
@@ -65,11 +83,25 @@ func Detect(sysPCI, devDRI string, gidOf func(path string) (int, error)) Host {
 		if target, err := os.Readlink(filepath.Join(dir, "driver")); err == nil {
 			c.Driver = filepath.Base(target)
 		}
-		h.Cards = append(h.Cards, c)
+		c.Address = d.Name()
+		drm, _ := os.ReadDir(filepath.Join(dir, "drm"))
+		for _, n := range drm {
+			if strings.HasPrefix(n.Name(), "renderD") {
+				c.RenderNode = filepath.Join(devDRI, n.Name())
+			}
+		}
+		if c.Reserved = c.Driver == "vfio-pci" || slices.ContainsFunc(byFile, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), c.Address) }); c.Reserved {
+			h.Reserved = append(h.Reserved, c)
+			for _, n := range drm {
+				kept[n.Name()] = true
+			}
+		} else {
+			h.Cards = append(h.Cards, c)
+		}
 	}
 	nodes, _ := os.ReadDir(devDRI) // sorted by name
 	for _, n := range nodes {
-		if !strings.HasPrefix(n.Name(), "renderD") {
+		if !strings.HasPrefix(n.Name(), "renderD") || kept[n.Name()] {
 			continue
 		}
 		p := filepath.Join(devDRI, n.Name())
@@ -99,11 +131,13 @@ func (h Host) nvidiaOnly() bool {
 	return len(h.Cards) > 0
 }
 
-// Reason is "" when Usable, else "no_card", "nvidia_<state>" or "no_render_node".
+// Reason is "" when Usable, else "reserved_for_vms", "no_card", "nvidia_<state>" or "no_render_node".
 func (h Host) Reason() string {
 	switch {
 	case h.Usable():
 		return ""
+	case len(h.Cards) == 0 && len(h.Reserved) > 0:
+		return "reserved_for_vms"
 	case len(h.Cards) == 0 && h.NVIDIA == "":
 		return "no_card"
 	case (h.nvidiaOnly() || len(h.Cards) == 0) && h.NVIDIA != "":
@@ -137,6 +171,13 @@ type Probes struct {
 	// Docker returns the daemon's runtime names and discovered device IDs (docker info:
 	// Runtimes, DiscoveredDevices[].ID).
 	Docker func(ctx context.Context) (runtimes, devices []string, err error)
+}
+
+// AllNvidiaReserved reports whether every NVIDIA card is kept for virtual machines: nvidia-smi
+// still sees such a card, so the NVIDIA probe must not run for apps.
+// shortcut: a free NVIDIA card beside a reserved one still asks for all cards; needs per-device ids.
+func (h Host) AllNvidiaReserved() bool {
+	return !h.HasNVIDIACard() && slices.ContainsFunc(h.Reserved, func(c Card) bool { return c.Vendor == "nvidia" })
 }
 
 // HasNVIDIACard reports whether the PCI scan saw an NVIDIA card; nvidia-smi can still be there

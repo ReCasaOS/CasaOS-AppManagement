@@ -1184,15 +1184,106 @@ func TestGPUServiceStatesListsEveryService(t *testing.T) {
 	app := &ComposeApp{Services: types.Services{"gpu": gpuSvc(true, nil), "later": gpuSvc(true, nil), "plain": gpuSvc(false, nil)}}
 
 	got := GPUServiceStates(context.Background(), app, hostWith(1))
-	if want := map[string]string{"gpu": "active", "later": "pending", "plain": "off"}; !reflect.DeepEqual(got, want) {
+	if want := map[string]ServiceGPU{"gpu": {"active", true}, "later": {"pending", false}, "plain": {"off", false}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("states = %v, want %v", got, want)
 	}
+}
 
+// A service without our switch that runs with a card through its own keys is off, and uses a card.
+func TestGPUServiceStatesSeesACardTheAppAskedForItself(t *testing.T) {
+	old := GPUInspectServices
+	t.Cleanup(func() { GPUInspectServices = old })
 	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
-		t.Fatal("Docker must not be asked for an app that does not ask for the GPU")
-		return nil, nil
+		return map[string][]dockertypes.ContainerJSON{"own": {containerWith(true, false, container.DeviceRequest{Driver: "nvidia"})}, "idle": {containerWith(true, false)}}, nil
 	}
-	GPUServiceStates(context.Background(), &ComposeApp{Services: types.Services{"p": gpuSvc(false, nil)}}, hostWith(1))
+	app := &ComposeApp{Services: types.Services{"own": gpuSvc(false, nil), "idle": gpuSvc(false, nil)}}
+	got := GPUServiceStates(context.Background(), app, hostWith(1))
+	if want := map[string]ServiceGPU{"own": {"off", true}, "idle": {"off", false}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("states = %v, want %v", got, want)
+	}
+}
+
+// containerWith is an inspected container with the given state, the /dev/dri folder when dri, and requests.
+func containerWith(running, paused bool, requests ...container.DeviceRequest) dockertypes.ContainerJSON {
+	return dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+		State:      &dockertypes.ContainerState{Running: running, Paused: paused},
+		HostConfig: &container.HostConfig{Resources: container.Resources{DeviceRequests: requests}},
+	}}
+}
+
+func TestUsesCard(t *testing.T) {
+	withDevice := func(running, paused bool, path string) dockertypes.ContainerJSON {
+		c := containerWith(running, paused)
+		c.HostConfig.Devices = []container.DeviceMapping{{PathOnHost: path}}
+		return c
+	}
+	for name, tc := range map[string]struct {
+		c    dockertypes.ContainerJSON
+		want bool
+	}{
+		"/dev/dri folder":        {withDevice(true, false, "/dev/dri"), true},
+		"single render node":     {withDevice(true, false, "/dev/dri/renderD128"), true},
+		"by-path link":           {withDevice(true, false, "/dev/dri/by-path/pci-0000:00:02.0-render"), true},
+		"nvidia device node":     {withDevice(true, false, "/dev/nvidia0"), true},
+		"another device":         {withDevice(true, false, "/dev/ttyUSB0"), false},
+		"nvidia device request":  {containerWith(true, false, container.DeviceRequest{Driver: "nvidia"}), true},
+		"gpu capability":         {containerWith(true, false, container.DeviceRequest{Capabilities: [][]string{{"utility", "gpu"}}}), true},
+		"CDI id":                 {containerWith(true, false, container.DeviceRequest{Driver: "cdi", DeviceIDs: []string{"nvidia.com/gpu=all"}}), true},
+		"CDI id of another make": {containerWith(true, false, container.DeviceRequest{Driver: "cdi", DeviceIDs: []string{"amd.com/gpu=0"}}), false},
+		"paused":                 {withDevice(false, true, "/dev/dri"), true},
+		"exited":                 {withDevice(false, false, "/dev/dri"), false},
+		"none":                   {containerWith(true, false), false},
+	} {
+		if got := usesCard(&tc.c); got != tc.want {
+			t.Errorf("%s: usesCard = %v, want %v", name, got, tc.want)
+		}
+	}
+	if usesCard(nil) || usesCard(&dockertypes.ContainerJSON{}) {
+		t.Error("no container data must give false")
+	}
+}
+
+// the host the VM module leaves when it keeps an NVIDIA card: a free Intel card beside it
+func intelBesideReservedNvidia() gpu.Host {
+	h := hostWith(104)
+	h.Cards = []gpu.Card{{Vendor: "intel", Address: "0000:00:02.0", RenderNode: "/dev/dri/renderD128"}}
+	h.Reserved = []gpu.Card{{Vendor: "nvidia", Address: "0000:01:00.0", Reserved: true, RenderNode: "/dev/dri/renderD129"}}
+	return h
+}
+
+func stubByPath(t *testing.T, exists bool) {
+	old := byPathExists
+	byPathExists = func(string) bool { return exists }
+	t.Cleanup(func() { byPathExists = old })
+}
+
+func TestWithGPUMapsEachFreeCardOnItsOwnWhenACardIsReserved(t *testing.T) {
+	stubByPath(t, true)
+	got := withGPU(gpuSvc(true, nil), intelBesideReservedNvidia())
+	want := []types.DeviceMapping{{Source: "/dev/dri/by-path/pci-0000:00:02.0-render", Target: "/dev/dri/renderD128", Permissions: "rwm"}}
+	if !reflect.DeepEqual(got.Devices, want) || !reflect.DeepEqual(got.GroupAdd, []string{"104"}) {
+		t.Fatalf("want %+v and group 104, got %+v %v", want, got.Devices, got.GroupAdd)
+	}
+}
+
+func TestWithGPUKeepsTheFolderWithoutTheByPathLink(t *testing.T) {
+	stubByPath(t, false)
+	got := withGPU(gpuSvc(true, nil), intelBesideReservedNvidia())
+	want := []types.DeviceMapping{{Source: gpu.DevDRI, Target: gpu.DevDRI, Permissions: "rwm"}}
+	if !reflect.DeepEqual(got.Devices, want) {
+		t.Fatalf("want the folder, got %+v", got.Devices)
+	}
+}
+
+func TestWithGPUKeepsTheFolderWhenNothingIsReserved(t *testing.T) {
+	stubByPath(t, true) // the link exists, and is not looked at
+	h := intelBesideReservedNvidia()
+	h.Reserved = nil
+	got := withGPU(gpuSvc(true, nil), h)
+	want := []types.DeviceMapping{{Source: gpu.DevDRI, Target: gpu.DevDRI, Permissions: "rwm"}}
+	if !reflect.DeepEqual(got.Devices, want) {
+		t.Fatalf("want the folder, got %+v", got.Devices)
+	}
 }
 
 // GPUServiceStates tells gpuState which services ask NVIDIA themselves: on an NVIDIA-only host a
@@ -1211,7 +1302,7 @@ func TestGPUServiceStatesAServiceAskingNvidiaItself(t *testing.T) {
 		"ours": gpuSvc(true, nil),
 	}}
 	host := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}, NVIDIA: gpu.NvidiaReady}
-	if got, want := GPUServiceStates(context.Background(), app, host), map[string]string{"own": "active", "ours": "pending"}; !reflect.DeepEqual(got, want) {
+	if got, want := GPUServiceStates(context.Background(), app, host), map[string]ServiceGPU{"own": {"active", false}, "ours": {"pending", false}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("states = %v, want %v", got, want)
 	}
 }
@@ -1225,10 +1316,78 @@ func TestGPUServiceStatesSurvivesADockerError(t *testing.T) {
 	}
 	app := &ComposeApp{Services: types.Services{"gpu": gpuSvc(true, nil), "plain": gpuSvc(false, nil)}}
 
-	if got, want := GPUServiceStates(context.Background(), app, hostWith(1)), map[string]string{"gpu": "pending", "plain": "off"}; !reflect.DeepEqual(got, want) {
+	if got, want := GPUServiceStates(context.Background(), app, hostWith(1)), map[string]ServiceGPU{"gpu": {"pending", false}, "plain": {"off", false}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("usable host: %v, want %v", got, want)
 	}
-	if got := GPUServiceStates(context.Background(), app, gpu.Host{}); got["gpu"] != "unavailable" {
+	if got := GPUServiceStates(context.Background(), app, gpu.Host{}); got["gpu"].State != "unavailable" {
 		t.Errorf("unusable host: %v", got)
+	}
+}
+
+// onlyCardReserved is the host the VM module leaves: its single card is kept for a virtual machine.
+func onlyCardReserved() gpu.Host {
+	return gpu.Host{Reserved: []gpu.Card{{Vendor: "amd", Address: "0000:01:00.0", Reserved: true}}}
+}
+
+// The only card is in the reservation file: Detect, on a fake tree, leaves nothing for the app.
+func TestAppWantingAReservedCardStartsWithoutIt(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	pci, dri := t.TempDir(), t.TempDir()
+	card := filepath.Join(pci, "0000:01:00.0")
+	for f, v := range map[string]string{"class": "0x030000", "vendor": "0x1002", "device": "0x73bf"} {
+		if err := os.MkdirAll(filepath.Join(card, "drm", "renderD128"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(card, f), []byte(v+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dri, "renderD128"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reserved := filepath.Join(t.TempDir(), "gpu-reserved")
+	if err := os.WriteFile(reserved, []byte("0000:01:00.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stubDetectGPU(t, func() gpu.Host {
+		return gpu.Detect(pci, dri, reserved, func(string) (int, error) { return 104, nil })
+	})
+
+	compose := &fakeCompose{}
+	handled, err := appOnDisk(t, true).throughCreate(context.Background(), compose, false)
+	if err != nil || !handled {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	got := compose.created.Services["web"]
+	if len(got.Devices) != 0 || len(got.GroupAdd) != 0 || len(got.Gpus) != 0 {
+		t.Fatalf("no device, group or NVIDIA request for a reserved card, got %+v %v %v", got.Devices, got.GroupAdd, got.Gpus)
+	}
+}
+
+func reservedNvidia() gpu.Card {
+	return gpu.Card{Vendor: "nvidia", Address: "0000:01:00.0", Reserved: true}
+}
+
+// hostAfterProbe is what detectGPU makes of h when the probe would answer ready.
+func hostAfterProbe(h gpu.Host) gpu.Host {
+	return withNvidiaProbe(h, func(gpu.Host) (string, bool) { return gpu.NvidiaReady, true })
+}
+
+func TestReservedNvidiaBesideFreeIntelGetsDRIAndNoNvidiaRequest(t *testing.T) {
+	h := hostWith(104)
+	h.Cards = []gpu.Card{{Vendor: "intel"}}
+	h.Reserved = []gpu.Card{reservedNvidia()}
+	got := withGPU(gpuSvc(true, nil), hostAfterProbe(h))
+	if len(got.Devices) != 1 || got.Devices[0].Source != gpu.DevDRI || !reflect.DeepEqual(got.GroupAdd, []string{"104"}) || len(got.Gpus) != 0 {
+		t.Fatalf("want /dev/dri, group 104, nothing NVIDIA, got %+v %v %v", got.Devices, got.GroupAdd, got.Gpus)
+	}
+}
+
+func TestOnlyNvidiaReservedGetsNothingEvenIfTheProbeSaysReady(t *testing.T) {
+	h := gpu.Host{Reserved: []gpu.Card{reservedNvidia()}}
+	got := withGPU(gpuSvc(true, nil), hostAfterProbe(h))
+	if len(got.Devices) != 0 || len(got.GroupAdd) != 0 || len(got.Gpus) != 0 {
+		t.Fatalf("nothing GPU expected, got %+v %v %v", got.Devices, got.GroupAdd, got.Gpus)
 	}
 }
