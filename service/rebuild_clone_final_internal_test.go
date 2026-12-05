@@ -160,27 +160,3 @@ func TestKeepAsideCreatesTheKeptFolderForRootOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 }
-
-func TestClosingAnUnreadableRebuildClosesItAsACloneWouldBe(t *testing.T) {
-	lister, destinations := closingBox(t)
-	useCloneMarker(t)
-	useVerificationSchedule(t)
-	require.NoError(t, SetVerificationSchedule(VerificationSchedule{Enabled: true, EveryDays: 7, At: "03:00"}))
-	writeTo(t, RebuildPath, "{")
-
-	paused, err := CloseRebuild(lister, destinations)
-	require.NoError(t, err)
-
-	kinds := map[string]int{}
-	for _, p := range paused {
-		kinds[p.Kind]++
-	}
-	assert.Equal(t, 1, kinds["verification"])
-	verification, err := GetVerificationSchedule()
-	require.NoError(t, err)
-	assert.False(t, verification.Enabled)
-	marker, err := LoadCloneMarker()
-	require.NoError(t, err)
-	require.NotNil(t, marker)
-	assert.Contains(t, marker.Destinations, "nas")
-}

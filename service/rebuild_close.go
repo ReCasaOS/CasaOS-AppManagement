@@ -103,10 +103,11 @@ func pausePlan(job *Rebuild, lister backupLister, destinations func() ([]string,
 	return paused, nil
 }
 
-// cloneClosing is whether the closing is a clone's. A job nobody can read may be one: it is
-// closed as one, since the guard on the destinations only asks for a confirmation.
+// cloneClosing is whether the closing is a clone's. A job nobody can read is not taken for
+// one: it may be a plain rebuild's, and a marker there would silence the checks of its own
+// destinations for good.
 func cloneClosing(job *Rebuild) bool {
-	return job == nil || job.Mode == RebuildModeClone
+	return job != nil && job.Mode == RebuildModeClone
 }
 
 // closable is the rebuild there is to close; nil with no error for one nobody can read.
@@ -182,11 +183,7 @@ func CloseRebuild(lister backupLister, destinations func() ([]string, error)) ([
 			return nil, err
 		}
 		// the marker comes before the job goes: a clone without it would not guard its destinations
-		source := ""
-		if job != nil {
-			source = job.Destination
-		}
-		if err := writeCloneMarker(schedules, source); err != nil {
+		if err := writeCloneMarker(schedules, job.Destination); err != nil {
 			return nil, err
 		}
 	}
