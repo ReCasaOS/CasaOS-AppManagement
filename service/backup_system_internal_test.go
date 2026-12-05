@@ -790,3 +790,194 @@ func TestTheRcloneConfigurationIsPutBackLast(t *testing.T) {
 		t.Fatalf("restored in this order: %+v", restorer.restored)
 	}
 }
+
+// cloneBox points everything a clone keeps or restores at folders of the test's
+// own, and returns them: the data root and the configuration folder.
+func cloneBox(t *testing.T) (data, etc string) {
+	t.Helper()
+
+	logInTempDir(t)
+	keptBox(t)
+	was := cloneEtcDir
+	cloneEtcDir = t.TempDir()
+	t.Cleanup(func() { cloneEtcDir = was })
+
+	return systemDataRoot, cloneEtcDir
+}
+
+// cloneRestorer writes what the backup holds for a folder or a file of the box
+// the way the real copy does: over what is there.
+type cloneRestorer struct {
+	fakeRestorer
+	folders map[string]map[string]string
+	files   map[string]string
+}
+
+func (c *cloneRestorer) RestoreDirectory(ctx context.Context, destination, remotePath, hostPath string) error {
+	if c.failOn != remotePath {
+		for name, content := range c.folders[hostPath] {
+			if err := os.WriteFile(filepath.Join(hostPath, name), []byte(content), 0o644); err != nil {
+				return err
+			}
+		}
+	}
+
+	return c.fakeRestorer.RestoreDirectory(ctx, destination, remotePath, hostPath)
+}
+
+func (c *cloneRestorer) RestoreFile(ctx context.Context, destination, remotePath, hostPath string) error {
+	if content, ok := c.files[hostPath]; ok && c.failOn != remotePath {
+		if err := os.WriteFile(hostPath, []byte(content), 0o644); err != nil {
+			return err
+		}
+	}
+
+	return c.fakeRestorer.RestoreFile(ctx, destination, remotePath, hostPath)
+}
+
+// a backup of the box holding these targets, in this order, as folders (no
+// extension) or files
+func cloneBackup(t *testing.T, targets ...string) *cloneRestorer {
+	t.Helper()
+
+	manifest := BackupManifest{FormatVersion: BackupFormatVersion, App: SystemBackupName}
+	for i, target := range targets {
+		manifest.Operations = append(manifest.Operations, BackupOperation{
+			Source: target, Target: target, Destination: "binds/" + string(rune('1'+i)), Directory: filepath.Ext(target) == "",
+		})
+	}
+	raw, err := stdjson.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return &cloneRestorer{fakeRestorer: fakeRestorer{files: map[string][]byte{path.Join(RootFor(SystemBackupName, restoreStamp), ManifestFileName): raw}}}
+}
+
+func restoreAsClone(restorer BackupRestorer, units unitControl, clone bool) (RestoreReport, error) {
+	return RestoreSystemBackup(context.Background(), restorer, units, SystemRestoreOptions{Destination: "offsite", Stamp: restoreStamp, Clone: clone})
+}
+
+func fileHolds(t *testing.T, file, want string) {
+	t.Helper()
+
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != want {
+		t.Fatalf("%s holds %q (%v), want %q", file, got, err, want)
+	}
+}
+
+// A clone leaves the box's identity where it is: what the backup holds of it is
+// not asked for, and said so.
+func TestCloneRestoreSkipsIdentity(t *testing.T) {
+	data, _ := cloneBox(t)
+	restorer := cloneBackup(t, path.Join(data, "fleet"), path.Join(data, "tls"), path.Join(data, "db"), path.Join(data, "conf.json"))
+	units := &fakeUnits{}
+
+	report, err := restoreAsClone(restorer, units, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, call := range restorer.restored {
+		if strings.HasSuffix(call.host, "/fleet") || strings.HasSuffix(call.host, "/tls") {
+			t.Fatalf("a clone asked for its identity: %+v", call)
+		}
+	}
+	if len(restorer.restored) != 2 || len(report.Restored) != 2 {
+		t.Fatalf("db and the conf come back: %+v %+v", restorer.restored, report.Restored)
+	}
+	if len(report.Skipped) != 2 || report.Skipped[0].Path != path.Join(data, "fleet") || report.Skipped[1].Path != path.Join(data, "tls") ||
+		report.Skipped[0].Skip == "" || report.Skipped[1].Skip == "" {
+		t.Fatalf("skipped with a reason: %+v", report.Skipped)
+	}
+	if len(units.restarted) != 0 {
+		t.Fatalf("nothing the gateway reads came back, so it is not restarted: %v", units.restarted)
+	}
+}
+
+// The backup's database folder comes back as a mirror, and this box's own files
+// are put back over it before anything starts again.
+func TestCloneRestoreKeepsOwnFiles(t *testing.T) {
+	data, _ := cloneBox(t)
+	db := path.Join(data, "db")
+	writeTo(t, path.Join(db, "local-storage.db"), "mine")
+	restorer := cloneBackup(t, db)
+	restorer.folders = map[string]map[string]string{db: {"local-storage.db": "theirs", "user.db": "theirs"}}
+
+	if _, err := restoreAsClone(restorer, &fakeUnits{}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	fileHolds(t, path.Join(db, "local-storage.db"), "mine")
+	fileHolds(t, path.Join(db, "user.db"), "theirs")
+	if _, err := os.Stat(cloneKeptDir); !os.IsNotExist(err) {
+		t.Fatalf("the kept copies are gone once everything is back: %v", err)
+	}
+}
+
+// A copy that fails leaves this box's files where they were, and the services
+// start again only after.
+func TestCloneRestorePutsBackOnFailure(t *testing.T) {
+	data, _ := cloneBox(t)
+	db := path.Join(data, "db")
+	writeTo(t, path.Join(db, "local-storage.db"), "mine")
+	restorer := cloneBackup(t, db, path.Join(data, "conf.json"))
+	restorer.folders = map[string]map[string]string{db: {"local-storage.db": "theirs"}}
+	restorer.failOn = path.Join(RootFor(SystemBackupName, restoreStamp), "binds/2")
+	units := &fakeUnits{}
+
+	if _, err := restoreAsClone(restorer, units, true); err == nil {
+		t.Fatal("the failure is returned")
+	}
+
+	fileHolds(t, path.Join(db, "local-storage.db"), "mine")
+	if len(units.started) != 3 {
+		t.Fatalf("the services start again: %v", units.started)
+	}
+}
+
+// The id of the telemetry is the other box's: cleared, the rest kept.
+func TestCloneRestoreClearsTelemetryID(t *testing.T) {
+	data, _ := cloneBox(t)
+	telemetry := path.Join(data, "telemetry.json")
+	restorer := cloneBackup(t, telemetry)
+	restorer.files = map[string]string{telemetry: `{"enabled":false,"id":"abc","extra":1}`}
+
+	if _, err := restoreAsClone(restorer, &fakeUnits{}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	fileHolds(t, telemetry, `{"enabled":false,"extra":1,"id":""}`)
+}
+
+func TestClearTelemetryIDOfAbsentFileIsNothing(t *testing.T) {
+	if err := clearTelemetryID(filepath.Join(t.TempDir(), "telemetry.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Without the clone flag a restore is what it was.
+func TestRestoreWithoutCloneUnchanged(t *testing.T) {
+	data, _ := cloneBox(t)
+	db := path.Join(data, "db")
+	writeTo(t, path.Join(db, "local-storage.db"), "mine")
+	telemetry := path.Join(data, "telemetry.json")
+	restorer := cloneBackup(t, path.Join(data, "fleet"), db, telemetry)
+	restorer.folders = map[string]map[string]string{db: {"local-storage.db": "theirs"}}
+	restorer.files = map[string]string{telemetry: `{"id":"abc"}`}
+
+	report, err := restoreAsClone(restorer, &fakeUnits{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(restorer.restored) != 3 || len(report.Skipped) != 0 {
+		t.Fatalf("everything comes back: %+v %+v", restorer.restored, report.Skipped)
+	}
+	fileHolds(t, path.Join(db, "local-storage.db"), "theirs")
+	fileHolds(t, telemetry, `{"id":"abc"}`)
+	if _, err := os.Stat(cloneKeptDir); !os.IsNotExist(err) {
+		t.Fatalf("nothing was kept: %v", err)
+	}
+}

@@ -300,6 +300,9 @@ func SystemBackupOnDemand(ctx context.Context, copier BackupCopier, units unitCo
 type SystemRestoreOptions struct {
 	Destination string
 	Stamp       string
+	// Clone restores this box from another box's backup: its identity and its
+	// disks stay its own (see rebuild_clone.go).
+	Clone bool
 }
 
 // RestoreSystemBackup puts the box's own state back the way the backup had it.
@@ -341,11 +344,23 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 	publishBackupBegin(ctx)
 
 	rcloneTouched, gatewayTouched := false, false
-	err = func() error {
+	err = func() (result error) {
 		release, err := holdUnits(units, systemUnits)
 		defer release()
 		if err != nil {
 			return err
+		}
+
+		if opts.Clone {
+			// the folders around this box's own files come back as mirrors of the other
+			// box's: nothing may run on them before those files are back
+			if err := keepAside(cloneKeptPaths()); err != nil {
+				return err
+			}
+			// runs before release: on success and on failure alike
+			defer func() {
+				result = errors.Join(result, putKeptBack(), clearTelemetryID(path.Join(systemDataRoot, "telemetry.json")))
+			}()
 		}
 
 		// rclone's configuration last: the copies are read through it, and the one the
@@ -363,6 +378,11 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 		})
 
 		for i, operation := range operations {
+			if why := cloneLeftOut(operation.Target); opts.Clone && why != "" {
+				report.Skipped = append(report.Skipped, BackupEntry{Path: operation.Target, Skip: why})
+
+				continue
+			}
 			if !systemRestorable(operation.Target) || underSymlink(operation.Target) {
 				report.Missing = append(report.Missing, operation)
 

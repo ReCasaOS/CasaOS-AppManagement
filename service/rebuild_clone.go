@@ -1,6 +1,7 @@
 package service
 
 import (
+	stdjson "encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -84,13 +85,17 @@ func cloneLeftOut(target string) string {
 // cloneKeptPaths are the paths inside entries a clone does restore whole that
 // stay this box's.
 func cloneKeptPaths() []string {
-	kept := []string{"/etc/casaos/modules", "/etc/casaos/smb-discovery.conf"}
+	kept := []string{path.Join(cloneEtcDir, "modules"), path.Join(cloneEtcDir, "smb-discovery.conf")}
 	for _, f := range cloneDBFiles {
 		kept = append(kept, path.Join(systemDataRoot, "db", f.name))
 	}
 
 	return kept
 }
+
+// cloneEtcDir is the configuration folder of the box, where the kept files of
+// a clone live besides the data root.
+var cloneEtcDir = "/etc/casaos"
 
 // cloneKeptDir holds the copies of this box's own files while a clone restores
 // the folders around them.
@@ -198,4 +203,28 @@ func putKeptBack() error {
 	}
 
 	return os.RemoveAll(cloneKeptDir)
+}
+
+// clearTelemetryID empties the id of the telemetry file, which a clone brings
+// from the other box: this box makes its own at the next send. Every other field
+// stays, those this version does not know too.
+func clearTelemetryID(file string) error {
+	content, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fields := map[string]stdjson.RawMessage{}
+	if err := stdjson.Unmarshal(content, &fields); err != nil {
+		return fmt.Errorf("read %s: %w", file, err)
+	}
+	fields["id"] = stdjson.RawMessage(`""`)
+	content, err = stdjson.Marshal(fields)
+	if err != nil {
+		return err
+	}
+
+	return writeSecret(file, content)
 }
