@@ -444,15 +444,21 @@ func (r Rebuilder) restoreBox(ctx context.Context, job *Rebuild) error {
 	if err := r.putDestination(); err != nil {
 		return err
 	}
-	_, err := rebuildRestoreBox(ctx, r.Restorer, r.Units, SystemRestoreOptions{Destination: job.Destination, Stamp: job.BoxStamp, Clone: job.Mode == RebuildModeClone})
+	report, err := rebuildRestoreBox(ctx, r.Restorer, r.Units, SystemRestoreOptions{Destination: job.Destination, Stamp: job.BoxStamp, Clone: job.Mode == RebuildModeClone})
 	// put back after a failure too: what stays in rclone's configuration then holds the
 	// destination in use, and what the owner repairs there is kept when trying again
 	putErr := r.putDestination()
+	// the notes of this pass replace those of the last, whether the box came back or not
+	_, noteErr := updateRebuild(func(job *Rebuild) error {
+		job.BoxNotes = report.Notes
+
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("the box did not come back: %w", err)
 	}
 
-	return putErr
+	return errors.Join(putErr, noteErr)
 }
 
 // restoreApp restores the i-th app and writes what came of it. It returns an error only
