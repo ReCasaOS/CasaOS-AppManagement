@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,8 +57,9 @@ func tailscaleBox(t *testing.T, own string) (*cloneRestorer, *fakeUnits) {
 
 func noTemporaryState(t *testing.T) {
 	t.Helper()
-	_, err := os.Stat(tailscaleStatePath + ".restored")
-	assert.Assert(t, os.IsNotExist(err), "the temporary file never stays")
+	left, err := filepath.Glob(filepath.Join(filepath.Dir(tailscaleStatePath), ".restored*"))
+	assert.NilError(t, err)
+	assert.Equal(t, len(left), 0, "the temporary file never stays: %v", left)
 }
 
 func TestRestoreBringsTailscaleBackOnAFreshMachine(t *testing.T) {
@@ -98,7 +100,7 @@ func TestRestoreLeavesAnEnabledTailscale(t *testing.T) {
 
 	_, statErr := os.Stat(tailscaleStatePath)
 	assert.Assert(t, os.IsNotExist(statErr))
-	assert.Equal(t, report.Skipped[0].Skip, "Tailscale already runs on this machine: left as it is")
+	assert.Equal(t, report.Skipped[0].Skip, "Tailscale is set to start on this machine: left as it is")
 	assert.Equal(t, len(units.calls), 0)
 }
 
@@ -199,12 +201,14 @@ func TestRestoreWithoutTailscaleStateIsUnchanged(t *testing.T) {
 type watchedFetch struct {
 	*cloneRestorer
 	folderMode os.FileMode
+	folder     string
 	during     func()
 }
 
 func (w *watchedFetch) RestoreFile(ctx context.Context, destination, remotePath, hostPath string) error {
 	if info, err := os.Stat(filepath.Dir(hostPath)); err == nil {
 		w.folderMode = info.Mode().Perm()
+		w.folder = filepath.Base(filepath.Dir(hostPath))
 	}
 	if w.during != nil {
 		w.during()
@@ -228,6 +232,8 @@ func tailscaleInFolder(t *testing.T, mode os.FileMode) (*watchedFetch, *fakeUnit
 	return &watchedFetch{cloneRestorer: cloneBackup(t, tailscaleStatePath)}, units
 }
 
+// the folder is the owner's when it is there, and root only when it is made; the key is fetched
+// into a folder of its own either way
 func TestTheKeyIsFetchedIntoAFolderForRootOnly(t *testing.T) {
 	for name, mode := range map[string]os.FileMode{"absent": 0, "open": 0o755} {
 		restorer, units := tailscaleInFolder(t, mode)
@@ -236,10 +242,16 @@ func TestTheKeyIsFetchedIntoAFolderForRootOnly(t *testing.T) {
 		assert.NilError(t, err, name)
 
 		assert.Equal(t, restorer.folderMode, os.FileMode(0o700), name)
+		assert.Assert(t, strings.HasPrefix(restorer.folder, ".restored-"), name)
+		want := os.FileMode(0o700)
+		if mode != 0 {
+			want = mode
+		}
 		info, err := os.Stat(filepath.Dir(tailscaleStatePath))
 		assert.NilError(t, err)
-		assert.Equal(t, info.Mode().Perm(), os.FileMode(0o700), name)
+		assert.Equal(t, info.Mode().Perm(), want, name)
 		fileHolds(t, tailscaleStatePath, "backup")
+		noTemporaryState(t)
 	}
 }
 
@@ -297,6 +309,20 @@ func TestAnEnabledUnitOnAnotherStateIsLeft(t *testing.T) {
 
 	fileHolds(t, tailscaleStatePath, "mine")
 	noTemporaryState(t)
+	assert.Equal(t, report.Skipped[0].Skip, "Tailscale is set to start on this machine: left as it is")
+	assert.Equal(t, len(units.calls), 0)
+}
+
+// a machine with a running Tailscale is left alone before its files are read
+func TestARunningTailscaleIsDecidedBeforeTheStateIsRead(t *testing.T) {
+	restorer, units := tailscaleBox(t, "")
+	units.active = true
+	// a state that cannot be read
+	assert.NilError(t, os.Mkdir(tailscaleStatePath, 0o700))
+
+	report, err := restoreAsClone(restorer, units, false)
+	assert.NilError(t, err)
+
 	assert.Equal(t, report.Skipped[0].Skip, "Tailscale already runs on this machine: left as it is")
 	assert.Equal(t, len(units.calls), 0)
 }

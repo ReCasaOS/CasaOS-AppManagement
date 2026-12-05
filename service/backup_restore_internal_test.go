@@ -53,7 +53,7 @@ func (f *fakeRestorer) RestoreFile(_ context.Context, _, remotePath, hostPath st
 	}
 	f.restored = append(f.restored, restoredCall{"file", remotePath, hostPath})
 	// Tailscale's state is fetched beside its target: what lands there is the backup's file
-	if hostPath == tailscaleStatePath+".restored" {
+	if strings.Contains(hostPath, "/.restored-") {
 		// readable by everyone, the way a destination that keeps no modes writes it
 		if err := os.WriteFile(hostPath, []byte("backup"), 0o644); err != nil {
 			return err

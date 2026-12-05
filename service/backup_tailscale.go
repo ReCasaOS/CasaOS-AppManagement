@@ -45,16 +45,22 @@ var tailscaleOnline = func(ctx context.Context) (state string, online bool) {
 
 // putTailscaleState puts the node key of the backup back where Tailscale keeps it, only on a
 // machine that has none of its own: the owner may use Tailscale here for a network that is not
-// ours, and its key, or its unit, are not ours to replace. skip is why it was left alone, "" when
-// the state is in place, put back or already there byte for byte (an earlier pass, possibly one
-// whose unit did not start). The backup's file is fetched beside the target, in a folder for root
-// only, compared with what is there, and linked in place when nothing is: the copy never stays.
+// ours, and its key, its unit and its folder are not ours to replace or change. skip is why it was
+// left alone, "" when the state is in place, put back or already there byte for byte (an earlier
+// pass, possibly one whose unit did not start). The backup's file is fetched into a folder of its
+// own beside the target, for root only whatever the mode of the folder around it, compared with
+// what is there, and linked in place when nothing is: the copy never stays.
 func putTailscaleState(ctx context.Context, restorer BackupRestorer, units unitControl, destination, remote string) (skip string, err error) {
 	const (
-		running = "Tailscale already runs on this machine: left as it is"
-		ownKey  = "this machine has a Tailscale state of its own: left as it is"
+		running    = "Tailscale already runs on this machine: left as it is"
+		setToStart = "Tailscale is set to start on this machine: left as it is"
+		ownKey     = "this machine has a Tailscale state of its own: left as it is"
 	)
 
+	// before anything is read: a machine left alone is left alone whatever its files say
+	if units.Active(tailscaleUnit) {
+		return running, nil
+	}
 	own, err := os.ReadFile(tailscaleStatePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
@@ -62,25 +68,25 @@ func putTailscaleState(ctx context.Context, restorer BackupRestorer, units unitC
 	exists := err == nil
 	// an enabled unit with a state is the earlier pass of this restore, or a Tailscale that is
 	// not ours: the bytes tell
-	if units.Active(tailscaleUnit) || (units.Enabled(tailscaleUnit) && !exists) {
-		return running, nil
+	if units.Enabled(tailscaleUnit) && !exists {
+		return setToStart, nil
 	}
 
-	// Tailscale's own folder is for root only; the key is fetched into it
+	// the folder is the owner's when it is there, and is only made when it is not
 	dir := filepath.Dir(tailscaleStatePath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	if info, err := os.Stat(dir); err != nil {
-		return "", err
-	} else if info.Mode().Perm()&0o077 != 0 {
-		if err := os.Chmod(dir, 0o700); err != nil {
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return "", err
 		}
+	} else if err != nil {
+		return "", err
 	}
-
-	fetched := tailscaleStatePath + ".restored"
-	defer os.Remove(fetched)
+	scratch, err := os.MkdirTemp(dir, ".restored-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(scratch)
+	fetched := filepath.Join(scratch, filepath.Base(tailscaleStatePath))
 	if err := restorer.RestoreFile(ctx, destination, remote, fetched); err != nil {
 		return "", err
 	}
@@ -95,9 +101,11 @@ func putTailscaleState(ctx context.Context, restorer BackupRestorer, units unitC
 		if err != nil {
 			return "", err
 		}
+		// the backup only holds the state of a box on a relay's network: the same bytes are this
+		// box's own place there, put back by an earlier pass
 		if same = bytes.Equal(own, theirs); !same {
 			if units.Enabled(tailscaleUnit) {
-				return running, nil
+				return setToStart, nil
 			}
 
 			return ownKey, nil
@@ -105,8 +113,11 @@ func putTailscaleState(ctx context.Context, restorer BackupRestorer, units unitC
 	}
 
 	// asked again right before the write: the fetch took a while
-	if units.Active(tailscaleUnit) || (units.Enabled(tailscaleUnit) && !same) {
+	if units.Active(tailscaleUnit) {
 		return running, nil
+	}
+	if units.Enabled(tailscaleUnit) && !same {
+		return setToStart, nil
 	}
 	if !same {
 		// fails if a state appeared meanwhile
