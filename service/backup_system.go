@@ -45,6 +45,7 @@ var systemPaths = []string{
 	// the logins of the private registries, in Docker's own config for root: the file
 	// `docker login` writes and pkg/docker reads (loginFile). The whole file goes back.
 	dockerConfigPath,
+	tailscaleStatePath,
 }
 
 const (
@@ -54,11 +55,16 @@ const (
 	dockerConfigPath = "/root/.docker/config.json"
 )
 
+// tailscaleStatePath is the file tailscaled keeps its node key in: Tailscale's own unit file,
+// the same in its .deb and its .rpm packages (read from tailscale 1.106.4 on Debian 13 and
+// Fedora 42), starts the daemon with --state=/var/lib/tailscale/tailscaled.state.
+var tailscaleStatePath = "/var/lib/tailscale/tailscaled.state"
+
 // systemSecretFiles hold keys, at paths that do not follow the data folder. A
 // destination does not always give a file back with the mode it had, so a restore
 // that cannot leave these to root only fails and says so. A watched address may
 // carry a key in its query.
-var systemSecretFiles = []string{rcloneConfigPath, apiWidgetsPath, monitorsPath, dockerConfigPath}
+var systemSecretFiles = []string{rcloneConfigPath, apiWidgetsPath, monitorsPath, dockerConfigPath, tailscaleStatePath}
 
 // systemUnits are the services that hold the files above open. Stopped for the
 // copy in both directions -- sqlite files copied under a running writer are the
