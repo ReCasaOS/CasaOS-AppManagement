@@ -326,3 +326,35 @@ func TestARunningTailscaleIsDecidedBeforeTheStateIsRead(t *testing.T) {
 	assert.Equal(t, report.Skipped[0].Skip, "Tailscale already runs on this machine: left as it is")
 	assert.Equal(t, len(units.calls), 0)
 }
+
+// a status command that never answers does not keep the box's own services down for ever
+func TestRestoreStopsWaitingForAStatusThatNeverAnswers(t *testing.T) {
+	restorer, units := tailscaleBox(t, "")
+	tailscaleOnline = func(ctx context.Context) (string, bool) {
+		<-ctx.Done()
+
+		return "no answer in time", false
+	}
+
+	started := time.Now()
+	report, err := restoreAsClone(restorer, units, false)
+	assert.NilError(t, err)
+
+	assert.Assert(t, time.Since(started) < 5*time.Second, "bound by the wait, not by the command")
+	assert.DeepEqual(t, report.Notes, []string{"the place of this box on the relay's private network came back, but the box is not on it: no answer in time"})
+}
+
+// the relay no longer knows this node: waiting cannot help
+func TestRestoreDoesNotWaitOnNeedsLogin(t *testing.T) {
+	restorer, units := tailscaleBox(t, "")
+	asked := 0
+	tailscaleOnline = func(context.Context) (string, bool) { asked++; return "NeedsLogin", false }
+	tailscaleWait, tailscalePoll = time.Minute, time.Minute
+
+	report, err := restoreAsClone(restorer, units, false)
+	assert.NilError(t, err)
+
+	assert.Equal(t, asked, 1)
+	assert.Equal(t, len(report.Notes), 1)
+	assert.Assert(t, strings.HasSuffix(report.Notes[0], "NeedsLogin"))
+}

@@ -29,6 +29,9 @@ var (
 // this node is on the network. A seam so a test runs no command.
 var tailscaleOnline = func(ctx context.Context) (state string, online bool) {
 	out, err := exec.CommandContext(ctx, "tailscale", "status", "--json").Output()
+	if ctx.Err() != nil {
+		return "no answer in time", false
+	}
 	if err != nil {
 		return err.Error(), false
 	}
@@ -147,20 +150,24 @@ func startTailscale(ctx context.Context, units unitControl) []string {
 		return []string{came + "Tailscale did not start: " + err.Error()}
 	}
 
-	deadline := time.Now().Add(tailscaleWait)
+	// the wait bounds the status command too: one that hangs must not hold the box's services down
+	ctx, cancel := context.WithTimeout(ctx, tailscaleWait)
+	defer cancel()
 	for {
 		state, online := tailscaleOnline(ctx)
 		if online {
 			return nil
 		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			logger.Error("this box is not on the relay's private network after its state was put back", zap.String("state", state))
+		// NeedsLogin: the relay no longer knows this node, waiting cannot help
+		if state != "NeedsLogin" && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(tailscalePoll):
+				continue
+			}
+		}
+		logger.Error("this box is not on the relay's private network after its state was put back", zap.String("state", state))
 
-			return []string{came + "the box is not on it: " + state}
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(tailscalePoll):
-		}
+		return []string{came + "the box is not on it: " + state}
 	}
 }
