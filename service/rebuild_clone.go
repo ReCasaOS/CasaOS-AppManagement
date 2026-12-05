@@ -29,6 +29,7 @@ import (
 //	  spindown.json
 //	/etc/casaos/modules                  machine: the modules installed on this box
 //	/etc/casaos/smb-discovery.conf       machine: the network interfaces Samba is told to use
+//	/etc/casaos/local-storage.conf       machine: whether the disks of this box are merged, auto-mounted
 //	/var/lib/casaos/gateway/*            copied: nothing there names this machine (the bans in
 //	                                     progress are already excluded from a backup)
 //	/etc/casaos/casaos.conf, gateway.ini copied: settings
@@ -87,7 +88,7 @@ func cloneLeftOut(target string) string {
 // cloneKeptPaths are the paths inside entries a clone does restore whole that
 // stay this box's.
 func cloneKeptPaths() []string {
-	kept := []string{path.Join(cloneEtcDir, "modules"), path.Join(cloneEtcDir, "smb-discovery.conf")}
+	kept := []string{path.Join(cloneEtcDir, "modules"), path.Join(cloneEtcDir, "smb-discovery.conf"), path.Join(cloneEtcDir, "local-storage.conf")}
 	for _, f := range cloneDBFiles {
 		kept = append(kept, path.Join(systemDataRoot, "db", f.name))
 	}

@@ -38,7 +38,7 @@ func TestCloneKeptPaths(t *testing.T) {
 		"/var/lib/casaos/db/local-storage.db-wal", "/var/lib/casaos/db/local-storage.db-shm",
 		"/var/lib/casaos/db/local-storage.json", "/var/lib/casaos/db/btrfs.json",
 		"/var/lib/casaos/db/snapraid.json", "/var/lib/casaos/db/snapraid.conf", "/var/lib/casaos/db/spindown.json",
-		"/etc/casaos/modules", "/etc/casaos/smb-discovery.conf",
+		"/etc/casaos/modules", "/etc/casaos/smb-discovery.conf", "/etc/casaos/local-storage.conf",
 	} {
 		assert.Contains(t, kept, p)
 	}
