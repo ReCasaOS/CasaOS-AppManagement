@@ -103,6 +103,14 @@ type keptEntry struct {
 
 func keptList() string { return filepath.Join(cloneKeptDir, "kept.json") }
 
+func syncAll() error {
+	if out, err := exec.Command("sync").CombinedOutput(); err != nil {
+		return fmt.Errorf("flush to disk: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	return nil
+}
+
 // copyAll copies src (file or folder) to dst, modes and owners kept.
 func copyAll(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -122,6 +130,8 @@ func copyAll(src, dst string) error {
 func keepAside(paths []string) error {
 	if _, err := os.Stat(keptList()); err == nil {
 		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	list := make([]keptEntry, 0, len(paths))
 	for _, p := range paths {
@@ -142,6 +152,10 @@ func keepAside(paths []string) error {
 	}
 	content, err := json.Marshal(list)
 	if err != nil {
+		return err
+	}
+	// cp does not flush: the copies must be on disk before the list says they are
+	if err := syncAll(); err != nil {
 		return err
 	}
 
@@ -172,6 +186,10 @@ func putKeptBack() error {
 				return err
 			}
 		}
+	}
+	// the originals must be on disk before the list that guards them goes
+	if err := syncAll(); err != nil {
+		return err
 	}
 	// the list first: once it is gone nothing needs the copies, so a cut while
 	// removing them leaves only leftovers that the next keepAside clears

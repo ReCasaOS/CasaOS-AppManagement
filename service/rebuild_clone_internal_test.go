@@ -153,3 +153,19 @@ func TestPutBackCutInTheMiddleIsFinished(t *testing.T) {
 	assert.NoFileExists(t, b)
 	assert.NoDirExists(t, cloneKeptDir)
 }
+
+func TestPutBackKeepsTheMode(t *testing.T) {
+	box := keptBox(t)
+	k := filepath.Join(box, "k")
+	writeTo(t, k, "secret")
+	require.NoError(t, os.Chmod(k, 0o600))
+	require.NoError(t, keepAside([]string{k}))
+
+	writeTo(t, k, "theirs")
+	require.NoError(t, os.Chmod(k, 0o644))
+	require.NoError(t, putKeptBack())
+
+	info, err := os.Stat(k)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
