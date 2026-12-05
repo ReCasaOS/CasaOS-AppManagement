@@ -15,7 +15,13 @@ import (
 
 type fakeUnits struct {
 	stopped, started, restarted []string
-	failStop                    string
+	failStop, failStart         string
+	// what Active and Enabled answer, what they were asked, and Enable and Start of tailscaled in order
+	active, enabled           bool
+	activeAsked, enabledAsked []string
+	calls                     []string
+	// every Enable and Start, the box's units too, in order
+	order []string
 }
 
 func (f *fakeUnits) Stop(unit string) error {
@@ -27,8 +33,40 @@ func (f *fakeUnits) Stop(unit string) error {
 	return nil
 }
 
-func (f *fakeUnits) Start(unit string) error   { f.started = append(f.started, unit); return nil }
+func (f *fakeUnits) Start(unit string) error {
+	f.order = append(f.order, "start "+unit)
+	if unit == f.failStart {
+		return errors.New("systemd said no")
+	}
+	if unit == "tailscaled" {
+		// in order with Enable, apart from the units of the box
+		f.calls = append(f.calls, "start "+unit)
+
+		return nil
+	}
+	f.started = append(f.started, unit)
+
+	return nil
+}
 func (f *fakeUnits) Restart(unit string) error { f.restarted = append(f.restarted, unit); return nil }
+func (f *fakeUnits) Active(unit string) bool {
+	f.activeAsked = append(f.activeAsked, unit)
+
+	return f.active
+}
+
+func (f *fakeUnits) Enabled(unit string) bool {
+	f.enabledAsked = append(f.enabledAsked, unit)
+
+	return f.enabled
+}
+
+func (f *fakeUnits) Enable(unit string) error {
+	f.calls = append(f.calls, "enable "+unit)
+	f.order = append(f.order, "enable "+unit)
+
+	return nil
+}
 
 // What the box is, outside the data folder: planned like bind mounts, with the
 // absent ones skipped and said so.
@@ -45,8 +83,8 @@ func TestAbsentPartsOfTheBoxAreSkippedWithAReason(t *testing.T) {
 	if len(manifest.Operations) != 3 {
 		t.Fatalf("three present: %+v", manifest.Operations)
 	}
-	if len(manifest.Skipped) != 8 || !strings.Contains(manifest.Skipped[0].Skip, "not present") {
-		t.Fatalf("eight absent, with the reason: %+v", manifest.Skipped)
+	if len(manifest.Skipped) != 9 || !strings.Contains(manifest.Skipped[0].Skip, "not present") {
+		t.Fatalf("nine absent, with the reason: %+v", manifest.Skipped)
 	}
 	if last := manifest.Skipped[len(manifest.Skipped)-1]; last.Path != VerificationSchedulePath {
 		t.Fatalf("the verification schedule is part of the box: %+v", manifest.Skipped)
@@ -124,6 +162,7 @@ func TestSystemBackupHoldsTheAPIWidgets(t *testing.T) {
 		t.Fatalf("one entry, not one for the list and one for the data folder: %d in %+v", found, entries)
 	}
 
+	fleetFiles(t, map[string]string{"relay.json": `{"relay":"https://relay.example"}`}) // Tailscale's state is taken, so not skipped
 	fs = boxFS(map[string][]systemChild{systemDataRoot: {}}, nil)
 	fs.Exists = func(p string) bool { return p != widgets }
 	if entries, err = SystemBackupInventory(fs); err != nil {
@@ -417,7 +456,7 @@ func TestABackupOfAnAppIsNotPouredIntoTheBox(t *testing.T) {
 func TestEachPartOfTheBoxGoesBackToItsOwnPathWhateverNumberItLandedUnder(t *testing.T) {
 	logInTempDir(t)
 
-	// taken on a box with no Samba config: ten parts, numbered 1..10
+	// taken on a box with no Samba config: eleven parts, numbered 1..11
 	present := func(p string) bool { return p != "/etc/samba/smb.casa.conf" }
 	manifest := PlanBackup(SystemBackupName, systemLegacyEntries(present), nil)
 	for i := range manifest.Operations {
@@ -432,8 +471,8 @@ func TestEachPartOfTheBoxGoesBackToItsOwnPathWhateverNumberItLandedUnder(t *test
 		t.Fatal(err)
 	}
 
-	if len(report.Restored) != 10 || len(report.Missing) != 0 {
-		t.Fatalf("ten parts back, nothing missing: %+v", report)
+	if len(report.Restored) != 11 || len(report.Missing) != 0 {
+		t.Fatalf("eleven parts back, nothing missing: %+v", report)
 	}
 	for _, call := range restorer.restored {
 		// binds/2 in this backup is the database folder, and it must land there

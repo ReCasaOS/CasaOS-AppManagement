@@ -20,6 +20,7 @@ import (
 // that makes this box this box, stays; anything else is copied.
 //
 //	/var/lib/casaos/fleet, tls           identity: this box's place in a fleet, its certificates
+//	/var/lib/tailscale/tailscaled.state  identity: this box's place on a relay's private network
 //	/var/lib/casaos/docker_root          machine: where Docker keeps its data on these disks
 //	/var/lib/casaos/set-aside            machine: what LocalStorage moved out of a merge mount
 //	                                     point on these disks (service/v2/set_aside.go)
@@ -60,6 +61,9 @@ var cloneTop = []struct{ name, class, reason string }{
 
 // cloneLeft finds target among what a clone leaves out: the class and why.
 func cloneLeft(target string) (class, reason string) {
+	if path.Clean(target) == tailscaleStatePath {
+		return "identity", "this box's place on a relay's private network"
+	}
 	rel, under := strings.CutPrefix(path.Clean(target), path.Clean(systemDataRoot)+"/")
 	if !under {
 		return "", ""

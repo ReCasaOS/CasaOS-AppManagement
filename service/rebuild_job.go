@@ -79,7 +79,9 @@ type Rebuild struct {
 	AllowMissing []string        `json:"allow_missing,omitempty"`
 	Paused       []RebuildPaused `json:"paused,omitempty"`
 	// Shared are the folders two of the apps both hold, named in the report.
-	Shared    []string  `json:"shared,omitempty"`
+	Shared []string `json:"shared,omitempty"`
+	// BoxNotes are what the box's restore says came back and needs a look; each pass replaces them.
+	BoxNotes  []string  `json:"box_notes,omitempty"`
 	Abort     bool      `json:"abort,omitempty"`
 	StartedAt time.Time `json:"started_at"`
 }
