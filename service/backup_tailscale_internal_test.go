@@ -15,6 +15,9 @@ import (
 	"gotest.tools/v3/assert"
 )
 
+// what the fake destination holds for Tailscale's state
+const backupState = `{"node":"backup"}`
+
 // tailscaleStateAt moves the state file, with its place among the box's paths, to p: a test
 // never writes where the host keeps it.
 func tailscaleStateAt(t *testing.T, p string) {
@@ -68,7 +71,7 @@ func TestRestoreBringsTailscaleBackOnAFreshMachine(t *testing.T) {
 	report, err := restoreAsClone(restorer, units, false)
 	assert.NilError(t, err)
 
-	fileHolds(t, tailscaleStatePath, "backup")
+	fileHolds(t, tailscaleStatePath, backupState)
 	info, err := os.Stat(tailscaleStatePath)
 	assert.NilError(t, err)
 	assert.Equal(t, info.Mode().Perm(), os.FileMode(0o600))
@@ -118,12 +121,12 @@ func TestRestoreLeavesADifferentState(t *testing.T) {
 }
 
 func TestRestoreAcceptsItsOwnEarlierState(t *testing.T) {
-	restorer, units := tailscaleBox(t, "backup")
+	restorer, units := tailscaleBox(t, backupState)
 
 	_, err := restoreAsClone(restorer, units, false)
 	assert.NilError(t, err)
 
-	fileHolds(t, tailscaleStatePath, "backup")
+	fileHolds(t, tailscaleStatePath, backupState)
 	noTemporaryState(t)
 	assert.DeepEqual(t, units.calls[:2], []string{"enable tailscaled", "start tailscaled"})
 }
@@ -146,7 +149,7 @@ func TestRestoreNotesAUnitThatDoesNotStart(t *testing.T) {
 	assert.NilError(t, err)
 
 	assert.DeepEqual(t, report.Notes, []string{"the place of this box on the relay's private network came back, but Tailscale did not start: systemd said no"})
-	fileHolds(t, tailscaleStatePath, "backup")
+	fileHolds(t, tailscaleStatePath, backupState)
 }
 
 // The state is in place and the box is this node: a later failure does not leave the unit down.
@@ -250,7 +253,7 @@ func TestTheKeyIsFetchedIntoAFolderForRootOnly(t *testing.T) {
 		info, err := os.Stat(filepath.Dir(tailscaleStatePath))
 		assert.NilError(t, err)
 		assert.Equal(t, info.Mode().Perm(), want, name)
-		fileHolds(t, tailscaleStatePath, "backup")
+		fileHolds(t, tailscaleStatePath, backupState)
 		noTemporaryState(t)
 	}
 }
@@ -288,13 +291,13 @@ func TestATailscaleThatStartsDuringTheFetchIsLeft(t *testing.T) {
 
 // an earlier pass enabled the unit and it did not start: the next one tries again
 func TestAnEnabledUnitOnTheStateOfAnEarlierPassIsStarted(t *testing.T) {
-	restorer, units := tailscaleBox(t, "backup")
+	restorer, units := tailscaleBox(t, backupState)
 	units.enabled = true
 
 	report, err := restoreAsClone(restorer, units, false)
 	assert.NilError(t, err)
 
-	fileHolds(t, tailscaleStatePath, "backup")
+	fileHolds(t, tailscaleStatePath, backupState)
 	noTemporaryState(t)
 	assert.Equal(t, len(report.Skipped), 0)
 	assert.DeepEqual(t, units.calls, []string{"enable tailscaled", "start tailscaled"})
@@ -357,4 +360,30 @@ func TestRestoreDoesNotWaitOnNeedsLogin(t *testing.T) {
 	assert.Equal(t, asked, 1)
 	assert.Equal(t, len(report.Notes), 1)
 	assert.Assert(t, strings.HasSuffix(report.Notes[0], "NeedsLogin"))
+}
+
+// a state that is not JSON is not put in place, and Tailscale is not started on it
+func TestRestoreLeavesAStateThatCannotBeRead(t *testing.T) {
+	restorer, units := tailscaleBox(t, "")
+	garbled := &garbledFetch{cloneRestorer: restorer}
+
+	report, err := restoreAsClone(garbled, units, false)
+	assert.NilError(t, err)
+
+	_, statErr := os.Stat(tailscaleStatePath)
+	assert.Assert(t, os.IsNotExist(statErr))
+	noTemporaryState(t)
+	assert.Equal(t, report.Skipped[0].Skip, "the backup's Tailscale state cannot be read: left out")
+	assert.Equal(t, len(units.calls), 0)
+}
+
+// garbledFetch brings back a state that is not JSON
+type garbledFetch struct{ *cloneRestorer }
+
+func (g *garbledFetch) RestoreFile(ctx context.Context, destination, remotePath, hostPath string) error {
+	if err := g.cloneRestorer.RestoreFile(ctx, destination, remotePath, hostPath); err != nil {
+		return err
+	}
+
+	return os.WriteFile(hostPath, []byte("not json"), 0o644)
 }

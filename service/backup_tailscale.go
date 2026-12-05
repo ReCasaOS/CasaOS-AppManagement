@@ -98,12 +98,12 @@ func putTailscaleState(ctx context.Context, restorer BackupRestorer, units unitC
 		return "", fmt.Errorf("it came back, and could not be made readable by root only: %w", err)
 	}
 
+	theirs, err := os.ReadFile(fetched)
+	if err != nil {
+		return "", err
+	}
 	same := false
 	if exists {
-		theirs, err := os.ReadFile(fetched)
-		if err != nil {
-			return "", err
-		}
 		// the backup only holds the state of a box on a relay's network: the same bytes are this
 		// box's own place there, put back by an earlier pass
 		if same = bytes.Equal(own, theirs); !same {
@@ -113,6 +113,10 @@ func putTailscaleState(ctx context.Context, restorer BackupRestorer, units unitC
 
 			return ownKey, nil
 		}
+	}
+
+	if !same && !stdjson.Valid(theirs) {
+		return "the backup's Tailscale state cannot be read: left out", nil
 	}
 
 	// asked again right before the write: the fetch took a while

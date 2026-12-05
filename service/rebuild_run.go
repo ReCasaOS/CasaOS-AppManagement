@@ -455,6 +455,10 @@ func (r Rebuilder) restoreBox(ctx context.Context, job *Rebuild) error {
 		return nil
 	})
 	if err != nil {
+		if noteErr != nil {
+			logger.Error("the notes of the box restore could not be written", zap.Error(noteErr))
+		}
+
 		return fmt.Errorf("the box did not come back: %w", err)
 	}
 

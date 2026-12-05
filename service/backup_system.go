@@ -117,8 +117,17 @@ func (systemdControl) Active(unit string) bool {
 	return exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil
 }
 
+// masked counts as enabled: it exits non-zero, and it means the owner fenced the unit off, which is
+// one more reason to leave it
 func (systemdControl) Enabled(unit string) bool {
-	return exec.Command("systemctl", "is-enabled", "--quiet", unit).Run() == nil
+	// the exit code is not read: the word is
+	out, _ := exec.Command("systemctl", "is-enabled", unit).Output()
+	switch strings.TrimSpace(string(out)) {
+	case "enabled", "enabled-runtime", "masked", "masked-runtime":
+		return true
+	}
+
+	return false
 }
 
 func (systemdControl) Enable(unit string) error {
