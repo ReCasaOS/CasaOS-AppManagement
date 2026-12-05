@@ -6,8 +6,10 @@ import (
 	stdjson "encoding/json"
 	"errors"
 	"fmt"
+	iofs "io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -44,11 +46,37 @@ var tailscaleOnline = func(ctx context.Context) (state string, online bool) {
 // putTailscaleState puts the node key of the backup back where Tailscale keeps it, only on a
 // machine that has none of its own: the owner may use Tailscale here for a network that is not
 // ours, and its key, or its unit, are not ours to replace. skip is why it was left alone, "" when
-// it came back. The backup's file is fetched beside the target, compared with what is there, and
-// renamed over it or removed: the copy never stays.
+// the state is in place, put back or already there byte for byte (an earlier pass, possibly one
+// whose unit did not start). The backup's file is fetched beside the target, in a folder for root
+// only, compared with what is there, and linked in place when nothing is: the copy never stays.
 func putTailscaleState(ctx context.Context, restorer BackupRestorer, units unitControl, destination, remote string) (skip string, err error) {
-	if units.Active(tailscaleUnit) || units.Enabled(tailscaleUnit) {
-		return "Tailscale already runs on this machine: left as it is", nil
+	const (
+		running = "Tailscale already runs on this machine: left as it is"
+		ownKey  = "this machine has a Tailscale state of its own: left as it is"
+	)
+
+	own, err := os.ReadFile(tailscaleStatePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	exists := err == nil
+	// an enabled unit with a state is the earlier pass of this restore, or a Tailscale that is
+	// not ours: the bytes tell
+	if units.Active(tailscaleUnit) || (units.Enabled(tailscaleUnit) && !exists) {
+		return running, nil
+	}
+
+	// Tailscale's own folder is for root only; the key is fetched into it
+	dir := filepath.Dir(tailscaleStatePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(dir); err != nil {
+		return "", err
+	} else if info.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return "", err
+		}
 	}
 
 	fetched := tailscaleStatePath + ".restored"
@@ -61,22 +89,35 @@ func putTailscaleState(ctx context.Context, restorer BackupRestorer, units unitC
 		return "", fmt.Errorf("it came back, and could not be made readable by root only: %w", err)
 	}
 
-	own, err := os.ReadFile(tailscaleStatePath)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return "", err
-	default:
+	same := false
+	if exists {
 		theirs, err := os.ReadFile(fetched)
 		if err != nil {
 			return "", err
 		}
-		if !bytes.Equal(own, theirs) {
-			return "this machine has a Tailscale state of its own: left as it is", nil
+		if same = bytes.Equal(own, theirs); !same {
+			if units.Enabled(tailscaleUnit) {
+				return running, nil
+			}
+
+			return ownKey, nil
 		}
 	}
 
-	return "", os.Rename(fetched, tailscaleStatePath)
+	// asked again right before the write: the fetch took a while
+	if units.Active(tailscaleUnit) || (units.Enabled(tailscaleUnit) && !same) {
+		return running, nil
+	}
+	if !same {
+		// fails if a state appeared meanwhile
+		if err := os.Link(fetched, tailscaleStatePath); errors.Is(err, iofs.ErrExist) {
+			return ownKey, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+
+	return "", nil
 }
 
 // startTailscale enables and starts the unit on the state that came back, then waits for the

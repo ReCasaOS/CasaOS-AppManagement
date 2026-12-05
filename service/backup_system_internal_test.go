@@ -20,6 +20,8 @@ type fakeUnits struct {
 	active, enabled           bool
 	activeAsked, enabledAsked []string
 	calls                     []string
+	// every Enable and Start, the box's units too, in order
+	order []string
 }
 
 func (f *fakeUnits) Stop(unit string) error {
@@ -32,6 +34,7 @@ func (f *fakeUnits) Stop(unit string) error {
 }
 
 func (f *fakeUnits) Start(unit string) error {
+	f.order = append(f.order, "start "+unit)
 	if unit == f.failStart {
 		return errors.New("systemd said no")
 	}
@@ -60,6 +63,7 @@ func (f *fakeUnits) Enabled(unit string) bool {
 
 func (f *fakeUnits) Enable(unit string) error {
 	f.calls = append(f.calls, "enable "+unit)
+	f.order = append(f.order, "enable "+unit)
 
 	return nil
 }
