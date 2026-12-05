@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -239,7 +240,14 @@ func (r Rebuilder) RecoverAtStart() {
 				logger.Error("a service did not stop to put this box's files back", zap.Error(err), zap.String("unit", unit))
 			}
 		}
-		r.startUnits()
+		putErr := putKeptBack()
+		// a kept list only exists for a clone: the telemetry id came from the other box
+		if putErr == nil {
+			if err := clearTelemetryID(path.Join(systemDataRoot, "telemetry.json")); err != nil {
+				logger.Error("the telemetry id of the other box could not be cleared", zap.Error(err))
+			}
+		}
+		startUnitsAfterPutBack(r.Units, putErr, true)
 		revived = true
 	}
 	if _, err := LoadRebuild(); err != nil {
@@ -277,7 +285,7 @@ func (r Rebuilder) RecoverAtStart() {
 // box a clone set aside. If they cannot be put back, local-storage stays down: it must
 // never run on the other box's database.
 func (r Rebuilder) startUnits() {
-	startUnitsAfterPutBack(r.Units, putKeptBack())
+	startUnitsAfterPutBack(r.Units, putKeptBack(), false)
 }
 
 // keepAgain keeps the destination as rclone's configuration has it now, when it has it.

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"os"
 	"path"
 	"path/filepath"
 	"testing"
@@ -113,4 +114,73 @@ func TestTheMarkerHoldsTheDestinationTheCloneWasReadFrom(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, marker)
 	assert.ElementsMatch(t, []string{"nas", "offsite"}, marker.Destinations)
+}
+
+func TestCloneRestoreSucceedsWhenTheTelemetryFileCannotBeParsed(t *testing.T) {
+	data, _ := cloneBox(t)
+	telemetry := path.Join(data, "telemetry.json")
+	restorer := cloneBackup(t, telemetry)
+	restorer.files = map[string]string{telemetry: `{`}
+
+	_, err := restoreAsClone(restorer, &fakeUnits{}, true)
+
+	assert.NoError(t, err)
+}
+
+func TestRecoverClearsTheTelemetryIDOfTheOtherBox(t *testing.T) {
+	_, f := cutCloneBox(t)
+	logInTempDir(t)
+	telemetry := path.Join(systemDataRoot, "telemetry.json")
+	writeTo(t, telemetry, `{"id":"abc"}`)
+
+	f.RecoverAtStart()
+
+	assert.JSONEq(t, `{"id":""}`, readFrom(t, telemetry))
+}
+
+func TestRecoverWithoutKeptListLeavesTheTelemetryAlone(t *testing.T) {
+	f := newRebuildFixture(t)
+	logInTempDir(t)
+	telemetry := path.Join(systemDataRoot, "telemetry.json")
+	writeTo(t, telemetry, `{"id":"abc"}`)
+	require.NoError(t, saveRebuild(&Rebuild{Destination: "nas", BoxStamp: "box", Phase: RebuildPhaseBox}))
+
+	f.RecoverAtStart()
+
+	assert.JSONEq(t, `{"id":"abc"}`, readFrom(t, telemetry))
+}
+
+func TestKeepAsideCreatesTheKeptFolderForRootOnly(t *testing.T) {
+	file := filepath.Join(keptBox(t), "a")
+	writeTo(t, file, "mine")
+
+	require.NoError(t, keepAside([]string{file}))
+
+	info, err := os.Stat(cloneKeptDir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+}
+
+func TestClosingAnUnreadableRebuildClosesItAsACloneWouldBe(t *testing.T) {
+	lister, destinations := closingBox(t)
+	useCloneMarker(t)
+	useVerificationSchedule(t)
+	require.NoError(t, SetVerificationSchedule(VerificationSchedule{Enabled: true, EveryDays: 7, At: "03:00"}))
+	writeTo(t, RebuildPath, "{")
+
+	paused, err := CloseRebuild(lister, destinations)
+	require.NoError(t, err)
+
+	kinds := map[string]int{}
+	for _, p := range paused {
+		kinds[p.Kind]++
+	}
+	assert.Equal(t, 1, kinds["verification"])
+	verification, err := GetVerificationSchedule()
+	require.NoError(t, err)
+	assert.False(t, verification.Enabled)
+	marker, err := LoadCloneMarker()
+	require.NoError(t, err)
+	require.NotNil(t, marker)
+	assert.Contains(t, marker.Destinations, "nas")
 }

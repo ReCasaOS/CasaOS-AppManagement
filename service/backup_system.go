@@ -291,7 +291,9 @@ func holdUnits(units unitControl, names []string) (release func(), err error) {
 // startUnitsAfterPutBack starts the units of a box restore, in reverse. When this box's own
 // files could not be put back (putBackErr), local-storage stays down: it must never run on
 // the other box's database.
-func startUnitsAfterPutBack(units unitControl, putBackErr error) {
+// restartStorage restarts local-storage instead: a stop that failed left it running on files it
+// already has open.
+func startUnitsAfterPutBack(units unitControl, putBackErr error, restartStorage bool) {
 	if putBackErr != nil {
 		logger.Error("this box's own files could not be put back: its storage stays stopped", zap.Error(putBackErr))
 	}
@@ -299,7 +301,11 @@ func startUnitsAfterPutBack(units unitControl, putBackErr error) {
 		if putBackErr != nil && systemUnits[i] == "casaos-local-storage" {
 			continue
 		}
-		if err := units.Start(systemUnits[i]); err != nil {
+		start := units.Start
+		if restartStorage && systemUnits[i] == "casaos-local-storage" {
+			start = units.Restart
+		}
+		if err := start(systemUnits[i]); err != nil {
 			logger.Error("a service did not start again after the copy", zap.Error(err), zap.String("unit", systemUnits[i]))
 		}
 	}
@@ -397,9 +403,13 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 				if putErr != nil {
 					// storage must not start on the other box's database
 					keptBackFailed = true
-					startUnitsAfterPutBack(units, putErr)
+					startUnitsAfterPutBack(units, putErr, false)
 				}
-				result = errors.Join(result, putErr, clearTelemetryID(path.Join(systemDataRoot, "telemetry.json")))
+				// the id is the other box's to clear, not a reason to fail the restore
+				if err := clearTelemetryID(path.Join(systemDataRoot, "telemetry.json")); err != nil {
+					logger.Error("the telemetry id of the other box could not be cleared", zap.Error(err))
+				}
+				result = errors.Join(result, putErr)
 			}()
 		}
 

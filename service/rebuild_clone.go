@@ -148,6 +148,10 @@ func copyAll(src, dst string) error {
 // restored ones, and the copies must stay this box's. A cut before the list is
 // written leaves copies the next call redoes from the live files.
 func keepAside(paths []string) error {
+	// the copies of root's keys and databases are not for other users
+	if err := os.MkdirAll(cloneKeptDir, 0o700); err != nil {
+		return err
+	}
 	if _, err := os.Stat(keptList()); err == nil {
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {

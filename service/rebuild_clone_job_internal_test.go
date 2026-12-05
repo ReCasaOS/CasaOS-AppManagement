@@ -96,7 +96,8 @@ func TestRecoverPutsKeptBackBeforeUnits(t *testing.T) {
 	f.RecoverAtStart()
 
 	assert.Equal(t, "mine", units.atStart)
-	assert.Len(t, units.started, 3)
+	assert.Len(t, units.started, 2)
+	assert.Equal(t, []string{"casaos-local-storage"}, units.restarted)
 }
 
 func TestRecoverKeepsStorageDownWhenPutBackFails(t *testing.T) {
@@ -114,7 +115,8 @@ func TestRecoverPutsKeptBackWhenTheJobCannotBeRead(t *testing.T) {
 	f.RecoverAtStart()
 
 	assert.Equal(t, "mine", readFrom(t, file))
-	assert.Len(t, f.units.started, 3)
+	assert.Len(t, f.units.started, 2)
+	assert.Equal(t, []string{"casaos-local-storage"}, f.units.restarted)
 }
 
 func TestValidateRebuildRefusesUnknownMode(t *testing.T) {
@@ -169,7 +171,8 @@ func TestRecoverPutsKeptBackWhateverThePhase(t *testing.T) {
 
 			assert.Equal(t, "mine", readFrom(t, file))
 			assert.Equal(t, []string{"casaos", "casaos-user-service", "casaos-local-storage"}, f.units.stopped)
-			assert.Len(t, f.units.started, 3)
+			assert.Len(t, f.units.started, 2)
+			assert.Equal(t, []string{"casaos-local-storage"}, f.units.restarted)
 		})
 	}
 }

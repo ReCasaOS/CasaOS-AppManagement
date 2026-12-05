@@ -128,6 +128,8 @@ func TestNothingComesBackWhenAPauseCannotBeWritten(t *testing.T) {
 // paused since nothing says what came back.
 func TestClosingAnUnreadableRebuildPausesEverything(t *testing.T) {
 	lister, destinations := closingBox(t)
+	useCloneMarker(t)
+	useVerificationSchedule(t)
 	require.NoError(t, os.WriteFile(RebuildPath, []byte("{"), 0o600))
 
 	_, err := CloseRebuild(lister, destinations)

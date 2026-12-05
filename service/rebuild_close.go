@@ -37,7 +37,7 @@ func pausePlan(job *Rebuild, lister backupLister, destinations func() ([]string,
 	if err != nil {
 		return nil, err
 	}
-	clone := job != nil && job.Mode == RebuildModeClone
+	clone := cloneClosing(job)
 	known, err := destinations()
 	if err != nil {
 		return nil, err
@@ -75,10 +75,10 @@ func pausePlan(job *Rebuild, lister backupLister, destinations func() ([]string,
 		}
 		why := ""
 		switch state, inRebuild := states[schedule.App]; {
-		case clone:
-			why = cloneOffReason
 		case job == nil:
 			why = "the rebuild cannot be read, so nothing says what came back"
+		case clone:
+			why = cloneOffReason
 		case inRebuild && state != RebuildAppDone:
 			why = "it did not come back whole"
 		default:
@@ -101,6 +101,12 @@ func pausePlan(job *Rebuild, lister backupLister, destinations func() ([]string,
 	}
 
 	return paused, nil
+}
+
+// cloneClosing is whether the closing is a clone's. A job nobody can read may be one: it is
+// closed as one, since the guard on the destinations only asks for a confirmation.
+func cloneClosing(job *Rebuild) bool {
+	return job == nil || job.Mode == RebuildModeClone
 }
 
 // closable is the rebuild there is to close; nil with no error for one nobody can read.
@@ -171,12 +177,16 @@ func CloseRebuild(lister backupLister, destinations func() ([]string, error)) ([
 	if err := switchOffSchedules(paused); err != nil {
 		return nil, err
 	}
-	if job != nil && job.Mode == RebuildModeClone {
+	if cloneClosing(job) {
 		if err := switchOffVerification(paused); err != nil {
 			return nil, err
 		}
 		// the marker comes before the job goes: a clone without it would not guard its destinations
-		if err := writeCloneMarker(schedules, job.Destination); err != nil {
+		source := ""
+		if job != nil {
+			source = job.Destination
+		}
+		if err := writeCloneMarker(schedules, source); err != nil {
 			return nil, err
 		}
 	}

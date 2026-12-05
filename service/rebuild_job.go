@@ -60,7 +60,7 @@ type RebuildApp struct {
 
 // RebuildPaused is a scheduled task the closing of a rebuild leaves off.
 type RebuildPaused struct {
-	Kind        string `json:"kind"` // "sync" or "backup"
+	Kind        string `json:"kind"` // "sync", "backup" or "verification"
 	Name        string `json:"name"`
 	Destination string `json:"destination"`
 	Reason      string `json:"reason"`
