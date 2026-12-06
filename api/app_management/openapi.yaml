@@ -5148,7 +5148,7 @@ components:
       properties:
         vendor:
           type: string
-          description: intel, amd, nvidia or other.
+          description: intel, amd or nvidia. Display devices of other vendors (a server board's BMC chip, a VM's emulated screen) are not listed.
         name:
           type: string
         driver:

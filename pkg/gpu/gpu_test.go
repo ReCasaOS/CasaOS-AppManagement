@@ -73,6 +73,29 @@ func TestDetectSkipsNonDisplay(t *testing.T) {
 	}
 }
 
+func TestDetectSkipsAServerBoardDisplayChip(t *testing.T) {
+	// the display chip of a server board's BMC (Matrox G200eW) has no engine an app can use, driver or not
+	pci := t.TempDir()
+	addCard(t, pci, "0000:03:03.0", "0x030000", "0x102b", "0x0532", "mgag200")
+	h := Detect(pci, t.TempDir(), gid(0))
+	if len(h.Cards) != 0 || h.Reason() != "no_card" {
+		t.Errorf("Cards = %+v, Reason = %q; want none, no_card", h.Cards, h.Reason())
+	}
+}
+
+func TestDetectServerBoardChipBesideNVIDIA(t *testing.T) {
+	// the BMC chip (ASPEED here) must not hide that NVIDIA is the only card: nvidia-drm's render node serves no app alone
+	pci, dri := t.TempDir(), t.TempDir()
+	addCard(t, pci, "0000:03:00.0", "0x030000", "0x1a03", "0x2000", "ast")
+	addCard(t, pci, "0000:41:00.0", "0x030000", "0x10de", "0x2204", "nvidia")
+	addNode(t, dri, "renderD128")
+	h := Detect(pci, dri, gid(104))
+	h.NVIDIA = NvidiaNoToolkit
+	if h.Usable() || h.Reason() != "nvidia_no_toolkit" {
+		t.Errorf("Usable = %v, Reason = %q; want false, nvidia_no_toolkit", h.Usable(), h.Reason())
+	}
+}
+
 func TestReasonNoCard(t *testing.T) {
 	if got := (Host{}).Reason(); got != "no_card" {
 		t.Errorf("Reason = %q", got)
