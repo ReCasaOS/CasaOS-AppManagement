@@ -83,8 +83,8 @@ func TestAbsentPartsOfTheBoxAreSkippedWithAReason(t *testing.T) {
 	if len(manifest.Operations) != 3 {
 		t.Fatalf("three present: %+v", manifest.Operations)
 	}
-	if len(manifest.Skipped) != 9 || !strings.Contains(manifest.Skipped[0].Skip, "not present") {
-		t.Fatalf("nine absent, with the reason: %+v", manifest.Skipped)
+	if len(manifest.Skipped) != 10 || !strings.Contains(manifest.Skipped[0].Skip, "not present") {
+		t.Fatalf("ten absent, with the reason: %+v", manifest.Skipped)
 	}
 	if last := manifest.Skipped[len(manifest.Skipped)-1]; last.Path != VerificationSchedulePath {
 		t.Fatalf("the verification schedule is part of the box: %+v", manifest.Skipped)
@@ -471,8 +471,8 @@ func TestEachPartOfTheBoxGoesBackToItsOwnPathWhateverNumberItLandedUnder(t *test
 		t.Fatal(err)
 	}
 
-	if len(report.Restored) != 11 || len(report.Missing) != 0 {
-		t.Fatalf("eleven parts back, nothing missing: %+v", report)
+	if len(report.Restored) != 12 || len(report.Missing) != 0 {
+		t.Fatalf("twelve parts back, nothing missing: %+v", report)
 	}
 	for _, call := range restorer.restored {
 		// binds/2 in this backup is the database folder, and it must land there

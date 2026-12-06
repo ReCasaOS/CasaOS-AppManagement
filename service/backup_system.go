@@ -46,6 +46,9 @@ var systemPaths = []string{
 	// `docker login` writes and pkg/docker reads (loginFile). The whole file goes back.
 	dockerConfigPath,
 	tailscaleStatePath,
+	// the tokens the MCP module gave to the assistants of the accounts: without them every
+	// assistant is to be connected again. The module names the file in its main.go.
+	mcpTokensPath,
 }
 
 const (
@@ -53,6 +56,9 @@ const (
 	apiWidgetsPath   = "/var/lib/casaos/api_widgets.json"
 	monitorsPath     = "/var/lib/casaos/monitors.json"
 	dockerConfigPath = "/root/.docker/config.json"
+	mcpTokensPath    = "/var/lib/casaos-mcp/tokens.json"
+	// mcpUnit holds the tokens in memory and writes them back: they are not replaced under it
+	mcpUnit = "casaos-mcp.service"
 )
 
 // tailscaleStatePath is the file tailscaled keeps its node key in: Tailscale's own unit file,
@@ -64,7 +70,7 @@ var tailscaleStatePath = "/var/lib/tailscale/tailscaled.state"
 // destination does not always give a file back with the mode it had, so a restore
 // that cannot leave these to root only fails and says so. A watched address may
 // carry a key in its query.
-var systemSecretFiles = []string{rcloneConfigPath, apiWidgetsPath, monitorsPath, dockerConfigPath, tailscaleStatePath}
+var systemSecretFiles = []string{rcloneConfigPath, apiWidgetsPath, monitorsPath, dockerConfigPath, tailscaleStatePath, mcpTokensPath}
 
 // systemUnits are the services that hold the files above open. Stopped for the
 // copy in both directions -- sqlite files copied under a running writer are the
@@ -493,6 +499,13 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			// this box's path, not the one the manifest's Source names
 			operation.Source = operation.Target
 			remote := path.Join(root, operation.Destination)
+			if operation.Target == mcpTokensPath && units.Active(mcpUnit) {
+				const why = "the MCP module runs on this machine: its tokens are left as they are"
+				report.Skipped = append(report.Skipped, BackupEntry{Path: operation.Target, Skip: why})
+				report.Notes = append(report.Notes, "the MCP tokens were not put back: "+why)
+
+				continue
+			}
 			if operation.Target == tailscaleStatePath {
 				skip, err := putTailscaleState(ctx, restorer, units, opts.Destination, remote)
 				if err != nil {

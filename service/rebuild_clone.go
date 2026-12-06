@@ -21,6 +21,7 @@ import (
 //
 //	/var/lib/casaos/fleet, tls           identity: this box's place in a fleet, its certificates
 //	/var/lib/tailscale/tailscaled.state  identity: this box's place on a relay's private network
+//	/var/lib/casaos-mcp/tokens.json      identity: the tokens of this box's accounts for their assistants
 //	/var/lib/casaos/docker_root          machine: where Docker keeps its data on these disks
 //	/var/lib/casaos/set-aside            machine: what LocalStorage moved out of a merge mount
 //	                                     point on these disks (service/v2/set_aside.go)
@@ -63,6 +64,9 @@ var cloneTop = []struct{ name, class, reason string }{
 func cloneLeft(target string) (class, reason string) {
 	if path.Clean(target) == tailscaleStatePath {
 		return "identity", "this box's place on a relay's private network"
+	}
+	if path.Clean(target) == mcpTokensPath {
+		return "identity", "the MCP tokens of the other box's accounts"
 	}
 	rel, under := strings.CutPrefix(path.Clean(target), path.Clean(systemDataRoot)+"/")
 	if !under {

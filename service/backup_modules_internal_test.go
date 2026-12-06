@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"gotest.tools/v3/assert"
@@ -180,4 +181,44 @@ func TestABackupWithoutEtcNamesNoModule(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, len(report.Modules), 0)
 	assert.DeepEqual(t, fichesNow(t), map[string]string{"mcp.json": "A"})
+}
+
+var mcpOperation = BackupOperation{Source: mcpTokensPath, Target: mcpTokensPath, Destination: "mcp-tokens"}
+
+func TestTheMCPTokensAreAPathOfTheBox(t *testing.T) {
+	assert.Assert(t, slices.Contains(systemBackupPaths(), mcpTokensPath))
+	assert.Assert(t, slices.Contains(systemSecretFiles, mcpTokensPath))
+	assert.Assert(t, systemRestorable(mcpTokensPath))
+	assert.Assert(t, tightened(mcpTokensPath))
+}
+
+func TestTheMCPTokensComeBackWhenTheModuleDoesNotRun(t *testing.T) {
+	moduleDirs(t)
+	restorer := boxBackupWith(t, nil, mcpOperation)
+	units := &fakeUnits{}
+
+	report, err := RestoreSystemBackup(context.Background(), restorer, units, boxRestore)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Restored), 1)
+	assert.Equal(t, report.Restored[0].Target, mcpTokensPath)
+	assert.DeepEqual(t, units.activeAsked, []string{mcpUnit})
+}
+
+func TestTheMCPTokensAreLeftWhenTheModuleRuns(t *testing.T) {
+	moduleDirs(t)
+	restorer := boxBackupWith(t, nil, mcpOperation)
+
+	report, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{active: true}, boxRestore)
+	assert.NilError(t, err)
+	assert.Equal(t, len(restorer.restored), 0)
+	const why = "the MCP module runs on this machine: its tokens are left as they are"
+	assert.DeepEqual(t, report.Skipped, []BackupEntry{{Path: mcpTokensPath, Skip: why}})
+	assert.DeepEqual(t, report.Notes, []string{"the MCP tokens were not put back: " + why})
+}
+
+func TestACloneLeavesTheMCPTokens(t *testing.T) {
+	class, reason := cloneLeft(mcpTokensPath)
+	assert.Equal(t, class, "identity")
+	assert.Equal(t, reason, "the MCP tokens of the other box's accounts")
+	assert.Equal(t, systemClass(mcpTokensPath), "identity")
 }
