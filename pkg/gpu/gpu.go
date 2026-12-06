@@ -16,7 +16,7 @@ const (
 )
 
 type Card struct {
-	Vendor string // "intel", "amd", "nvidia", "other"
+	Vendor string // "intel", "amd", "nvidia"
 	Name   string // "Intel GPU (8086:4680)"
 	Driver string // bound driver name, "" if none
 }
@@ -55,12 +55,15 @@ func Detect(sysPCI, devDRI string, gidOf func(path string) (int, error)) Host {
 		if !strings.HasPrefix(readHex(dir, "class"), "0x03") {
 			continue
 		}
-		vendor, label := "other", "GPU"
-		if v, ok := vendors[readHex(dir, "vendor")]; ok {
-			vendor, label = v[0], v[1]
+		// another vendor's display device is a server board's BMC chip (Matrox, ASPEED) or a VM's
+		// emulated screen: no engine an app can use. A real one with a render node still serves,
+		// as on a board with no PCI card.
+		v, ok := vendors[readHex(dir, "vendor")]
+		if !ok {
+			continue
 		}
 		// shortcut: no model name (pci.ids), add it if the label gets in the way
-		c := Card{Vendor: vendor, Name: fmt.Sprintf("%s (%s:%s)", label,
+		c := Card{Vendor: v[0], Name: fmt.Sprintf("%s (%s:%s)", v[1],
 			strings.TrimPrefix(readHex(dir, "vendor"), "0x"), strings.TrimPrefix(readHex(dir, "device"), "0x"))}
 		if target, err := os.Readlink(filepath.Join(dir, "driver")); err == nil {
 			c.Driver = filepath.Base(target)
