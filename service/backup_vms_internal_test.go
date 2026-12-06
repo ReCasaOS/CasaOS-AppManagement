@@ -225,3 +225,19 @@ func TestABackupWithoutDefinitionsSaysNothing(t *testing.T) {
 		assert.Assert(t, !strings.Contains(note, "virtual machines"), note)
 	}
 }
+
+// A clone is a rebuild that leaves the machine itself out: no VM is handed over, none asked for.
+func TestACloneAsksForNoVM(t *testing.T) {
+	moduleDirs(t)
+	vmDirs(t)
+	writeVMCopy(t, vmDefinitionsPath, machineIndex)
+	opts := boxRestore
+	opts.Rebuild, opts.Clone = true, true
+
+	report, err := RestoreSystemBackup(context.Background(), vmBackup(t), &fakeUnits{}, opts)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.VMs), 0)
+	assert.Equal(t, vmIndexNow(t, vmDefinitionsPath), machineIndex)
+	_, err = os.Stat(vmHandoffDir)
+	assert.Assert(t, os.IsNotExist(err), "a clone hands no definition over")
+}
