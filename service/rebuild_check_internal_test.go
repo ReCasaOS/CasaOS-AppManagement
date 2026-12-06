@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -281,4 +282,65 @@ func TestTheManifestsAreReadSeveralAtOnce(t *testing.T) {
 	assert.Len(t, check.Apps, 20)
 	assert.Greater(t, *source.most, 1)
 	assert.LessOrEqual(t, *source.most, readsAtOnce)
+}
+
+// browsingSource is a destination whose backups can be looked into.
+type browsingSource struct {
+	fakeRebuildSource
+	listed  []string
+	files   []rclone.File
+	listErr error
+}
+
+func (b *browsingSource) List(_ context.Context, _, remotePath, sub string) ([]rclone.File, error) {
+	b.listed = append(b.listed, remotePath+" "+sub)
+
+	return b.files, b.listErr
+}
+
+func boxWithEtc(t *testing.T) fakeRebuildSource {
+	t.Helper()
+	useMounts(t, map[string]int64{"/": 1000})
+
+	return destinationWith(t, map[string]BackupManifest{
+		SystemBackupName + "/2026-11-30": {Operations: []BackupOperation{
+			{Source: "/var/lib/casaos/db", Target: "/var/lib/casaos/db", Destination: "binds/2", Directory: true},
+			{Source: etcCasaOS, Target: etcCasaOS, Destination: "binds/1", Directory: true},
+		}},
+	})
+}
+
+func TestTheCheckNamesTheModulesOfTheNewestBoxBackup(t *testing.T) {
+	moduleDirs(t)
+	writeFiches(t, map[string]string{"virt.json": `{}`})
+	source := &browsingSource{fakeRebuildSource: boxWithEtc(t), files: []rclone.File{
+		{Name: "virt.json"}, {Name: "mcp.json"}, {Name: "junk.txt"}, {Name: "sub.json", Directory: true}, {Name: "../x.json"},
+	}}
+
+	check, err := CheckRebuild(context.Background(), source, "nas", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []RebuildCheckModule{{Name: "mcp"}, {Name: "virt", Installed: true}}, check.Modules)
+	assert.Equal(t, []string{SystemBackupName + "/2026-11-30/binds/1 modules"}, source.listed)
+}
+
+func TestTheCheckSaysNothingOfModulesItCannotRead(t *testing.T) {
+	moduleDirs(t)
+	// the listing fails: a backup with no module folder answers so
+	failing := &browsingSource{fakeRebuildSource: boxWithEtc(t), listErr: errors.New("directory not found")}
+	check, err := CheckRebuild(context.Background(), failing, "nas", nil)
+	require.NoError(t, err)
+	assert.Nil(t, check.Modules)
+
+	// the destination cannot be looked into
+	check, err = CheckRebuild(context.Background(), boxWithEtc(t), "nas", nil)
+	require.NoError(t, err)
+	assert.Nil(t, check.Modules)
+
+	// the backup holds no configuration folder
+	useMounts(t, map[string]int64{"/": 1000})
+	bare := &browsingSource{fakeRebuildSource: destinationWith(t, map[string]BackupManifest{SystemBackupName + "/2026-11-30": {}}), files: []rclone.File{{Name: "virt.json"}}}
+	check, err = CheckRebuild(context.Background(), bare, "nas", nil)
+	require.NoError(t, err)
+	assert.Nil(t, check.Modules)
+	assert.Empty(t, bare.listed)
 }

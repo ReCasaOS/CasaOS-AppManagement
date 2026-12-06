@@ -1820,6 +1820,9 @@ paths:
       summary: What a rebuild from a destination would do
       description: |
         Reads the destination and writes nothing. For the administrator.
+        `modules` names the modules the newest readable backup of the box had installed, each with
+        `installed` (this machine already has it); a rebuild installs the others again after the apps.
+        The field is absent when the backup could not be looked into.
       operationId: checkRebuild
       tags:
         - Backup methods
@@ -1845,6 +1848,11 @@ paths:
         The job carries its `mode` (`rebuild` or `clone`; absent means `rebuild`) and, for each app, `data`
         (absent means false). A paused entry's `kind` is `sync`, `backup` or `verification`.
         The job may carry `box_notes`, sentences about what the box's restore brought back and needs a look.
+        It may carry `modules`, the modules the backup of the box had installed, each with its `name` and
+        `state`: `todo`, `running`, `installed`, `present` (this machine already had it), `refused`, `failed`,
+        `cut` (the install left no result) or `skipped` (the rebuild was stopped first), and for a module
+        that was refused or failed the `step` and `code` of the module assistant. They are installed after
+        the apps, while the phase is still `apps`; none of them fails the rebuild.
       operationId: getRebuild
       tags:
         - Backup methods
