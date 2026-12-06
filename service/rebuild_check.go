@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -56,6 +57,56 @@ type RebuildCheck struct {
 	// Modules are the modules the newest readable backup of the box had installed; absent
 	// when that could not be read.
 	Modules []RebuildCheckModule `json:"modules,omitempty"`
+	// VMs are the virtual machines the newest readable backup of the box holds the
+	// definitions of; absent when it holds none or they could not be read.
+	VMs []RebuildCheckVM `json:"vms,omitempty"`
+}
+
+// RebuildCheckVM is one virtual machine a box backup holds the definition of.
+type RebuildCheckVM struct {
+	Title string `json:"title"`
+	// DisksFound is whether every disk of the VM is on this machine, where it was.
+	DisksFound bool `json:"disks_found"`
+}
+
+// heldVMs reads the VMs a box backup names: its index alone, copied out of the backup into
+// a folder of ours. nil when the backup holds no definitions or they cannot be read.
+func heldVMs(ctx context.Context, source any, destination, root string, manifest BackupManifest) []RebuildCheckVM {
+	// not the manifest's reader: with restic it reads a whole copy, never a file inside one
+	browser, ok := source.(interface {
+		CopyBack(ctx context.Context, destinationName, remotePath, sub, hostPath string) error
+	})
+	if !ok {
+		return nil
+	}
+	at := slices.IndexFunc(manifest.Operations, func(o BackupOperation) bool { return o.Target == vmDefinitionsPath && o.Directory })
+	if at < 0 {
+		return nil
+	}
+	dir, err := os.MkdirTemp("", "casaos-check-")
+	if err != nil {
+		return nil
+	}
+	defer os.RemoveAll(dir)
+	if err := browser.CopyBack(ctx, destination, path.Join(root, manifest.Operations[at].Destination), vmIndexName, filepath.Join(dir, vmIndexName)); err != nil {
+		return nil
+	}
+	held, err := vmIndexIn(dir)
+	if err != nil {
+		return nil
+	}
+	var vms []RebuildCheckVM
+	for _, vm := range held {
+		found := !slices.ContainsFunc(vm.Disks, func(disk string) bool {
+			_, err := os.Stat(disk)
+
+			return err != nil
+		})
+		vms = append(vms, RebuildCheckVM{Title: vm.Title, DisksFound: found})
+	}
+	slices.SortFunc(vms, func(a, b RebuildCheckVM) int { return strings.Compare(a.Title, b.Title) })
+
+	return vms
 }
 
 // ErrNoBoxBackup is a destination a rebuild cannot start from.
@@ -248,6 +299,7 @@ func CheckRebuild(ctx context.Context, source rebuildSource, destination string,
 			}
 			check.BoxStamps = entry.Stamps[at:]
 			check.Modules = heldModules(ctx, source, destination, RootFor(entry.App, entry.Stamps[at]), manifest)
+			check.VMs = heldVMs(ctx, source, destination, RootFor(entry.App, entry.Stamps[at]), manifest)
 		}
 	}
 

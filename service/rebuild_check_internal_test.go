@@ -5,6 +5,8 @@ import (
 	stdjson "encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -290,6 +292,19 @@ type browsingSource struct {
 	listed  []string
 	files   []rclone.File
 	listErr error
+	// index is the VM index the backup holds, copied is what was read out of it
+	index   string
+	copied  []string
+	copyErr error
+}
+
+func (b *browsingSource) CopyBack(_ context.Context, _, remotePath, sub, hostPath string) error {
+	b.copied = append(b.copied, remotePath+" "+sub)
+	if b.copyErr != nil {
+		return b.copyErr
+	}
+
+	return os.WriteFile(hostPath, []byte(b.index), 0o600)
 }
 
 func (b *browsingSource) List(_ context.Context, _, remotePath, sub string) ([]rclone.File, error) {
@@ -343,4 +358,60 @@ func TestTheCheckSaysNothingOfModulesItCannotRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, check.Modules)
 	assert.Empty(t, bare.listed)
+}
+
+func boxWithVMs(t *testing.T) fakeRebuildSource {
+	t.Helper()
+	useMounts(t, map[string]int64{"/": 1000})
+
+	return destinationWith(t, map[string]BackupManifest{
+		SystemBackupName + "/2026-11-30": {Operations: []BackupOperation{
+			{Source: etcCasaOS, Target: etcCasaOS, Destination: "binds/1", Directory: true},
+			{Source: vmDefinitionsPath, Target: vmDefinitionsPath, Destination: "binds/7", Directory: true},
+		}},
+	})
+}
+
+func TestTheCheckNamesTheVMsOfTheNewestBoxBackup(t *testing.T) {
+	moduleDirs(t)
+	disk := filepath.Join(t.TempDir(), "aa11.qcow2")
+	require.NoError(t, os.WriteFile(disk, nil, 0o600))
+	index := fmt.Sprintf(`{"vms":[{"name":"bb22","title":"Windows 11","disks":[%q,"/nowhere/bb22.qcow2"]},{"name":"aa11","title":"Debian","disks":[%q]}]}`, disk, disk)
+	source := &browsingSource{fakeRebuildSource: boxWithVMs(t), index: index}
+
+	check, err := CheckRebuild(context.Background(), source, "nas", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []RebuildCheckVM{{Title: "Debian", DisksFound: true}, {Title: "Windows 11"}}, check.VMs)
+	assert.Equal(t, []string{SystemBackupName + "/2026-11-30/binds/7 index.json"}, source.copied)
+}
+
+func TestTheCheckSaysNothingOfVMsItCannotRead(t *testing.T) {
+	moduleDirs(t)
+	for _, source := range []*browsingSource{
+		{fakeRebuildSource: boxWithVMs(t), copyErr: errors.New("not found")},
+		{fakeRebuildSource: boxWithVMs(t), index: "not json"},
+		{fakeRebuildSource: boxWithVMs(t), index: `{"vms":[]}`},
+	} {
+		check, err := CheckRebuild(context.Background(), source, "nas", nil)
+		require.NoError(t, err)
+		assert.Nil(t, check.VMs)
+	}
+
+	// the destination cannot be looked into
+	check, err := CheckRebuild(context.Background(), boxWithVMs(t), "nas", nil)
+	require.NoError(t, err)
+	assert.Nil(t, check.VMs)
+}
+
+func TestABackupWithoutDefinitionsHasNoVMField(t *testing.T) {
+	moduleDirs(t)
+	source := &browsingSource{fakeRebuildSource: boxWithEtc(t), index: `{"vms":[{"name":"aa11","title":"Debian"}]}`}
+
+	check, err := CheckRebuild(context.Background(), source, "nas", nil)
+	require.NoError(t, err)
+	assert.Nil(t, check.VMs)
+	assert.Empty(t, source.copied)
+	raw, err := stdjson.Marshal(check)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"vms"`)
 }
