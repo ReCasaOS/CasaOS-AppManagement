@@ -5197,6 +5197,23 @@ components:
           description: Present only when `app` is given, keyed by service name.
           additionalProperties:
             $ref: "#/components/schemas/GPUServiceState"
+        apps:
+          type: array
+          description: |
+            The apps with a running container that has the card, sorted by title. Present only
+            without `app`, and only when the apps could be listed.
+          items:
+            $ref: "#/components/schemas/GPUApp"
+
+    GPUApp:
+      type: object
+      required: [id, title]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+          description: The app's title in English, its id if it has none.
 
     UpdateChecks:
       type: object

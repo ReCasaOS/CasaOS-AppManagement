@@ -40,6 +40,7 @@ func TestGetGPUForbiddenForUser(t *testing.T) {
 }
 
 func TestGetGPUHostOnly(t *testing.T) {
+	gpuApps(t, nil, usableHost(), nil)
 	answer := getGPU(t, true, codegen.GetGPUParams{})
 	assert.Equal(t, answer.Code, http.StatusOK)
 
@@ -182,4 +183,92 @@ func TestGetGPUSaysWhatTheNvidiaCardLacks(t *testing.T) {
 	assert.Equal(t, string(data["usable"]), "false")
 	assert.Equal(t, string(data["reason"]), `"nvidia_no_toolkit"`)
 	assert.Equal(t, string(data["nvidia"]), `{"state":"no_toolkit"}`)
+}
+
+// withCard is a running container that was given the card.
+func withCard() dockertypes.ContainerJSON {
+	return dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+		State: &dockertypes.ContainerState{Running: true},
+		HostConfig: &dockercontainer.HostConfig{Resources: dockercontainer.Resources{
+			DeviceRequests: []dockercontainer.DeviceRequest{{Capabilities: [][]string{{"gpu"}}}},
+		}},
+	}}
+}
+
+func wantingApp(name string) *service.ComposeApp {
+	return &service.ComposeApp{Name: name, Services: types.Services{"web": gpuService("web", true)}}
+}
+
+// appsOf answers the route without `app` and gives the ids of `apps`, nil when the key is absent.
+func appsOf(t *testing.T, params codegen.GetGPUParams) []string {
+	t.Helper()
+	answer := getGPU(t, true, params)
+	assert.Equal(t, answer.Code, http.StatusOK, answer.Body.String())
+	var body struct {
+		Data struct {
+			Cards []json.RawMessage `json:"cards"`
+			Apps  *[]struct {
+				ID    string `json:"id"`
+				Title string `json:"title"`
+			} `json:"apps"`
+		} `json:"data"`
+	}
+	assert.NilError(t, json.Unmarshal(answer.Body.Bytes(), &body))
+	assert.Assert(t, body.Data.Cards != nil, answer.Body.String())
+	if body.Data.Apps == nil {
+		return nil
+	}
+	ids := []string{}
+	for _, app := range *body.Data.Apps {
+		assert.Assert(t, app.Title != "", answer.Body.String())
+		ids = append(ids, app.ID)
+	}
+	return ids
+}
+
+func TestGetGPUListsTheAppsThatHaveTheCard(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	apps := map[string]*service.ComposeApp{
+		"zeta": wantingApp("zeta"), "alpha": wantingApp("alpha"), "idle": wantingApp("idle"),
+		"plain": {Name: "plain", Services: types.Services{"web": gpuService("web", false)}},
+	}
+	oldList, oldHost, oldInspect := listComposeApps, service.GPUHost, service.GPUInspectServices
+	t.Cleanup(func() { listComposeApps, service.GPUHost, service.GPUInspectServices = oldList, oldHost, oldInspect })
+	listComposeApps = func(echo.Context) (map[string]*service.ComposeApp, error) { return apps, nil }
+	service.GPUHost = usableHost
+	service.GPUInspectServices = func(_ context.Context, a *service.ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		if a.Name == "idle" { // given the card in its file, no container: pending, not listed
+			return nil, nil
+		}
+		return map[string][]dockertypes.ContainerJSON{"web": {withCard()}}, nil
+	}
+
+	assert.DeepEqual(t, appsOf(t, codegen.GetGPUParams{}), []string{"alpha", "zeta"})
+}
+
+func TestGetGPUAppsIsEmptyNotAbsent(t *testing.T) {
+	gpuApps(t, map[string]*service.ComposeApp{"plain": {Name: "plain", Services: types.Services{"web": gpuService("web", false)}}}, usableHost(), nil)
+	assert.DeepEqual(t, appsOf(t, codegen.GetGPUParams{}), []string{})
+	assert.Assert(t, strings.Contains(getGPU(t, true, codegen.GetGPUParams{}).Body.String(), `"apps":[]`))
+}
+
+func TestGetGPUAppsSkipsANilAppAndADockerError(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	gpuApps(t, twoServices(), usableHost(), func() (map[string][]dockertypes.ContainerJSON, error) { return nil, errors.New("docker is down") })
+	assert.DeepEqual(t, appsOf(t, codegen.GetGPUParams{}), []string{})
+}
+
+func TestGetGPUWithAppHasNoAppsField(t *testing.T) {
+	app := "plex"
+	gpuApps(t, twoServices(), usableHost(), func() (map[string][]dockertypes.ContainerJSON, error) {
+		return map[string][]dockertypes.ContainerJSON{"web": {withCard()}}, nil
+	})
+	assert.Assert(t, appsOf(t, codegen.GetGPUParams{App: &app}) == nil)
+}
+
+func TestGetGPUAppsAbsentWhenTheListFails(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	gpuApps(t, nil, usableHost(), nil)
+	listComposeApps = func(echo.Context) (map[string]*service.ComposeApp, error) { return nil, errors.New("no apps") }
+	assert.Assert(t, appsOf(t, codegen.GetGPUParams{}) == nil)
 }
