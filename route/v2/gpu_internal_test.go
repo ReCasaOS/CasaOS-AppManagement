@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
@@ -56,6 +57,7 @@ func gpuApps(t *testing.T, apps map[string]*service.ComposeApp, host gpu.Host, i
 	t.Helper()
 	oldList, oldHost, oldInspect := listComposeApps, service.GPUHost, service.GPUInspectServices
 	t.Cleanup(func() { listComposeApps, service.GPUHost, service.GPUInspectServices = oldList, oldHost, oldInspect })
+	gpuGiven.apps = nil // each stub is asked, not the list kept from the test before
 	listComposeApps = func(echo.Context) (map[string]*service.ComposeApp, error) { return apps, nil }
 	service.GPUHost = func() gpu.Host { return host }
 	service.GPUInspectServices = func(context.Context, *service.ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
@@ -199,6 +201,12 @@ func wantingApp(name string) *service.ComposeApp {
 	return &service.ComposeApp{Name: name, Services: types.Services{"web": gpuService("web", true)}}
 }
 
+// titled gives the app the title its store block would.
+func titled(a *service.ComposeApp, title string) *service.ComposeApp {
+	a.Extensions = types.Extensions{"x-casaos": map[string]interface{}{"title": map[string]interface{}{"en_us": title}}}
+	return a
+}
+
 // appsOf answers the route without `app` and gives the ids of `apps`, nil when the key is absent.
 func appsOf(t *testing.T, params codegen.GetGPUParams) []string {
 	t.Helper()
@@ -228,22 +236,31 @@ func appsOf(t *testing.T, params codegen.GetGPUParams) []string {
 
 func TestGetGPUListsTheAppsThatHaveTheCard(t *testing.T) {
 	logger.LogInitConsoleOnly()
+	// the titles sort the other way round from the ids, and "mid" has none: its id stands in
 	apps := map[string]*service.ComposeApp{
-		"zeta": wantingApp("zeta"), "alpha": wantingApp("alpha"), "idle": wantingApp("idle"),
+		"zeta": titled(wantingApp("zeta"), "Apple"), "alpha": titled(wantingApp("alpha"), "zebra"), "mid": wantingApp("mid"),
+		"idle":  wantingApp("idle"),
 		"plain": {Name: "plain", Services: types.Services{"web": gpuService("web", false)}},
 	}
-	oldList, oldHost, oldInspect := listComposeApps, service.GPUHost, service.GPUInspectServices
-	t.Cleanup(func() { listComposeApps, service.GPUHost, service.GPUInspectServices = oldList, oldHost, oldInspect })
-	listComposeApps = func(echo.Context) (map[string]*service.ComposeApp, error) { return apps, nil }
-	service.GPUHost = usableHost
+	asked := 0
+	gpuApps(t, apps, usableHost(), nil)
 	service.GPUInspectServices = func(_ context.Context, a *service.ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		asked++
 		if a.Name == "idle" { // given the card in its file, no container: pending, not listed
 			return nil, nil
 		}
 		return map[string][]dockertypes.ContainerJSON{"web": {withCard()}}, nil
 	}
 
-	assert.DeepEqual(t, appsOf(t, codegen.GetGPUParams{}), []string{"alpha", "zeta"})
+	assert.DeepEqual(t, appsOf(t, codegen.GetGPUParams{}), []string{"zeta", "mid", "alpha"})
+	assert.Equal(t, asked, 4, "Docker is asked for the apps that ask for the card, not for the others")
+
+	// a second dashboard within the half minute gets the list that was kept
+	assert.DeepEqual(t, appsOf(t, codegen.GetGPUParams{}), []string{"zeta", "mid", "alpha"})
+	assert.Equal(t, asked, 4)
+	gpuGiven.at = time.Now().Add(-gpuGivenKept)
+	appsOf(t, codegen.GetGPUParams{})
+	assert.Equal(t, asked, 8)
 }
 
 func TestGetGPUAppsIsEmptyNotAbsent(t *testing.T) {
@@ -252,10 +269,16 @@ func TestGetGPUAppsIsEmptyNotAbsent(t *testing.T) {
 	assert.Assert(t, strings.Contains(getGPU(t, true, codegen.GetGPUParams{}).Body.String(), `"apps":[]`))
 }
 
-func TestGetGPUAppsSkipsANilAppAndADockerError(t *testing.T) {
+// A Docker failure is not "no app has it": the list is left out, and not kept for the next ask.
+func TestGetGPUAppsSkipsANilAppAndIsAbsentOnADockerError(t *testing.T) {
 	logger.LogInitConsoleOnly()
 	gpuApps(t, twoServices(), usableHost(), func() (map[string][]dockertypes.ContainerJSON, error) { return nil, errors.New("docker is down") })
-	assert.DeepEqual(t, appsOf(t, codegen.GetGPUParams{}), []string{})
+	assert.Assert(t, appsOf(t, codegen.GetGPUParams{}) == nil)
+
+	service.GPUInspectServices = func(context.Context, *service.ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		return map[string][]dockertypes.ContainerJSON{"web": {withCard()}}, nil
+	}
+	assert.DeepEqual(t, appsOf(t, codegen.GetGPUParams{}), []string{"plex"})
 }
 
 func TestGetGPUWithAppHasNoAppsField(t *testing.T) {

@@ -5201,7 +5201,7 @@ components:
           type: array
           description: |
             The apps with a running container that has the card, sorted by title. Present only
-            without `app`, and only when the apps could be listed.
+            without `app`, and only when the apps and their containers could be read. Kept for 30 seconds.
           items:
             $ref: "#/components/schemas/GPUApp"
 
