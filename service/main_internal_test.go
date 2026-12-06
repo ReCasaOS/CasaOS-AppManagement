@@ -14,6 +14,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	moduleKeptDir = filepath.Join(dir, "modules-kept")
+	vmHandoffDir = filepath.Join(dir, "virt-definitions-restored")
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
