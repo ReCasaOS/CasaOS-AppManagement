@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -27,12 +28,16 @@ type upgradeFlag struct {
 	// onAsk, when set, is what happens at the moment the file is looked for
 	onAsk func()
 
+	// a force looks while another force's chain looks between two of its backups
+	mu    sync.Mutex
 	asked []string
 	said  [][]zap.Field
 }
 
 func (u *upgradeFlag) stat(name string) (os.FileInfo, error) {
+	u.mu.Lock()
 	u.asked = append(u.asked, name)
+	u.mu.Unlock()
 	if u.onAsk != nil {
 		u.onAsk()
 	}
@@ -48,6 +53,8 @@ func (u *upgradeFlag) stat(name string) (os.FileInfo, error) {
 }
 
 func (u *upgradeFlag) log(_ string, fields ...zap.Field) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	u.said = append(u.said, fields)
 }
 
