@@ -167,6 +167,7 @@ func TestRestoreStartsTailscaleWhenALaterCopyFails(t *testing.T) {
 }
 
 func TestCloneNeverStartsTailscale(t *testing.T) {
+	keptBox(t) // a clone sets files aside: not in the host's folder
 	restorer, units := tailscaleBox(t, "")
 
 	report, err := restoreAsClone(restorer, units, true)
