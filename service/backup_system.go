@@ -216,6 +216,11 @@ func RunSystemBackup(ctx context.Context, copier BackupCopier, units unitControl
 		return BackupManifest{}, errors.New("a backup needs a name to file it under")
 	}
 
+	// a clone's restore may leave the other box's database where this box's is
+	if keptPending() {
+		return BackupManifest{}, ErrKeptPending
+	}
+
 	// before anything is stopped: a box that cannot be read is no backup
 	manifest, err := PlanSystemBackup(realSystemFS())
 	if err != nil {
@@ -283,6 +288,29 @@ func holdUnits(units unitControl, names []string) (release func(), err error) {
 	return release, nil
 }
 
+// startUnitsAfterPutBack starts the units of a box restore, in reverse. When this box's own
+// files could not be put back (putBackErr), local-storage stays down: it must never run on
+// the other box's database.
+// restartStorage restarts local-storage instead: a stop that failed left it running on files it
+// already has open.
+func startUnitsAfterPutBack(units unitControl, putBackErr error, restartStorage bool) {
+	if putBackErr != nil {
+		logger.Error("this box's own files could not be put back: its storage stays stopped", zap.Error(putBackErr))
+	}
+	for i := len(systemUnits) - 1; i >= 0; i-- {
+		if putBackErr != nil && systemUnits[i] == "casaos-local-storage" {
+			continue
+		}
+		start := units.Start
+		if restartStorage && systemUnits[i] == "casaos-local-storage" {
+			start = units.Restart
+		}
+		if err := start(systemUnits[i]); err != nil {
+			logger.Error("a service did not start again after the copy", zap.Error(err), zap.String("unit", systemUnits[i]))
+		}
+	}
+}
+
 // SystemBackupOnDemand runs one backup of the box and records it.
 func SystemBackupOnDemand(ctx context.Context, copier BackupCopier, units unitControl, opts SystemBackupOptions) (BackupManifest, error) {
 	record := BackupRunRecord{
@@ -300,6 +328,9 @@ func SystemBackupOnDemand(ctx context.Context, copier BackupCopier, units unitCo
 type SystemRestoreOptions struct {
 	Destination string
 	Stamp       string
+	// Clone restores this box from another box's backup: its identity and its
+	// disks stay its own (see rebuild_clone.go).
+	Clone bool
 }
 
 // RestoreSystemBackup puts the box's own state back the way the backup had it.
@@ -325,6 +356,12 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 		return report, ErrRestoreNeedsStamp
 	}
 
+	// before anything is stopped or copied: the files set aside are this box's, not to be
+	// mixed with a restore that is not the clone's own
+	if !opts.Clone && keptPending() {
+		return report, ErrKeptPending
+	}
+
 	defer markInProgress(SystemBackupName, "restore")()
 
 	root := RootFor(SystemBackupName, opts.Stamp)
@@ -341,11 +378,39 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 	publishBackupBegin(ctx)
 
 	rcloneTouched, gatewayTouched := false, false
-	err = func() error {
+	err = func() (result error) {
 		release, err := holdUnits(units, systemUnits)
-		defer release()
+		keptBackFailed := false
+		defer func() {
+			if keptBackFailed {
+				return
+			}
+			release()
+		}()
 		if err != nil {
 			return err
+		}
+
+		if opts.Clone {
+			// the folders around this box's own files come back as mirrors of the other
+			// box's: nothing may run on them before those files are back
+			if err := keepAside(cloneKeptPaths()); err != nil {
+				return err
+			}
+			// runs before release: on success and on failure alike
+			defer func() {
+				putErr := putKeptBack()
+				if putErr != nil {
+					// storage must not start on the other box's database
+					keptBackFailed = true
+					startUnitsAfterPutBack(units, putErr, false)
+				}
+				// the id is the other box's to clear, not a reason to fail the restore
+				if err := clearTelemetryID(path.Join(systemDataRoot, "telemetry.json")); err != nil {
+					logger.Error("the telemetry id of the other box could not be cleared", zap.Error(err))
+				}
+				result = errors.Join(result, putErr)
+			}()
 		}
 
 		// rclone's configuration last: the copies are read through it, and the one the
@@ -363,6 +428,11 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 		})
 
 		for i, operation := range operations {
+			if why := cloneLeftOut(operation.Target); opts.Clone && why != "" {
+				report.Skipped = append(report.Skipped, BackupEntry{Path: operation.Target, Skip: why})
+
+				continue
+			}
 			if !systemRestorable(operation.Target) || underSymlink(operation.Target) {
 				report.Missing = append(report.Missing, operation)
 

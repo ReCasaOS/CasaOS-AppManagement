@@ -37,6 +37,7 @@ func pausePlan(job *Rebuild, lister backupLister, destinations func() ([]string,
 	if err != nil {
 		return nil, err
 	}
+	clone := cloneClosing(job)
 	known, err := destinations()
 	if err != nil {
 		return nil, err
@@ -76,6 +77,8 @@ func pausePlan(job *Rebuild, lister backupLister, destinations func() ([]string,
 		switch state, inRebuild := states[schedule.App]; {
 		case job == nil:
 			why = "the rebuild cannot be read, so nothing says what came back"
+		case clone:
+			why = cloneOffReason
 		case inRebuild && state != RebuildAppDone:
 			why = "it did not come back whole"
 		default:
@@ -86,7 +89,25 @@ func pausePlan(job *Rebuild, lister backupLister, destinations func() ([]string,
 		}
 	}
 
+	// restic checks have no switch of their own: they follow the destinations, and only read
+	if clone {
+		verification, err := GetVerificationSchedule()
+		if err != nil {
+			return nil, err
+		}
+		if verification.Enabled {
+			paused = append(paused, RebuildPaused{Kind: "verification", Name: "verification", Reason: cloneOffReason})
+		}
+	}
+
 	return paused, nil
+}
+
+// cloneClosing is whether the closing is a clone's. A job nobody can read is not taken for
+// one: it may be a plain rebuild's, and a marker there would silence the checks of its own
+// destinations for good.
+func cloneClosing(job *Rebuild) bool {
+	return job != nil && job.Mode == RebuildModeClone
 }
 
 // closable is the rebuild there is to close; nil with no error for one nobody can read.
@@ -125,11 +146,19 @@ func CloseRebuild(lister backupLister, destinations func() ([]string, error)) ([
 	rebuildRunLock.Lock()
 	defer rebuildRunLock.Unlock()
 
+	// the tasks stay held until this box's own files are back
+	if keptPending() {
+		return nil, ErrKeptPending
+	}
 	job, err := closable()
 	if err != nil {
 		return nil, err
 	}
 	paused, err := pausePlan(job, lister, destinations)
+	if err != nil {
+		return nil, err
+	}
+	schedules, err := BackupSchedules()
 	if err != nil {
 		return nil, err
 	}
@@ -148,6 +177,15 @@ func CloseRebuild(lister backupLister, destinations func() ([]string, error)) ([
 	}
 	if err := switchOffSchedules(paused); err != nil {
 		return nil, err
+	}
+	if cloneClosing(job) {
+		if err := switchOffVerification(paused); err != nil {
+			return nil, err
+		}
+		// the marker comes before the job goes: a clone without it would not guard its destinations
+		if err := writeCloneMarker(schedules, job.Destination); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := os.Remove(rebuildDestinationPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -178,4 +216,17 @@ func switchOffSchedules(paused []RebuildPaused) error {
 	}
 
 	return writeSchedules(schedules)
+}
+
+func switchOffVerification(paused []RebuildPaused) error {
+	if !slices.ContainsFunc(paused, func(p RebuildPaused) bool { return p.Kind == "verification" }) {
+		return nil
+	}
+	verification, err := GetVerificationSchedule()
+	if err != nil {
+		return err
+	}
+	verification.Enabled = false
+
+	return SetVerificationSchedule(verification)
 }

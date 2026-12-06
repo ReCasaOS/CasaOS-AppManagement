@@ -51,3 +51,29 @@ func TestARebuildIsTheAdministratorsToSeeAndToRun(t *testing.T) {
 	assert.NilError(t, os.WriteFile(service.RebuildPath, []byte(`{`), 0o600))
 	assert.Equal(t, r.do(r.v2, http.MethodGet, base, r.admin, "").Code, http.StatusInternalServerError)
 }
+
+// The mode and the apps' data are asked in the body and read back in the job.
+func TestTheRebuildAnswerGivesModeAndData(t *testing.T) {
+	r := newRoleRig(t)
+	was := service.RebuildPath
+	service.RebuildPath = filepath.Join(t.TempDir(), "rebuild.json")
+	t.Cleanup(func() { service.RebuildPath = was })
+	assert.NilError(t, os.WriteFile(service.RebuildPath, []byte(`{"destination":"nas","mode":"clone","phase":"apps","apps":[{"name":"a","stamp":"s","state":"todo","data":true}]}`), 0o600))
+
+	got := r.do(r.v2, http.MethodGet, "/v2/app_management/backup/rebuild", r.admin, "")
+	assert.Equal(t, got.Code, http.StatusOK, got.Body.String())
+	assert.Assert(t, strings.Contains(got.Body.String(), `"mode":"clone"`), got.Body.String())
+	assert.Assert(t, strings.Contains(got.Body.String(), `"data":true`), got.Body.String())
+}
+
+func TestStartRebuildRefusesUnknownMode(t *testing.T) {
+	r := newRoleRig(t)
+	was := service.RebuildPath
+	service.RebuildPath = filepath.Join(t.TempDir(), "rebuild.json")
+	t.Cleanup(func() { service.RebuildPath = was })
+
+	got := r.do(r.v2, http.MethodPost, "/v2/app_management/backup/rebuild", r.admin, `{"destination":"nas","box_stamp":"s","mode":"mirror","apps":[]}`)
+	assert.Equal(t, got.Code, http.StatusBadRequest, got.Body.String())
+	_, err := os.Stat(service.RebuildPath)
+	assert.Assert(t, os.IsNotExist(err), "no job is opened")
+}

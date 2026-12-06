@@ -5,6 +5,7 @@ import (
 	stdjson "encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -149,7 +150,17 @@ func RunDueResticChecks(ctx context.Context, now time.Time, checker resticChecke
 		checks = map[string]ResticCheck{}
 	}
 
+	// a check locks the repository: the box this one was cloned from may be writing to it
+	marker, err := LoadCloneMarker()
+	if err != nil {
+		logger.Error("could not read the clone marker, so no repository is left out of the checks", zap.Error(err))
+		marker = nil
+	}
+
 	for _, destination := range destinations {
+		if marker != nil && slices.Contains(marker.Destinations, destination) {
+			continue
+		}
 		if !checker.Held(destination) || !resticCheckDue(checks[destination], now) {
 			continue
 		}

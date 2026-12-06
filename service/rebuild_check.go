@@ -315,6 +315,9 @@ func sharedFolders(folders map[string][]string) []string {
 // ValidateRebuild refuses what the destination does not hold: the names and the stamps of a
 // request end up in paths at the destination.
 func ValidateRebuild(ctx context.Context, lister backupLister, request RebuildRequest) error {
+	if !slices.Contains([]string{"", RebuildModeRebuild, RebuildModeClone}, request.Mode) {
+		return errors.New("unknown mode")
+	}
 	held, err := DestinationContents(ctx, lister, request.Destination, nil)
 	if err != nil {
 		return err
