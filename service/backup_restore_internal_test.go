@@ -27,6 +27,8 @@ type fakeRestorer struct {
 	files    map[string][]byte
 	restored []restoredCall
 	failOn   string
+	// onDir runs when a folder is restored to hostPath: what a mirror would have left there
+	onDir func(hostPath string)
 }
 
 func (f *fakeRestorer) Fetch(_ context.Context, _, remotePath string) ([]byte, error) {
@@ -43,6 +45,9 @@ func (f *fakeRestorer) RestoreDirectory(_ context.Context, _, remotePath, hostPa
 		return errors.New("destination refused it")
 	}
 	f.restored = append(f.restored, restoredCall{"dir", remotePath, hostPath})
+	if f.onDir != nil {
+		f.onDir(hostPath)
+	}
 
 	return nil
 }

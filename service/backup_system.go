@@ -361,6 +361,8 @@ type SystemRestoreOptions struct {
 	// Clone restores this box from another box's backup: its identity and its
 	// disks stay its own (see rebuild_clone.go).
 	Clone bool
+	// Rebuild says the caller installs the backup's modules itself: nothing is noted about them.
+	Rebuild bool
 }
 
 // RestoreSystemBackup puts the box's own state back the way the backup had it.
@@ -451,6 +453,16 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			}()
 		}
 
+		if !opts.Clone {
+			// the mirror of the configuration folder would put the backup's module fiches in
+			// place of this machine's: a clone already holds them in its own list
+			if err := keepAsideIn(moduleKeptDir, []string{moduleFichesDir()}); err != nil {
+				return err
+			}
+			// runs before release: no unit reads the fiches of another box
+			defer func() { result = errors.Join(result, putKeptBackFrom(moduleKeptDir)) }()
+		}
+
 		// rclone's configuration last: the copies are read through it, and the one the
 		// backup holds may name the destination otherwise, or carry a token since expired
 		operations := slices.Clone(manifest.Operations)
@@ -531,6 +543,10 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 
 				continue
 			}
+			if operation.Target == etcCasaOS {
+				// the fiches the mirror left are the backup's: their names are all that is taken
+				report.Modules = moduleNamesIn(moduleFichesDir())
+			}
 			switch {
 			case operation.Source == rcloneConfigPath:
 				rcloneTouched = true
@@ -546,6 +562,12 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 	if err != nil {
 		publishBackupError(ctx, err)
 		return report, err
+	}
+
+	if !opts.Rebuild {
+		if note := modulesNotHere(report.Modules); note != "" {
+			report.Notes = append(report.Notes, note)
+		}
 	}
 
 	// Last, once nothing more goes through the daemon: it reads its configuration

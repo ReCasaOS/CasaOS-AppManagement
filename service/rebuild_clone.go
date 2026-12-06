@@ -92,7 +92,7 @@ func cloneLeftOut(target string) string {
 // cloneKeptPaths are the paths inside entries a clone does restore whole that
 // stay this box's.
 func cloneKeptPaths() []string {
-	kept := []string{path.Join(cloneEtcDir, "modules"), path.Join(cloneEtcDir, "smb-discovery.conf"), path.Join(cloneEtcDir, "local-storage.conf")}
+	kept := []string{moduleFichesDir(), path.Join(cloneEtcDir, "smb-discovery.conf"), path.Join(cloneEtcDir, "local-storage.conf")}
 	for _, f := range cloneDBFiles {
 		kept = append(kept, path.Join(systemDataRoot, "db", f.name))
 	}
@@ -113,7 +113,9 @@ type keptEntry struct {
 	Present bool   `json:"present"`
 }
 
-func keptList() string { return filepath.Join(cloneKeptDir, "kept.json") }
+func keptList() string { return keptListIn(cloneKeptDir) }
+
+func keptListIn(dir string) string { return filepath.Join(dir, "kept.json") }
 
 // ErrKeptPending is what a task that needs this box's own files says while a clone still
 // holds them aside.
@@ -152,19 +154,22 @@ func copyAll(src, dst string) error {
 // With a list already there it does nothing: the files now on disk may be the
 // restored ones, and the copies must stay this box's. A cut before the list is
 // written leaves copies the next call redoes from the live files.
-func keepAside(paths []string) error {
+func keepAside(paths []string) error { return keepAsideIn(cloneKeptDir, paths) }
+
+// keepAsideIn is keepAside with the folder the copies and their list go to.
+func keepAsideIn(dir string, paths []string) error {
 	// the copies of root's keys and databases are not for other users
-	if err := os.MkdirAll(cloneKeptDir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if _, err := os.Stat(keptList()); err == nil {
+	if _, err := os.Stat(keptListIn(dir)); err == nil {
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	list := make([]keptEntry, 0, len(paths))
 	for _, p := range paths {
-		copied := filepath.Join(cloneKeptDir, p)
+		copied := filepath.Join(dir, p)
 		if err := os.RemoveAll(copied); err != nil {
 			return err
 		}
@@ -188,14 +193,17 @@ func keepAside(paths []string) error {
 		return err
 	}
 
-	return writeSecret(keptList(), content)
+	return writeSecret(keptListIn(dir), content)
 }
 
 // putKeptBack gives each kept path back its copy, or removes it if it was
 // absent when kept. It can be run again after a cut: the list and the copies go
 // only when everything is back.
-func putKeptBack() error {
-	content, err := os.ReadFile(keptList())
+func putKeptBack() error { return putKeptBackFrom(cloneKeptDir) }
+
+// putKeptBackFrom is putKeptBack for the copies and the list kept in dir.
+func putKeptBackFrom(dir string) error {
+	content, err := os.ReadFile(keptListIn(dir))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -211,7 +219,7 @@ func putKeptBack() error {
 			return err
 		}
 		if e.Present {
-			if err := copyAll(filepath.Join(cloneKeptDir, e.Path), e.Path); err != nil {
+			if err := copyAll(filepath.Join(dir, e.Path), e.Path); err != nil {
 				return err
 			}
 		}
@@ -222,11 +230,11 @@ func putKeptBack() error {
 	}
 	// the list first: once it is gone nothing needs the copies, so a cut while
 	// removing them leaves only leftovers that the next keepAside clears
-	if err := os.Remove(keptList()); err != nil {
+	if err := os.Remove(keptListIn(dir)); err != nil {
 		return err
 	}
 
-	return os.RemoveAll(cloneKeptDir)
+	return os.RemoveAll(dir)
 }
 
 // clearTelemetryID empties the id of the telemetry file, which a clone brings

@@ -1,0 +1,183 @@
+package service
+
+import (
+	"context"
+	stdjson "encoding/json"
+	"os"
+	"path"
+	"path/filepath"
+	"testing"
+
+	"gotest.tools/v3/assert"
+)
+
+// moduleDirs points the configuration folder and the two set-aside folders at the test's own.
+func moduleDirs(t *testing.T) {
+	t.Helper()
+	logInTempDir(t)
+	etc, kept, clone := cloneEtcDir, moduleKeptDir, cloneKeptDir
+	root := t.TempDir()
+	cloneEtcDir, moduleKeptDir, cloneKeptDir = filepath.Join(root, "etc"), filepath.Join(root, "modules-kept"), filepath.Join(root, "clone-kept")
+	assert.NilError(t, os.MkdirAll(cloneEtcDir, 0o755))
+	t.Cleanup(func() { cloneEtcDir, moduleKeptDir, cloneKeptDir = etc, kept, clone })
+}
+
+func writeFiches(t *testing.T, fiches map[string]string) {
+	t.Helper()
+	assert.NilError(t, os.RemoveAll(moduleFichesDir()))
+	assert.NilError(t, os.MkdirAll(moduleFichesDir(), 0o755))
+	for name, body := range fiches {
+		assert.NilError(t, os.WriteFile(filepath.Join(moduleFichesDir(), name), []byte(body), 0o644))
+	}
+}
+
+func fichesNow(t *testing.T) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(moduleFichesDir())
+	if os.IsNotExist(err) {
+		return nil
+	}
+	assert.NilError(t, err)
+	got := map[string]string{}
+	for _, e := range entries {
+		body, err := os.ReadFile(filepath.Join(moduleFichesDir(), e.Name()))
+		assert.NilError(t, err)
+		got[e.Name()] = string(body)
+	}
+
+	return got
+}
+
+// boxBackupWith is a backup of the box holding these operations, and a restorer whose mirror of
+// /etc/casaos leaves the backup's fiches where this machine's were.
+func boxBackupWith(t *testing.T, mirrored map[string]string, operations ...BackupOperation) *fakeRestorer {
+	t.Helper()
+	raw, err := stdjson.Marshal(BackupManifest{FormatVersion: BackupFormatVersion, App: SystemBackupName, Operations: operations})
+	assert.NilError(t, err)
+
+	return &fakeRestorer{
+		files: map[string][]byte{path.Join(RootFor(SystemBackupName, restoreStamp), ManifestFileName): raw},
+		onDir: func(hostPath string) {
+			if hostPath == etcCasaOS {
+				writeFiches(t, mirrored)
+			}
+		},
+	}
+}
+
+var etcOperation = BackupOperation{Source: etcCasaOS, Target: etcCasaOS, Destination: "etc-casaos", Directory: true}
+
+var boxRestore = SystemRestoreOptions{Destination: "offsite", Stamp: restoreStamp}
+
+func TestModuleNamesInKeepsOnlyModuleNames(t *testing.T) {
+	moduleDirs(t)
+	writeFiches(t, map[string]string{"virt.json": "{}", "vuln-scan.json": "{}", "a b.json": "{}", "x.json.bak": "{}", "UP.json": "{}", "..json": "{}"})
+	assert.NilError(t, os.Mkdir(filepath.Join(moduleFichesDir(), "mcp.json"), 0o755))
+	assert.DeepEqual(t, moduleNamesIn(moduleFichesDir()), []string{"virt", "vuln-scan"})
+	assert.Assert(t, moduleNamesIn(filepath.Join(moduleFichesDir(), "absent")) == nil)
+	assert.Assert(t, modulePresent("virt"))
+	assert.Assert(t, !modulePresent("mcp"), "a folder is not a fiche")
+	assert.Assert(t, !modulePresent("../etc/passwd"))
+}
+
+func TestABoxRestoreKeepsTheFichesOfThisMachine(t *testing.T) {
+	moduleDirs(t)
+	writeFiches(t, map[string]string{"mcp.json": "A"})
+	restorer := boxBackupWith(t, map[string]string{"virt.json": "B", "mcp.json": "B"}, etcOperation)
+
+	report, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, boxRestore)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, fichesNow(t), map[string]string{"mcp.json": "A"})
+	assert.DeepEqual(t, report.Modules, []string{"mcp", "virt"})
+	_, err = os.Stat(moduleKeptDir)
+	assert.Assert(t, os.IsNotExist(err), "nothing stays set aside")
+}
+
+func TestABoxRestoreOnAMachineWithoutFichesLeavesNone(t *testing.T) {
+	moduleDirs(t)
+	restorer := boxBackupWith(t, map[string]string{"virt.json": "B"}, etcOperation)
+
+	report, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, boxRestore)
+	assert.NilError(t, err)
+	_, err = os.Stat(moduleFichesDir())
+	assert.Assert(t, os.IsNotExist(err), "a fiche of the backup is never left in place")
+	assert.DeepEqual(t, report.Modules, []string{"virt"})
+}
+
+func TestAPlainRestoreNamesTheModulesThisMachineLacks(t *testing.T) {
+	const note = "the backup names modules this machine does not have: virt: install them from the Modules window"
+	for _, rebuild := range []bool{false, true} {
+		moduleDirs(t)
+		writeFiches(t, map[string]string{"mcp.json": "A"})
+		restorer := boxBackupWith(t, map[string]string{"virt.json": "B", "mcp.json": "B"}, etcOperation)
+		opts := boxRestore
+		opts.Rebuild = rebuild
+
+		report, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, opts)
+		assert.NilError(t, err)
+		said := false
+		for _, n := range report.Notes {
+			said = said || n == note
+		}
+		assert.Equal(t, said, !rebuild, "rebuild=%v notes=%v", rebuild, report.Notes)
+	}
+}
+
+func TestACloneReadsTheNamesToo(t *testing.T) {
+	moduleDirs(t)
+	writeFiches(t, map[string]string{"mcp.json": "A"})
+	restorer := boxBackupWith(t, map[string]string{"virt.json": "B"}, etcOperation)
+	opts := boxRestore
+	opts.Clone, opts.Rebuild = true, true
+
+	report, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, opts)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, report.Modules, []string{"virt"})
+	assert.DeepEqual(t, fichesNow(t), map[string]string{"mcp.json": "A"})
+	_, err = os.Stat(moduleKeptDir)
+	assert.Assert(t, os.IsNotExist(err), "the clone's own list holds the folder")
+}
+
+func TestFichesSetAsideDoNotHoldAPlainRestore(t *testing.T) {
+	moduleDirs(t)
+	writeFiches(t, map[string]string{"mcp.json": "A"})
+	assert.NilError(t, keepAsideIn(moduleKeptDir, []string{moduleFichesDir()}))
+	assert.Assert(t, !keptPending())
+
+	restorer := boxBackupWith(t, map[string]string{"virt.json": "B"}, etcOperation)
+	_, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, boxRestore)
+	assert.NilError(t, err)
+	// the copies of the earlier, cut restore are this machine's: they win over what is live
+	assert.DeepEqual(t, fichesNow(t), map[string]string{"mcp.json": "A"})
+}
+
+func TestRecoverAtStartPutsTheFichesBack(t *testing.T) {
+	moduleDirs(t)
+	useRebuildFile(t)
+	writeFiches(t, map[string]string{"mcp.json": "A"})
+	assert.NilError(t, keepAsideIn(moduleKeptDir, []string{moduleFichesDir()}))
+	writeFiches(t, map[string]string{"virt.json": "B"})
+	telemetry := path.Join(systemDataRoot, "telemetry.json")
+	before, _ := os.ReadFile(telemetry)
+
+	units := &fakeUnits{}
+	Rebuilder{Units: units}.RecoverAtStart()
+
+	assert.DeepEqual(t, fichesNow(t), map[string]string{"mcp.json": "A"})
+	assert.Equal(t, len(units.stopped), 0)
+	after, _ := os.ReadFile(telemetry)
+	assert.Equal(t, string(after), string(before))
+	_, err := os.Stat(moduleKeptDir)
+	assert.Assert(t, os.IsNotExist(err))
+}
+
+func TestABackupWithoutEtcNamesNoModule(t *testing.T) {
+	moduleDirs(t)
+	writeFiches(t, map[string]string{"mcp.json": "A"})
+	restorer := boxBackupWith(t, map[string]string{"virt.json": "B"}, BackupOperation{Source: "/etc/samba/smb.casa.conf", Target: "/etc/samba/smb.casa.conf", Destination: "smb"})
+
+	report, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, boxRestore)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Modules), 0)
+	assert.DeepEqual(t, fichesNow(t), map[string]string{"mcp.json": "A"})
+}
