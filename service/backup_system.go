@@ -49,6 +49,8 @@ var systemPaths = []string{
 	// the tokens the MCP module gave to the assistants of the accounts: without them every
 	// assistant is to be connected again. The module names the file in its main.go.
 	mcpTokensPath,
+	// the copy the VM module keeps of its definitions: see backup_vms.go
+	vmDefinitionsPath,
 }
 
 const (
@@ -387,6 +389,8 @@ type SystemRestoreOptions struct {
 // files did.
 func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units unitControl, opts SystemRestoreOptions) (RestoreReport, error) {
 	report := RestoreReport{Restored: []BackupOperation{}, Missing: []BackupOperation{}, Skipped: []BackupEntry{}}
+	// the VMs this machine had before its copy of the definitions was set aside
+	var vmsHere []heldVM
 	if opts.Destination == "" {
 		return report, ErrRestoreNeedsDestination
 	}
@@ -460,9 +464,10 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 		}
 
 		if !opts.Clone {
-			// the mirror of the configuration folder would put the backup's module fiches in
-			// place of this machine's: a clone already holds them in its own list
-			if err := keepAsideIn(moduleKeptDir, append([]string{moduleFichesDir()}, moduleSamples()...)); err != nil {
+			// the mirrors would put the backup's module fiches and VM definitions in place of
+			// this machine's: a clone holds the first in its own list and leaves the second out
+			vmsHere, _ = vmIndexIn(vmDefinitionsPath)
+			if err := keepAsideIn(moduleKeptDir, restoreKeptPaths()); err != nil {
 				return err
 			}
 			// runs before release: no unit reads the fiches of another box
@@ -566,6 +571,15 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 				// the fiches the mirror left are the backup's: their names are all that is taken
 				report.Modules = moduleNamesIn(moduleFichesDir())
 			}
+			if operation.Target == vmDefinitionsPath {
+				// at once: a VM module running here could bring this folder up to date
+				report.VMs, _ = vmIndexIn(vmDefinitionsPath)
+				if opts.Rebuild {
+					if err := handVMsOver(); err != nil {
+						report.Notes = append(report.Notes, "the virtual machines of the backup could not be kept for the VM module: "+err.Error())
+					}
+				}
+			}
 			switch {
 			case operation.Source == rcloneConfigPath:
 				rcloneTouched = true
@@ -585,6 +599,9 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 
 	if !opts.Rebuild {
 		if note := modulesNotHere(report.Modules); note != "" {
+			report.Notes = append(report.Notes, note)
+		}
+		if note := vmsNotHere(report.VMs, vmsHere); note != "" {
 			report.Notes = append(report.Notes, note)
 		}
 	}

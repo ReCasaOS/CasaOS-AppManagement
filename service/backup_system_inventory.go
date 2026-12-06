@@ -41,6 +41,7 @@ var systemExclusions = []struct{ pattern, reason string }{
 	{"www", "the web files are put back by the installer"},
 	{"modules", "the modules are installed again by a rebuild"},
 	{"modules-kept", "this machine's module fiches, held while a restore runs"},
+	{"virt-definitions-restored", "handed to the VM module by a rebuild under way"},
 	{"geo", "a database downloaded again"},
 	{"cache", "a cache, rebuilt on use"},
 	{"stats", "statistics, rebuilt as they are taken"},

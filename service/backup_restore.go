@@ -130,6 +130,8 @@ type RestoreReport struct {
 	Notes []string
 	// Modules are the names of the modules the backup of a box had installed.
 	Modules []string
+	// VMs are the virtual machines the backup of a box holds the definitions of.
+	VMs []heldVM
 }
 
 var (
