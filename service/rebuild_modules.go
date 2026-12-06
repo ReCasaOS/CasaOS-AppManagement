@@ -164,7 +164,12 @@ func (r Rebuilder) installModule(i int, name, nonce string) error {
 		return setModule(i, RebuildModule{Name: name, State: state, Step: step, Code: code})
 	}
 	for try := 1; ; try++ {
+		started := true
 		if nonce == "" {
+			if modulePresent(name) {
+				// installed meanwhile, from the Modules window
+				return set(RebuildModuleInstalled, "", "")
+			}
 			var err error
 			if nonce, err = newModuleNonce(); err != nil {
 				return set(RebuildModuleFailed, "", "start_failed")
@@ -174,15 +179,20 @@ func (r Rebuilder) installModule(i int, name, nonce string) error {
 				return err
 			}
 			if err := r.Modules.Start("install", name, nonce); err != nil {
+				// the unit of the last run may still be there: tried again like a busy box
 				logger.Error("the install of a module could not be started", zap.Error(err), zap.String("module", name))
-
-				return set(RebuildModuleFailed, "", "start_failed")
+				started = false
 			}
 		}
-		run, why := r.awaitModule(name, nonce, true)
+		var run moduleRun
+		why := ""
+		if started {
+			run, why = r.awaitModule(name, nonce, true)
+		}
 		nonce = ""
 
 		switch {
+		case !started:
 		case run.Found && run.Result.Kind == "ok":
 			return set(RebuildModuleInstalled, "", "")
 		case run.Found && run.Result.Kind == "refused" && run.Result.Code != "busy":
@@ -212,8 +222,14 @@ func (r Rebuilder) installModule(i int, name, nonce string) error {
 			return set(RebuildModuleCut, "", r.cleanModule(name, ""))
 		}
 
-		if try >= moduleBusyTries || !pauseUnlessAborted(moduleBusyWait) {
+		switch {
+		case try >= moduleBusyTries && !started:
+			return set(RebuildModuleFailed, "", "start_failed")
+		case try >= moduleBusyTries:
 			return set(RebuildModuleRefused, "", "busy")
+		case !pauseUnlessAborted(moduleBusyWait):
+			// stopped: left to do, and said skipped with the others
+			return set(RebuildModuleTodo, "", "")
 		}
 	}
 }
@@ -257,6 +273,10 @@ func (r Rebuilder) awaitModule(name, nonce string, heedAbort bool) (run moduleRu
 			why = "interrupted"
 		}
 		if why != "" {
+			if !run.Seen {
+				// nothing of this run in the log: the unit, if one runs, is not this run's
+				return run, why
+			}
 			if err := r.Modules.Stop(name); err != nil {
 				logger.Error("the run of a module could not be stopped", zap.Error(err), zap.String("module", name))
 			}

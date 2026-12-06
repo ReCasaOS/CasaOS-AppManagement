@@ -462,11 +462,17 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 		if !opts.Clone {
 			// the mirror of the configuration folder would put the backup's module fiches in
 			// place of this machine's: a clone already holds them in its own list
-			if err := keepAsideIn(moduleKeptDir, []string{moduleFichesDir()}); err != nil {
+			if err := keepAsideIn(moduleKeptDir, append([]string{moduleFichesDir()}, moduleSamples()...)); err != nil {
 				return err
 			}
 			// runs before release: no unit reads the fiches of another box
-			defer func() { result = errors.Join(result, putKeptBackFrom(moduleKeptDir)) }()
+			defer func() {
+				putErr := putKeptBackFrom(moduleKeptDir)
+				if putErr != nil {
+					report.Notes = append(report.Notes, "the modules of this machine could not be put back as they were: restore this box again, or look at the Modules window")
+				}
+				result = errors.Join(result, putErr)
+			}()
 		}
 
 		// rclone's configuration last: the copies are read through it, and the one the
@@ -559,6 +565,13 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			if operation.Target == etcCasaOS {
 				// the fiches the mirror left are the backup's: their names are all that is taken
 				report.Modules = moduleNamesIn(moduleFichesDir())
+				// the samples the mirror left are the backup's too: this machine's come back
+				// with its fiches
+				for _, sample := range moduleSamples() {
+					if err := os.Remove(sample); err != nil {
+						return fmt.Errorf("restoring %s: %w", operation.Source, err)
+					}
+				}
 			}
 			switch {
 			case operation.Source == rcloneConfigPath:

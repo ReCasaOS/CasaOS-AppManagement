@@ -30,6 +30,15 @@ var moduleKeptDir = filepath.Join(constants.DefaultDataPath, "modules-kept")
 
 // moduleNamesIn is the names of the fiches in dir, sorted: regular files <name>.json whose
 // name is a module's. Anything else there is not a fiche.
+// moduleSamples are the samples of settings the modules of this machine ship beside the
+// settings. They are the machine's like the fiches: the assistant refuses to install a
+// module over a file it did not write, so a backup's sample must not stay in its place.
+func moduleSamples() []string {
+	samples, _ := filepath.Glob(filepath.Join(cloneEtcDir, "*.sample"))
+
+	return samples
+}
+
 func moduleNamesIn(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

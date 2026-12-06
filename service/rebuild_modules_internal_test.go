@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -19,13 +20,15 @@ type fakeAssistant struct {
 	nameOf        map[string]string
 	units         map[string]string
 	startErr      map[string]error
+	// startFails is how many more starts of "<verb> <name>" fail
+	startFails map[string]int
 	onStart       func(verb, name string)
 	// afterStop is what a run that never ends says once its unit is stopped
 	afterStop map[string]moduleRun
 }
 
 func newFakeAssistant() *fakeAssistant {
-	return &fakeAssistant{script: map[string][]moduleRun{}, byNonce: map[string]moduleRun{}, nameOf: map[string]string{}, units: map[string]string{}, startErr: map[string]error{}, afterStop: map[string]moduleRun{}}
+	return &fakeAssistant{script: map[string][]moduleRun{}, byNonce: map[string]moduleRun{}, nameOf: map[string]string{}, units: map[string]string{}, startErr: map[string]error{}, startFails: map[string]int{}, afterStop: map[string]moduleRun{}}
 }
 
 var (
@@ -49,6 +52,11 @@ func (f *fakeAssistant) Start(verb, name, nonce string) error {
 	f.starts = append(f.starts, key)
 	if err := f.startErr[key]; err != nil {
 		return err
+	}
+	if f.startFails[key] > 0 {
+		f.startFails[key]--
+
+		return errors.New("the unit is already there")
 	}
 	run := runOK
 	if next := f.script[key]; len(next) > 0 {
@@ -305,4 +313,44 @@ func TestTheNamesOfTheBoxRestoreEnterTheJob(t *testing.T) {
 	was := []RebuildModule{{Name: "mcp", State: RebuildModuleInstalled}, {Name: "old", State: RebuildModuleFailed, Code: "x"}}
 	got := mergeModules(was, []string{"virt", "mcp", "../x", "mcp"})
 	assert.Equal(t, []RebuildModule{{Name: "mcp", State: RebuildModuleInstalled}, {Name: "old", State: RebuildModuleFailed, Code: "x"}, {Name: "virt", State: RebuildModuleTodo}}, got)
+}
+
+// The unit of a module is the core's too: a run that is not the rebuild's is never stopped.
+func TestAJobOfTheModuleThatIsNotOursIsNotStopped(t *testing.T) {
+	f, a := modulesFixture(t, "virt")
+	a.script["install virt"] = []moduleRun{{}}
+	require.NoError(t, f.start())
+
+	assert.Empty(t, a.stops)
+	assert.Equal(t, RebuildModule{Name: "virt", State: RebuildModuleFailed, Code: "timeout"}, moduleOf(f, "virt"))
+	assert.Equal(t, []string{"install virt"}, a.starts, "nothing of ours to clean")
+}
+
+func TestAStartThatFailsIsTriedAgain(t *testing.T) {
+	f, a := modulesFixture(t, "virt")
+	a.startFails["install virt"] = 2
+	require.NoError(t, f.start())
+
+	assert.Len(t, a.starts, 3)
+	assert.Equal(t, RebuildModuleInstalled, moduleStates(f)["virt"])
+}
+
+func TestAModuleInstalledMeanwhileIsNotAskedForAgain(t *testing.T) {
+	f, a := modulesFixture(t, "virt")
+	a.script["install virt"] = []moduleRun{runBusy}
+	a.onStart = func(string, string) { writeFiches(t, map[string]string{"virt.json": `{}`}) }
+	require.NoError(t, f.start())
+
+	assert.Equal(t, []string{"install virt"}, a.starts)
+	assert.Equal(t, RebuildModuleInstalled, moduleStates(f)["virt"])
+}
+
+func TestStopWhileTheBoxIsBusySkipsTheModule(t *testing.T) {
+	f, a := modulesFixture(t, "mcp", "virt")
+	a.script["install mcp"] = []moduleRun{runBusy}
+	a.onStart = func(string, string) { require.NoError(t, AbortRebuild()) }
+	require.NoError(t, f.start())
+
+	assert.Equal(t, []string{"install mcp"}, a.starts)
+	assert.Equal(t, map[string]string{"mcp": RebuildModuleSkipped, "virt": RebuildModuleSkipped}, moduleStates(f))
 }

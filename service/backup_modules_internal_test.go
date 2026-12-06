@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"gotest.tools/v3/assert"
@@ -227,4 +228,84 @@ func moduleDirsOnly(t *testing.T) {
 	cloneEtcDir, moduleKeptDir, cloneKeptDir = filepath.Join(root, "etc"), filepath.Join(root, "modules-kept"), filepath.Join(root, "clone-kept")
 	assert.NilError(t, os.MkdirAll(cloneEtcDir, 0o755))
 	t.Cleanup(func() { cloneEtcDir, moduleKeptDir, cloneKeptDir = etc, kept, clone })
+}
+
+func writeSamples(t *testing.T, samples map[string]string) {
+	t.Helper()
+	old, _ := filepath.Glob(filepath.Join(cloneEtcDir, "*.sample"))
+	for _, p := range old {
+		assert.NilError(t, os.Remove(p))
+	}
+	for name, body := range samples {
+		assert.NilError(t, os.WriteFile(filepath.Join(cloneEtcDir, name), []byte(body), 0o644))
+	}
+}
+
+func samplesNow(t *testing.T) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	found, _ := filepath.Glob(filepath.Join(cloneEtcDir, "*.sample"))
+	for _, p := range found {
+		body, err := os.ReadFile(p)
+		assert.NilError(t, err)
+		got[filepath.Base(p)] = string(body)
+	}
+
+	return got
+}
+
+// A module ships a sample of its settings beside them, and the assistant refuses to install over
+// a file it did not write: the samples of the backup must not be left where a module goes.
+func TestABoxRestoreLeavesTheSamplesOfThisMachine(t *testing.T) {
+	for _, clone := range []bool{false, true} {
+		moduleDirs(t)
+		writeSamples(t, map[string]string{"mcp.conf.sample": "A"})
+		assert.NilError(t, os.WriteFile(filepath.Join(cloneEtcDir, "casaos.conf"), []byte("mine"), 0o644))
+		restorer := boxBackupWith(t, nil, etcOperation)
+		restorer.onDir = func(string) {
+			writeSamples(t, map[string]string{"mcp.conf.sample": "B", "virt-management.conf.sample": "B"})
+			assert.NilError(t, os.WriteFile(filepath.Join(cloneEtcDir, "casaos.conf"), []byte("backup"), 0o644))
+		}
+		opts := boxRestore
+		opts.Clone = clone
+
+		_, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, opts)
+		assert.NilError(t, err)
+		assert.DeepEqual(t, samplesNow(t), map[string]string{"mcp.conf.sample": "A"})
+		settings, _ := os.ReadFile(filepath.Join(cloneEtcDir, "casaos.conf"))
+		assert.Equal(t, string(settings), "backup", "the settings are the backup's")
+	}
+}
+
+func TestABoxRestoreOnAMachineWithoutModulesLeavesNoSample(t *testing.T) {
+	moduleDirs(t)
+	restorer := boxBackupWith(t, nil, etcOperation)
+	restorer.onDir = func(string) { writeSamples(t, map[string]string{"mcp.conf.sample": "B"}) }
+
+	_, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, boxRestore)
+	assert.NilError(t, err)
+	assert.Equal(t, len(samplesNow(t)), 0)
+}
+
+func TestFichesThatCannotBePutBackAreSaid(t *testing.T) {
+	moduleDirs(t)
+	writeFiches(t, map[string]string{"mcp.json": "A"})
+	restorer := boxBackupWith(t, map[string]string{"virt.json": "B"}, etcOperation)
+	mirror := restorer.onDir
+	restorer.onDir = func(hostPath string) {
+		mirror(hostPath)
+		assert.NilError(t, os.WriteFile(keptListIn(moduleKeptDir), []byte("{not a list"), 0o600))
+	}
+
+	report, err := RestoreSystemBackup(context.Background(), restorer, &fakeUnits{}, boxRestore)
+	assert.ErrorContains(t, err, "kept files")
+	assert.Assert(t, slices.ContainsFunc(report.Notes, func(n string) bool {
+		return strings.HasPrefix(n, "the modules of this machine could not be put back as they were")
+	}), "%v", report.Notes)
+}
+
+func TestTheCopiesOfTheFichesAreFlushedWithoutTheOtherDisks(t *testing.T) {
+	moduleDirs(t)
+	assert.DeepEqual(t, keptSyncCommand(cloneKeptDir), []string{"sync"})
+	assert.DeepEqual(t, keptSyncCommand(moduleKeptDir), []string{"sync", "-f", moduleKeptDir, cloneEtcDir})
 }

@@ -101,7 +101,7 @@ func cloneKeptPaths() []string {
 		kept = append(kept, path.Join(systemDataRoot, "db", f.name))
 	}
 
-	return kept
+	return append(kept, moduleSamples()...)
 }
 
 // cloneEtcDir is the configuration folder of the box, where the kept files of
@@ -134,8 +134,24 @@ func keptPending() bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
-func syncAll() error {
-	if out, err := exec.Command("sync").CombinedOutput(); err != nil {
+// keptSyncCommand flushes what was copied to or from dir. A clone's copies sit on several
+// disks; the module fiches only on the system's, and a plain restore must not wait for
+// every other disk of the box.
+func keptSyncCommand(dir string) []string {
+	if dir == cloneKeptDir {
+		return []string{"sync"}
+	}
+
+	return []string{"sync", "-f", dir, cloneEtcDir}
+}
+
+func syncKept(dir string) error {
+	command := keptSyncCommand(dir)
+	if _, err := os.Stat(cloneEtcDir); errors.Is(err, os.ErrNotExist) && len(command) > 3 {
+		// no configuration folder: nothing was copied to or from it
+		command = command[:3]
+	}
+	if out, err := exec.Command(command[0], command[1:]...).CombinedOutput(); err != nil {
 		return fmt.Errorf("flush to disk: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 
@@ -193,7 +209,7 @@ func keepAsideIn(dir string, paths []string) error {
 		return err
 	}
 	// cp does not flush: the copies must be on disk before the list says they are
-	if err := syncAll(); err != nil {
+	if err := syncKept(dir); err != nil {
 		return err
 	}
 
@@ -229,7 +245,7 @@ func putKeptBackFrom(dir string) error {
 		}
 	}
 	// the originals must be on disk before the list that guards them goes
-	if err := syncAll(); err != nil {
+	if err := syncKept(dir); err != nil {
 		return err
 	}
 	// the list first: once it is gone nothing needs the copies, so a cut while
