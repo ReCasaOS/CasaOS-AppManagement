@@ -39,13 +39,15 @@ type Rebuilder struct {
 	Installed func(context.Context) (map[string]*ComposeApp, error)
 	// Modules runs the core's module assistant; nil installs no module.
 	Modules moduleAssistant
+	// VMCommand has the VM module put back the definitions in dir, and returns what it printed.
+	VMCommand func(ctx context.Context, dir string) ([]byte, error)
 }
 
 // NewRebuilder is the Rebuilder of this box.
 func NewRebuilder(restorer rebuildRestorer, docker backupDocker, install RestoreInstaller, installed func(context.Context) (map[string]*ComposeApp, error)) Rebuilder {
 	return Rebuilder{
 		Restorer: restorer, Units: Systemd(), Docker: docker, Install: install,
-		RcloneConf: rcloneConfigPath, Installed: installed, Modules: SystemdModules(),
+		RcloneConf: rcloneConfigPath, Installed: installed, Modules: SystemdModules(), VMCommand: runVMCommand,
 		Ready: func() error {
 			_, err := rclone.NewClient().Destinations()
 
@@ -183,6 +185,7 @@ func (r Rebuilder) Resume() error {
 		}
 		job.Abort, job.Error = false, ""
 		resumeModules(job.Modules)
+		resumeVMs(job.VMs)
 		var again []RebuildApp
 		for i, app := range job.Apps {
 			switch app.State {
@@ -430,6 +433,10 @@ func (r Rebuilder) runSteps(ctx context.Context) error {
 	if err := r.restoreModules(ctx); err != nil {
 		return err
 	}
+	// after the modules: the VM module is the one that defines them
+	if err := r.restoreVMs(ctx); err != nil {
+		return err
+	}
 
 	_, err = updateRebuild(func(job *Rebuild) error {
 		for i := range job.Apps {
@@ -464,6 +471,7 @@ func (r Rebuilder) restoreBox(ctx context.Context, job *Rebuild) error {
 	_, noteErr := updateRebuild(func(job *Rebuild) error {
 		job.BoxNotes = report.Notes
 		job.Modules = mergeModules(job.Modules, report.Modules)
+		job.VMs = mergeVMs(job.VMs, report.VMs)
 
 		return nil
 	})

@@ -30,6 +30,7 @@ type rebuildFixture struct {
 	token string
 	// modules are the names the box restore says the backup had
 	modules []string
+	vms     []heldVM
 }
 
 const restoredConf = "[casaos-backup-nas]\ntype = drive\ntoken = stale\n"
@@ -63,7 +64,7 @@ func newRebuildFixture(t *testing.T) *rebuildFixture {
 		// the box restore puts the old box's configuration over this one
 		require.NoError(t, os.WriteFile(f.conf, []byte(restoredConf), 0o600))
 
-		return RestoreReport{Modules: f.modules}, f.boxErr
+		return RestoreReport{Modules: f.modules, VMs: f.vms}, f.boxErr
 	}
 	rebuildRestoreApp = func(_ context.Context, installed *ComposeApp, _ backupDocker, _ BackupRestorer, _ RestoreInstaller, opts RestoreOptions) (RestoreReport, error) {
 		conf, err := os.ReadFile(f.conf)

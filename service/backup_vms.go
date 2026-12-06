@@ -25,6 +25,9 @@ var vmHandoffDir = filepath.Join(constants.DefaultDataPath, "virt-definitions-re
 
 const vmIndexName = "index.json"
 
+// vmModule is the name of the VM module in the catalogue.
+const vmModule = "virt"
+
 // heldVM is one VM a copy of the definitions names.
 type heldVM struct {
 	Name  string   `json:"name"`
