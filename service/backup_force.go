@@ -7,6 +7,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"go.uber.org/zap"
 )
 
@@ -42,6 +43,13 @@ var forced = struct {
 
 // forcedRuns counts the forced runs still going, so a test can wait for them.
 var forcedRuns sync.WaitGroup
+
+// forcedChain lets one forced chain copy at a time, as a tick's backups do: two uploads side by
+// side to the same cloud drive is how its rate limit failed them on the owner's box (2026-12-05
+// and 06), and finishing a pass from the interface is one force per couple. Taken by a chain's
+// goroutine only, before any other lock: forced's and appOperations' are taken under it, never
+// the other way round. It orders forced chains among themselves, not against the tick.
+var forcedChain sync.Mutex
 
 func forcedKey(app, destination string) string { return app + "\x00" + destination }
 
@@ -169,10 +177,23 @@ func ForceSchedules(ctx context.Context, request ForceRequest, runner backupRunn
 	forcedRuns.Add(1)
 	go func() {
 		defer forcedRuns.Done()
+		// its couples wait, claimed and listed in the pass, while another chain copies
+		forcedChain.Lock()
+		defer forcedChain.Unlock()
 		defer func() { pass.end(backupClock()) }()
 
 		for i, schedule := range started {
-			// a chain can last hours, and an upgrade can open between two of its backups
+			// a chain can last hours, or wait hours behind another, and a rebuild can open meanwhile
+			if rebuildHolds() {
+				for j := i; j < len(started); j++ {
+					release(started[j], marks[j])
+				}
+				logger.Warn("forced backups were dropped: a rebuild of this box is open", zap.Int("dropped", len(started)-i))
+				pass.hold(i)
+
+				return
+			}
+			// and so can an upgrade
 			if open, err := osUpgradeOpen(); open {
 				for j := i; j < len(started); j++ {
 					release(started[j], marks[j])
@@ -184,8 +205,10 @@ func ForceSchedules(ctx context.Context, request ForceRequest, runner backupRunn
 				return
 			}
 
-			pass.running(i, backupClock())
-			pass.finished(i, runScheduled(ctx, now, schedule, runner))
+			// stamped when its copy starts: a chain that waited is not dated from when it was asked for
+			at := backupClock()
+			pass.running(i, at)
+			pass.finished(i, runScheduled(ctx, at, schedule, runner))
 			release(schedule, marks[i])
 		}
 	}()

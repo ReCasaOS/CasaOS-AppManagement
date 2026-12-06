@@ -326,3 +326,86 @@ func TestTickLeavesAForcedCoupleForTheNextTick(t *testing.T) {
 		t.Fatalf("the next tick runs it: %v", tickRunner.ran)
 	}
 }
+
+// Two forces of different couples are two chains: they copy one after the other, as a tick's
+// backups do. Side by side, two uploads to the same cloud drive hit its rate limit (the owner's
+// box, 2026-12-05 and 06), and finishing a pass one couple at a time is several forces.
+func TestTwoForcedChainsCopyOneAfterTheOther(t *testing.T) {
+	schedulerInTempDir(t)
+	clock := clockAt(t, at(10, 15, 30))
+	_ = SaveBackupSchedules(threeDue())
+
+	runner := &gateRunner{started: make(chan struct{}, 2), release: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(runner.release) }) }
+	// a failed check must not leave a chain blocked for the tests after it
+	t.Cleanup(func() { release(); forcedRuns.Wait() })
+	for _, app := range []string{"immich", "jellyfin"} {
+		result, err := ForceSchedules(context.Background(), ForceRequest{App: app}, runner)
+		if err != nil || len(result.Started) != 1 {
+			t.Fatalf("%s starts: %+v %v", app, result, err)
+		}
+	}
+
+	<-runner.started
+	select {
+	case <-runner.started:
+		t.Fatal("the second chain copied while the first still did")
+	case <-time.After(200 * time.Millisecond):
+	}
+	// the one that waits stays claimed: a third force of it is refused, its app is busy
+	if !forcedInFlight("immich", "offsite") || !forcedInFlight("jellyfin", "offsite") || len(RunningOperations()) != 2 {
+		t.Fatalf("both claimed while one waits: %+v", RunningOperations())
+	}
+
+	// the second copies half an hour later: its stamp says when its copy started, not when it was asked for
+	*clock = at(10, 16, 0)
+	release()
+	forcedRuns.Wait()
+
+	if len(runner.runs()) != 2 || len(RunningOperations()) != 0 {
+		t.Fatalf("both ran, then nothing claimed: %v", apps(runner.runs()))
+	}
+	if runner.stamps[0] != "2026-09-10T15-30-00Z" || runner.stamps[1] != "2026-09-10T16-00-00Z" {
+		t.Fatalf("each stamped when its copy started: %v", runner.stamps)
+	}
+}
+
+// A chain that waits behind another can wait for hours, and a rebuild can open meanwhile: it is
+// looked for before each copy, as an upgrade is, and the couples still waiting are let go.
+func TestAForcedChainThatWaitedDoesNotCopyIntoARebuild(t *testing.T) {
+	schedulerInTempDir(t)
+	useRebuildFile(t)
+	_ = SaveBackupSchedules(threeDue())
+
+	runner := &gateRunner{started: make(chan struct{}, 2), release: make(chan struct{})}
+	var once sync.Once
+	release := func() { once.Do(func() { close(runner.release) }) }
+	t.Cleanup(func() { release(); forcedRuns.Wait() })
+	for _, app := range []string{"immich", "jellyfin"} {
+		result, err := ForceSchedules(context.Background(), ForceRequest{App: app}, runner)
+		if err != nil || len(result.Started) != 1 {
+			t.Fatalf("%s starts: %+v %v", app, result, err)
+		}
+	}
+
+	<-runner.started
+	if err := saveRebuild(&Rebuild{Destination: "nas", Phase: RebuildPhaseReport}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	forcedRuns.Wait()
+
+	if got := apps(runner.runs()); len(got) != 1 {
+		t.Fatalf("only the chain that was copying copied: %v", got)
+	}
+	// the open rebuild is listed as an operation of its own
+	for _, operation := range RunningOperations() {
+		if operation.Kind == "backup" {
+			t.Fatalf("the waiting couple is let go: %+v", RunningOperations())
+		}
+	}
+	if forcedInFlight("immich", "offsite") || forcedInFlight("jellyfin", "offsite") {
+		t.Fatal("and no couple stays claimed")
+	}
+}
