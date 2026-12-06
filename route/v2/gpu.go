@@ -38,7 +38,8 @@ func gpuGivenApps(ctx echo.Context, host gpu.Host) *[]codegen.GPUApp {
 	gpuGiven.Lock()
 	defer gpuGiven.Unlock()
 	if gpuGiven.apps != nil && time.Since(gpuGiven.at) < gpuGivenKept {
-		return &gpuGiven.apps
+		apps := gpuGiven.apps // a copy: the answer is written after the lock is let go
+		return &apps
 	}
 
 	apps, err := listComposeApps(ctx)
