@@ -234,6 +234,15 @@ func putKeptBackFrom(dir string) error {
 	if err := json.Unmarshal(content, &list); err != nil {
 		return fmt.Errorf("read the list of kept files: %w", err)
 	}
+	if slices.ContainsFunc(list, func(e keptEntry) bool { return e.Path == moduleFichesDir() }) {
+		// the samples now there may be the backup's, also after a step that failed or was
+		// cut: only those of the list are this machine's
+		for _, sample := range moduleSamples() {
+			if err := os.Remove(sample); err != nil {
+				return err
+			}
+		}
+	}
 	for _, e := range list {
 		if err := os.RemoveAll(e.Path); err != nil {
 			return err

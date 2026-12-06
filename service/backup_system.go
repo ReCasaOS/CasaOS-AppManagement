@@ -565,13 +565,6 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			if operation.Target == etcCasaOS {
 				// the fiches the mirror left are the backup's: their names are all that is taken
 				report.Modules = moduleNamesIn(moduleFichesDir())
-				// the samples the mirror left are the backup's too: this machine's come back
-				// with its fiches
-				for _, sample := range moduleSamples() {
-					if err := os.Remove(sample); err != nil {
-						return fmt.Errorf("restoring %s: %w", operation.Source, err)
-					}
-				}
 			}
 			switch {
 			case operation.Source == rcloneConfigPath:

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"context"
 	stdjson "encoding/json"
 	"os"
@@ -308,4 +309,45 @@ func TestTheCopiesOfTheFichesAreFlushedWithoutTheOtherDisks(t *testing.T) {
 	moduleDirs(t)
 	assert.DeepEqual(t, keptSyncCommand(cloneKeptDir), []string{"sync"})
 	assert.DeepEqual(t, keptSyncCommand(moduleKeptDir), []string{"sync", "-f", moduleKeptDir, cloneEtcDir})
+}
+
+// halfMirror writes what a mirror writes, then fails.
+type halfMirror struct{ *fakeRestorer }
+
+func (h halfMirror) RestoreDirectory(ctx context.Context, destination, remotePath, hostPath string) error {
+	if err := h.fakeRestorer.RestoreDirectory(ctx, destination, remotePath, hostPath); err != nil {
+		return err
+	}
+
+	return errors.New("the link dropped")
+}
+
+// A box step that fails, or is cut, must not leave the backup's samples to be taken for this
+// machine's at the next try.
+func TestABoxRestoreThatFailsLeavesTheSamplesOfThisMachine(t *testing.T) {
+	moduleDirs(t)
+	writeSamples(t, map[string]string{"mcp.conf.sample": "A"})
+	restorer := boxBackupWith(t, nil, etcOperation)
+	restorer.onDir = func(string) {
+		writeSamples(t, map[string]string{"mcp.conf.sample": "B", "virt-management.conf.sample": "B"})
+	}
+
+	_, err := RestoreSystemBackup(context.Background(), halfMirror{restorer}, &fakeUnits{}, boxRestore)
+	assert.ErrorContains(t, err, "the link dropped")
+	assert.DeepEqual(t, samplesNow(t), map[string]string{"mcp.conf.sample": "A"})
+}
+
+func TestACutBoxRestoreLeavesTheSamplesOfThisMachineAtTheNextStart(t *testing.T) {
+	moduleDirs(t)
+	writeSamples(t, map[string]string{"mcp.conf.sample": "A"})
+	assert.NilError(t, keepAsideIn(moduleKeptDir, append([]string{moduleFichesDir()}, moduleSamples()...)))
+	// the mirror passed, then the power went
+	writeSamples(t, map[string]string{"mcp.conf.sample": "B", "virt-management.conf.sample": "B"})
+
+	assert.NilError(t, putKeptBackFrom(moduleKeptDir))
+	assert.DeepEqual(t, samplesNow(t), map[string]string{"mcp.conf.sample": "A"})
+
+	_, err := RestoreSystemBackup(context.Background(), boxBackupWith(t, nil, etcOperation), &fakeUnits{}, boxRestore)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, samplesNow(t), map[string]string{"mcp.conf.sample": "A"})
 }
