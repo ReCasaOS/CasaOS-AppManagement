@@ -362,3 +362,23 @@ func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[str
 	}
 	return states
 }
+
+// GPUAppHasCard reports whether a running container of a was given the GPU. Unlike GPUServiceStates
+// it hands Docker's error back: a list of the apps that have the card must not take a failure for a no.
+func GPUAppHasCard(ctx context.Context, a *ComposeApp, host gpu.Host) (bool, error) {
+	if !a.wantsGPU() {
+		return false, nil
+	}
+	containers, err := GPUInspectServices(ctx, a)
+	if err != nil {
+		return false, err
+	}
+	for name, svc := range a.Services {
+		for i := range containers[name] {
+			if gpuState(gpuWanted(svc), asksNVIDIAItself(svc), host, &containers[name][i]) == "active" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}

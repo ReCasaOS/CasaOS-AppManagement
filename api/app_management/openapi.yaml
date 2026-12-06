@@ -1025,9 +1025,13 @@ paths:
         own settings and retention. The optional body narrows them to one app, one
         destination or one pair; with no body every enabled schedule is selected.
         A forced run never counts as the schedule's own run: `last_run` does not move.
-        It answers as soon as the runs have started. A pair is refused, with the
-        reason, when its app has an operation in progress, when it is already
-        running, or when its schedule cannot be run.
+        It answers as soon as the runs are accepted. The pairs of one call copy one
+        after the other, and so do those of several calls: a call made while another
+        copies waits its turn, its pairs claimed and shown waiting in `GET /backup/running`.
+        While they wait their apps count as busy (an update, a clean-up or a verification of
+        those apps waits too), and a waiting pair cannot be stopped until its copy starts.
+        A pair is refused, with the reason, when its app has an operation in progress,
+        when it is already running, or when its schedule cannot be run.
         202 when at least one pair starts, 409 when none does (an operating system
         upgrade is open, or every pair was refused), 404 when no schedule matches.
       operationId: forceBackupSchedules
@@ -5169,7 +5173,7 @@ components:
       properties:
         vendor:
           type: string
-          description: intel, amd, nvidia or other.
+          description: intel, amd or nvidia. Display devices of other vendors (a server board's BMC chip, a VM's emulated screen) are not listed.
         name:
           type: string
         driver:
@@ -5222,6 +5226,23 @@ components:
           description: Present only when `app` is given, keyed by service name.
           additionalProperties:
             $ref: "#/components/schemas/GPUServiceState"
+        apps:
+          type: array
+          description: |
+            The apps with a running container that has the card, sorted by title. Present only
+            without `app`, and only when the apps and their containers could be read. Kept for 30 seconds.
+          items:
+            $ref: "#/components/schemas/GPUApp"
+
+    GPUApp:
+      type: object
+      required: [id, title]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+          description: The app's title in English, its id if it has none.
 
     UpdateChecks:
       type: object
