@@ -1,11 +1,13 @@
 package service
 
 import (
+	stdjson "encoding/json"
 	"errors"
 	"fmt"
 	iofs "io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -83,6 +85,11 @@ func systemExcludedReason(rel string) string {
 func systemClass(p string) string {
 	rel, under := strings.CutPrefix(path.Clean(p), path.Clean(systemDataRoot)+"/")
 	if !under {
+		// the one file outside the data folder that makes this box this box
+		if class, _ := cloneLeft(p); class != "" {
+			return class
+		}
+
 		return "config"
 	}
 	if class, _ := cloneLeft(path.Join(systemDataRoot, strings.SplitN(rel, "/", 2)[0])); class != "" {
@@ -156,6 +163,28 @@ func walkSize(p string, total *int64) {
 	}
 }
 
+// fleetDir holds the files the core writes about this box's fleet.
+var fleetDir = filepath.Join(constants.DefaultDataPath, "fleet")
+
+// onRelayNetwork is whether this box is on a relay's private network: its fleet file, or
+// the one of a member, names a relay. A file that cannot be read says no.
+func onRelayNetwork() bool {
+	for _, name := range []string{"relay.json", "member.json"} {
+		raw, err := os.ReadFile(filepath.Join(fleetDir, name))
+		if err != nil {
+			continue
+		}
+		var f struct {
+			Relay string `json:"relay"`
+		}
+		if stdjson.Unmarshal(raw, &f) == nil && f.Relay != "" {
+			return true
+		}
+	}
+
+	return false
+}
+
 // systemLegacyEntries is the fixed list, as entries, absent ones skipped.
 func systemLegacyEntries(exists func(string) bool) []BackupEntry {
 	paths := systemBackupPaths()
@@ -177,6 +206,11 @@ func systemLegacyEntries(exists func(string) bool) []BackupEntry {
 // is missing from the backup.
 func SystemBackupInventory(fs systemFS) ([]BackupEntry, error) {
 	entries := systemLegacyEntries(fs.Exists)
+	for i := range entries {
+		if entries[i].Path == tailscaleStatePath && entries[i].Skip == "" && !onRelayNetwork() {
+			entries[i].Skip = "this Tailscale is not a fleet's"
+		}
+	}
 	have := map[string]bool{}
 	for _, e := range entries {
 		have[path.Clean(e.Path)] = true

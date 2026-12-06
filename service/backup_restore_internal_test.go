@@ -4,6 +4,7 @@ import (
 	"context"
 	stdjson "encoding/json"
 	"errors"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -51,6 +52,15 @@ func (f *fakeRestorer) RestoreFile(_ context.Context, _, remotePath, hostPath st
 		return errors.New("destination refused it")
 	}
 	f.restored = append(f.restored, restoredCall{"file", remotePath, hostPath})
+	// Tailscale's state is fetched beside its target: what lands there is the backup's file
+	if strings.Contains(hostPath, "/.restored-") {
+		// readable by everyone, the way a destination that keeps no modes writes it
+		if err := os.WriteFile(hostPath, []byte(`{"node":"backup"}`), 0o644); err != nil {
+			return err
+		}
+
+		return os.Chmod(hostPath, 0o644)
+	}
 
 	return nil
 }

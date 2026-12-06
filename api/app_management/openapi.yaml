@@ -1848,6 +1848,7 @@ paths:
         204 when there is none. In the report, `planned_pauses` says what closing would switch off.
         The job carries its `mode` (`rebuild` or `clone`; absent means `rebuild`) and, for each app, `data`
         (absent means false). A paused entry's `kind` is `sync`, `backup` or `verification`.
+        The job may carry `box_notes`, sentences about what the box's restore brought back and needs a look.
       operationId: getRebuild
       tags:
         - Backup methods

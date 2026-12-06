@@ -209,3 +209,28 @@ func TestCloneRestoreNeverStartsStorageWhenPutBackFails(t *testing.T) {
 	assert.Error(t, err)
 	assert.ElementsMatch(t, []string{"casaos-user-service", "casaos"}, units.started)
 }
+
+func TestRebuildKeepsTheNotesOfTheBox(t *testing.T) {
+	f := newRebuildFixture(t)
+	notes := []string{"the relay's place came back, but the box is not on it"}
+	wasBox := rebuildRestoreBox
+	rebuildRestoreBox = func(ctx context.Context, r BackupRestorer, u unitControl, opts SystemRestoreOptions) (RestoreReport, error) {
+		report, err := wasBox(ctx, r, u, opts)
+		report.Notes = notes
+
+		return report, err
+	}
+	f.boxErr = errors.New("cut")
+	require.NoError(t, f.start())
+	require.Equal(t, RebuildPhaseFailed, f.job().Phase)
+	assert.Equal(t, notes, f.job().BoxNotes, "kept when the box step fails")
+
+	notes = nil
+	require.NoError(t, f.Resume())
+	assert.Empty(t, f.job().BoxNotes, "replaced at each pass")
+
+	notes, f.boxErr = []string{"look at this"}, nil
+	require.NoError(t, f.Resume())
+	assert.Equal(t, RebuildPhaseReport, f.job().Phase)
+	assert.Equal(t, []string{"look at this"}, f.job().BoxNotes, "kept when it succeeds")
+}

@@ -25,6 +25,15 @@ func logInTempDir(t *testing.T) {
 	wasTighten := tightenRestored
 	tightenRestored = func(string) error { return nil }
 	t.Cleanup(func() { tightenRestored = wasTighten })
+
+	// nor does it read the fleet files of the host
+	wasFleet := fleetDir
+	fleetDir = t.TempDir()
+	t.Cleanup(func() { fleetDir = wasFleet })
+
+	// nor does it write Tailscale's state where the host keeps it
+	tailscaleStateAt(t, filepath.Join(t.TempDir(), "tailscaled.state"))
+	tailscaleAnswers(t, "Running", true)
 }
 
 func run(app string, when time.Time, failure string) BackupRunRecord {

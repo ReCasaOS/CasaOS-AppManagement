@@ -126,6 +126,8 @@ type RestoreReport struct {
 	// Installed is true when the app was not installed and has been, from the
 	// backup's own compose file.
 	Installed bool
+	// Notes are sentences for the owner about what came back and needs a look
+	Notes []string
 }
 
 var (
