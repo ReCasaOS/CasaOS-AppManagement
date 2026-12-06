@@ -28,6 +28,8 @@ type rebuildFixture struct {
 	reinstall map[string]bool
 	// token is what the destination in use must carry when an app is restored
 	token string
+	// modules are the names the box restore says the backup had
+	modules []string
 }
 
 const restoredConf = "[casaos-backup-nas]\ntype = drive\ntoken = stale\n"
@@ -61,7 +63,7 @@ func newRebuildFixture(t *testing.T) *rebuildFixture {
 		// the box restore puts the old box's configuration over this one
 		require.NoError(t, os.WriteFile(f.conf, []byte(restoredConf), 0o600))
 
-		return RestoreReport{}, f.boxErr
+		return RestoreReport{Modules: f.modules}, f.boxErr
 	}
 	rebuildRestoreApp = func(_ context.Context, installed *ComposeApp, _ backupDocker, _ BackupRestorer, _ RestoreInstaller, opts RestoreOptions) (RestoreReport, error) {
 		conf, err := os.ReadFile(f.conf)

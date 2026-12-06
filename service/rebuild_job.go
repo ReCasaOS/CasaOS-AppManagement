@@ -82,6 +82,8 @@ type Rebuild struct {
 	Shared []string `json:"shared,omitempty"`
 	// BoxNotes are what the box's restore says came back and needs a look; each pass replaces them.
 	BoxNotes  []string  `json:"box_notes,omitempty"`
+	// Modules are the modules the backup of the box had, installed again after the apps.
+	Modules []RebuildModule `json:"modules,omitempty"`
 	Abort     bool      `json:"abort,omitempty"`
 	StartedAt time.Time `json:"started_at"`
 }

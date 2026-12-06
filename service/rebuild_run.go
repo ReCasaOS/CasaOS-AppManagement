@@ -37,13 +37,15 @@ type Rebuilder struct {
 	Ready func() error
 	// Installed is the apps this box runs now.
 	Installed func(context.Context) (map[string]*ComposeApp, error)
+	// Modules runs the core's module assistant; nil installs no module.
+	Modules moduleAssistant
 }
 
 // NewRebuilder is the Rebuilder of this box.
 func NewRebuilder(restorer rebuildRestorer, docker backupDocker, install RestoreInstaller, installed func(context.Context) (map[string]*ComposeApp, error)) Rebuilder {
 	return Rebuilder{
 		Restorer: restorer, Units: Systemd(), Docker: docker, Install: install,
-		RcloneConf: rcloneConfigPath, Installed: installed,
+		RcloneConf: rcloneConfigPath, Installed: installed, Modules: SystemdModules(),
 		Ready: func() error {
 			_, err := rclone.NewClient().Destinations()
 
@@ -180,6 +182,7 @@ func (r Rebuilder) Resume() error {
 			job.Phase = RebuildPhaseBox
 		}
 		job.Abort, job.Error = false, ""
+		resumeModules(job.Modules)
 		var again []RebuildApp
 		for i, app := range job.Apps {
 			switch app.State {
@@ -423,6 +426,11 @@ func (r Rebuilder) runSteps(ctx context.Context) error {
 		}
 	}
 
+	// after the apps: the packages of a module can be slow to come
+	if err := r.restoreModules(ctx); err != nil {
+		return err
+	}
+
 	_, err = updateRebuild(func(job *Rebuild) error {
 		for i := range job.Apps {
 			if job.Abort && job.Apps[i].State == RebuildAppTodo {
@@ -455,6 +463,7 @@ func (r Rebuilder) restoreBox(ctx context.Context, job *Rebuild) error {
 	// the notes of this pass replace those of the last, whether the box came back or not
 	_, noteErr := updateRebuild(func(job *Rebuild) error {
 		job.BoxNotes = report.Notes
+		job.Modules = mergeModules(job.Modules, report.Modules)
 
 		return nil
 	})

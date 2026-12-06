@@ -16,11 +16,7 @@ import (
 func moduleDirs(t *testing.T) {
 	t.Helper()
 	logInTempDir(t)
-	etc, kept, clone := cloneEtcDir, moduleKeptDir, cloneKeptDir
-	root := t.TempDir()
-	cloneEtcDir, moduleKeptDir, cloneKeptDir = filepath.Join(root, "etc"), filepath.Join(root, "modules-kept"), filepath.Join(root, "clone-kept")
-	assert.NilError(t, os.MkdirAll(cloneEtcDir, 0o755))
-	t.Cleanup(func() { cloneEtcDir, moduleKeptDir, cloneKeptDir = etc, kept, clone })
+	moduleDirsOnly(t)
 }
 
 func writeFiches(t *testing.T, fiches map[string]string) {
@@ -221,4 +217,14 @@ func TestACloneLeavesTheMCPTokens(t *testing.T) {
 	assert.Equal(t, class, "identity")
 	assert.Equal(t, reason, "the MCP tokens of the other box's accounts")
 	assert.Equal(t, systemClass(mcpTokensPath), "identity")
+}
+
+// moduleDirsOnly is moduleDirs for a test that has already put the log and the data folder away.
+func moduleDirsOnly(t *testing.T) {
+	t.Helper()
+	etc, kept, clone := cloneEtcDir, moduleKeptDir, cloneKeptDir
+	root := t.TempDir()
+	cloneEtcDir, moduleKeptDir, cloneKeptDir = filepath.Join(root, "etc"), filepath.Join(root, "modules-kept"), filepath.Join(root, "clone-kept")
+	assert.NilError(t, os.MkdirAll(cloneEtcDir, 0o755))
+	t.Cleanup(func() { cloneEtcDir, moduleKeptDir, cloneKeptDir = etc, kept, clone })
 }
