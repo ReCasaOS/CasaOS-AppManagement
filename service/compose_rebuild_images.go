@@ -1,0 +1,323 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"github.com/compose-spec/compose-go/v2/types"
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/distribution/reference"
+	"github.com/docker/cli/cli/command"
+	"github.com/docker/cli/cli/flags"
+	"github.com/docker/compose/v5/cmd/display"
+	"github.com/docker/compose/v5/pkg/api"
+	"github.com/docker/compose/v5/pkg/compose"
+	"github.com/moby/moby/client"
+	"go.uber.org/zap"
+)
+
+// An app whose images come from a build section is left out of every update (see
+// pulledServiceNames): no registry holds them. A rebuild is its update: the sources that
+// are on the box are built again, on base images pulled afresh, and the containers are
+// recreated on the result. It fetches no new source; a git app has its own deployments.
+
+var (
+	ErrRebuildNothingBuilt = errors.New("no image of this app is built on this box: there is nothing to rebuild")
+	ErrRebuildGitApp       = errors.New("this app is deployed from a git repository: deploy it from its Repository tab")
+)
+
+// ErrRebuildNoSources is a build context that is not a folder of this box.
+type ErrRebuildNoSources struct{ Service, Context string }
+
+func (e ErrRebuildNoSources) Error() string {
+	return fmt.Sprintf("the sources of service `%s` are not on this box: `%s` is not a folder", e.Service, e.Context)
+}
+
+// rebuildLogTail is how much of the end of a build's output goes in the error the card shows.
+const rebuildLogTail = 2000
+
+// rebuildRuntime is what a rebuild needs of Docker. An interface, so a test can read back
+// what was asked.
+type rebuildRuntime interface {
+	// Build builds services of project under the image names project gives them, pulling their base images.
+	Build(ctx context.Context, project *types.Project, services []string, out io.Writer) error
+	// ImageID is the image ref points at, "" when there is none.
+	ImageID(ctx context.Context, ref string) (string, error)
+	Tag(ctx context.Context, source, target string) error
+	// Untag removes the name alone: the image stays while anything else names or runs it.
+	Untag(ctx context.Context, ref string) error
+}
+
+var rebuildDocker rebuildRuntime = composeRebuildRuntime{}
+
+// BuiltHere says whether a rebuild is this app's update: a service has a build section,
+// and no git repository deploys the app.
+func BuiltHere(a *ComposeApp) bool {
+	return len(builtServiceNames(a.Services)) > 0 && !isGitApp(a.Name)
+}
+
+func isGitApp(app string) bool {
+	_, err := loadGitApp(app)
+	return err == nil
+}
+
+// RebuildImagesRefusal is why the app cannot be rebuilt, nil when it can. Nothing is touched
+// before it answers.
+func (a *ComposeApp) RebuildImagesRefusal() error {
+	if isGitApp(a.Name) {
+		return ErrRebuildGitApp
+	}
+
+	built := builtServiceNames(a.Services)
+	if len(built) == 0 {
+		return ErrRebuildNothingBuilt
+	}
+
+	for _, name := range built {
+		buildContext := a.Services[name].Build.Context
+		// a repository or an archive is compose's to fetch
+		if strings.Contains(buildContext, "://") || strings.HasPrefix(buildContext, "git@") {
+			continue
+		}
+		dir := buildContext
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(a.WorkingDir, dir)
+		}
+		// an app installed from the dashboard keeps its compose file alone in its folder
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return ErrRebuildNoSources{Service: name, Context: dir}
+		}
+	}
+
+	return nil
+}
+
+// RebuildImages starts the rebuild and returns: its outcome is the app:update-* events, which
+// carry the properties of ctx.
+func (a *ComposeApp) RebuildImages(ctx context.Context) error {
+	end, err := Begin(a.Name, "update")
+	if err != nil {
+		return err
+	}
+
+	if err := a.RebuildImagesRefusal(); err != nil {
+		end()
+		return err
+	}
+
+	service, dockerClient, err := applyDocker()
+	if err != nil {
+		end()
+		return err
+	}
+
+	common.SetProperties(ctx, map[string]string{common.PropertyTypeAppName.Name: a.Name})
+
+	go func() {
+		defer end()
+		defer dockerClient.Close()
+
+		go publishEvent(ctx, common.EventTypeAppUpdateBegin, nil)
+		defer publishEvent(ctx, common.EventTypeAppUpdateEnd, nil)
+
+		before := mainImage(a)
+		out := &tailWriter{keep: rebuildLogTail}
+		if err := a.rebuildImages(ctx, rebuildDocker, service, io.MultiWriter(out, os.Stderr)); err != nil {
+			logger.Error("failed to rebuild compose app", zap.Error(err), zap.String("name", a.Name))
+
+			message := err.Error()
+			if tail := strings.TrimSpace(out.String()); tail != "" {
+				message += "\n" + tail
+			}
+			go publishEvent(ctx, common.EventTypeAppUpdateError, map[string]string{
+				common.PropertyTypeMessage.Name: message,
+			})
+			return
+		}
+		RecordAppEvent(a.Name, "rebuilt", before, mainImage(a), "")
+	}()
+
+	return nil
+}
+
+// rebuildImages builds, swaps the images in, and recreates the containers. A build that fails
+// leaves the app as it runs; containers that will not start get the previous images back.
+func (a *ComposeApp) rebuildImages(ctx context.Context, docker rebuildRuntime, compose composeCreateStarter, out io.Writer) error {
+	// the build runs under a provisional tag, never under the name the running app uses:
+	// a build that fails half-way leaves that name where it was
+	project := types.Project(*a)
+	project.Services = maps.Clone(a.Services)
+
+	built := builtServiceNames(a.Services)
+	fresh := map[string]string{} // image name the app uses -> provisional tag
+	targets := []string{}        // in service order
+	for _, name := range built {
+		service := project.Services[name]
+		target := api.GetImageNameOrDefault(service, a.Name)
+		tag, err := rebuildTag(target, "new")
+		if err != nil {
+			return err
+		}
+		if _, seen := fresh[target]; !seen {
+			targets = append(targets, target)
+		}
+		fresh[target] = tag
+		service.Image = tag
+		project.Services[name] = service
+	}
+
+	if err := docker.Build(ctx, &project, built, out); err != nil {
+		return err
+	}
+
+	previous := map[string]string{} // image name -> the tag its previous image is kept under
+	defer func() {
+		for _, target := range targets {
+			_ = docker.Untag(ctx, fresh[target])
+			if tag, kept := previous[target]; kept {
+				_ = docker.Untag(ctx, tag)
+			}
+		}
+	}()
+	putBack := func() {
+		for target, tag := range previous {
+			if err := docker.Tag(ctx, tag, target); err != nil {
+				logger.Error("failed to put the previous image back", zap.Error(err), zap.String("image", target))
+			}
+		}
+	}
+
+	for _, target := range targets {
+		id, err := docker.ImageID(ctx, target)
+		if err != nil {
+			putBack()
+			return err
+		}
+		if id != "" {
+			tag, err := rebuildTag(target, "previous")
+			if err == nil {
+				err = docker.Tag(ctx, id, tag)
+			}
+			if err != nil {
+				putBack()
+				return err
+			}
+			previous[target] = tag
+		}
+		if err := docker.Tag(ctx, fresh[target], target); err != nil {
+			putBack()
+			return err
+		}
+	}
+
+	err := a.up(ctx, compose, false)
+	if err != nil && len(previous) > 0 {
+		putBack()
+		if again := a.up(ctx, compose, false); again != nil {
+			logger.Error("failed to start the app again on its previous images", zap.Error(again), zap.String("name", a.Name))
+		}
+	}
+
+	return err
+}
+
+// rebuildTag is where a rebuild keeps an image aside: the repository of the name compose
+// uses, tagged casaos-rebuild- and suffix.
+func rebuildTag(image, suffix string) (string, error) {
+	named, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return "", err
+	}
+
+	return reference.FamiliarName(named) + ":casaos-rebuild-" + suffix, nil
+}
+
+// tailWriter keeps the last keep bytes written to it.
+type tailWriter struct {
+	keep int
+	buf  bytes.Buffer
+}
+
+func (w *tailWriter) Write(p []byte) (int, error) {
+	w.buf.Write(p)
+	if extra := w.buf.Len() - w.keep; extra > 0 {
+		w.buf.Next(extra)
+	}
+
+	return len(p), nil
+}
+
+func (w *tailWriter) String() string { return w.buf.String() }
+
+type composeRebuildRuntime struct{}
+
+func (composeRebuildRuntime) Build(ctx context.Context, project *types.Project, services []string, out io.Writer) error {
+	// the build log goes where the caller says, as a git app's does (git_runtime.go)
+	dockerCli, err := command.NewDockerCli(command.WithOutputStream(out), command.WithErrorStream(out))
+	if err != nil {
+		return err
+	}
+	if err := dockerCli.Initialize(&flags.ClientOptions{}); err != nil {
+		return err
+	}
+	defer dockerCli.Client().Close()
+
+	backend, err := compose.NewComposeService(dockerCli, compose.WithEventProcessor(display.Plain(out)))
+	if err != nil {
+		return err
+	}
+
+	return backend.Build(ctx, project, api.BuildOptions{Services: services, Pull: true, Progress: "plain", Out: out})
+}
+
+func (composeRebuildRuntime) ImageID(ctx context.Context, ref string) (string, error) {
+	_, dockerClient, err := apiService()
+	if err != nil {
+		return "", err
+	}
+	defer dockerClient.Close()
+
+	inspected, err := dockerClient.ImageInspect(ctx, ref)
+	if cerrdefs.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	return inspected.ID, nil
+}
+
+func (composeRebuildRuntime) Tag(ctx context.Context, source, target string) error {
+	_, dockerClient, err := apiService()
+	if err != nil {
+		return err
+	}
+	defer dockerClient.Close()
+
+	_, err = dockerClient.ImageTag(ctx, client.ImageTagOptions{Source: source, Target: target})
+
+	return err
+}
+
+func (composeRebuildRuntime) Untag(ctx context.Context, ref string) error {
+	_, dockerClient, err := apiService()
+	if err != nil {
+		return err
+	}
+	defer dockerClient.Close()
+
+	// by name, without force: a name is removed, and the image only when nothing else holds it
+	_, err = dockerClient.ImageRemove(ctx, ref, client.ImageRemoveOptions{})
+
+	return err
+}

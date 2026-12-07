@@ -957,6 +957,34 @@ paths:
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
+  /compose/{id}/rebuild:
+    post:
+      summary: Rebuild the images of a compose app built on this box
+      description: |
+        For an app whose services have a `build` section: no registry holds its images, so
+        no update reaches it. Builds them again from the sources on the box, on base images
+        pulled afresh, then recreates the containers. It fetches no new source.
+
+        Answers at once; the outcome is the `app:update-*` events, which carry every query
+        parameter of this request as a property. A build that fails leaves the app as it
+        runs; containers that will not start get the previous images back.
+      operationId: rebuildComposeApp
+      tags:
+        - Compose methods
+      parameters:
+        - $ref: "#/components/parameters/ComposeAppID"
+      responses:
+        "200":
+          $ref: "#/components/responses/ComposeAppUpdateOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/ResponseConflict"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
   /compose/{id}/containers:
     get:
       summary: Get the list of containers of a compose app
@@ -7721,6 +7749,12 @@ components:
       properties:
         git:
           $ref: "#/components/schemas/GitAppGrid"
+        built:
+          description: |
+            Set when a service of the app has a `build` section and no git repository
+            deploys it: its update is a rebuild (`POST /compose/{id}/rebuild`).
+          type: boolean
+          example: true
         update_available:
           description: |
             Whether something newer than what this app runs is available.

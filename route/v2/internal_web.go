@@ -213,6 +213,9 @@ func WebAppGridItemAdapterV2(composeAppWithStoreInfo *codegen.ComposeAppWithStor
 		// from the git app's state file alone, absent for any other app
 		Git: service.GitAppGrid(composeApp.Name),
 
+		// its update is a rebuild: no registry holds its images
+		Built: builtHere(composeApp),
+
 		// from the last daily read of the registries' tags, absent when there is none
 		NewerTags: newerTagsOf(composeApp),
 	}
@@ -362,4 +365,13 @@ func newerTagsOf(app *service.ComposeApp) *[]codegen.NewerTag {
 	}
 
 	return nil
+}
+
+// builtHere is set for an app a rebuild updates, absent for any other.
+func builtHere(composeApp *service.ComposeApp) *bool {
+	if !service.BuiltHere(composeApp) {
+		return nil
+	}
+
+	return utils.Ptr(true)
 }

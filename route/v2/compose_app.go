@@ -630,6 +630,34 @@ func (a *AppManagement) UpdateComposeApp(ctx echo.Context, id codegen.ComposeApp
 	})
 }
 
+// RebuildComposeApp is the update of an app whose images are built on this box.
+func (a *AppManagement) RebuildComposeApp(ctx echo.Context, id codegen.ComposeAppID) error {
+	composeApp, err := installedComposeApp(ctx, id)
+	if composeApp == nil {
+		return err
+	}
+
+	backgroundCtx := common.WithProperties(context.Background(), PropertiesFromQueryParams(ctx))
+
+	if err := composeApp.RebuildImages(backgroundCtx); err != nil {
+		logger.Info("the images of a compose app are not rebuilt", zap.Error(err), zap.String("appID", id))
+		return rebuildRefused(ctx, err)
+	}
+
+	message := fmt.Sprintf("the images of compose app `%s` are being rebuilt asynchronously", id)
+	return ctx.JSON(http.StatusOK, codegen.ComposeAppUpdateOK{Message: &message})
+}
+
+// rebuildRefused answers a rebuild that did not start: what the app itself rules out is a bad request.
+func rebuildRefused(ctx echo.Context, err error) error {
+	if errors.Is(err, service.ErrRebuildNothingBuilt) || errors.Is(err, service.ErrRebuildGitApp) || errors.As(err, new(service.ErrRebuildNoSources)) {
+		message := err.Error()
+		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
+	}
+
+	return conflictOrServerError(ctx, err)
+}
+
 func (a *AppManagement) SetComposeAppStatus(ctx echo.Context, id codegen.ComposeAppID) error {
 	if id == "" {
 		message := ErrComposeAppIDNotProvided.Error()
