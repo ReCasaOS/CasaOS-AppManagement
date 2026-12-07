@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/docker/compose/v5/pkg/api"
 )
 
 // fakeRebuild stands in for Docker: it notes what a rebuild asked of it, in order.
@@ -19,6 +22,8 @@ type fakeRebuild struct {
 	here     map[string]string // image reference -> id, for the images that exist
 	calls    []string
 	built    *types.Project
+	// what the app's containers are once settled, by service: each read takes the next one, the last one stays
+	settled []map[string][]api.ContainerSummary
 }
 
 func (f *fakeRebuild) Build(_ context.Context, project *types.Project, _ []string, _ io.Writer) error {
@@ -52,6 +57,20 @@ func rebuildOf(t *testing.T, app *ComposeApp, docker *fakeRebuild, compose *fake
 	t.Helper()
 	logger.LogInitConsoleOnly()
 	setUpWaitTimeout(t, shortestUpWaitTimeout)
+	settle, containers := gitSettleDelay, rebuiltContainers
+	t.Cleanup(func() { gitSettleDelay, rebuiltContainers = settle, containers })
+	gitSettleDelay = 0
+	rebuiltContainers = func(context.Context, *ComposeApp) (map[string][]api.ContainerSummary, error) {
+		if len(docker.settled) == 0 {
+			return nil, nil
+		}
+		now := docker.settled[0]
+		if len(docker.settled) > 1 {
+			docker.settled = docker.settled[1:]
+		}
+
+		return now, nil
+	}
 
 	err := app.rebuildImages(context.Background(), docker, compose, io.Discard)
 
@@ -67,7 +86,7 @@ func TestAFailedBuildTouchesNothing(t *testing.T) {
 	if !errors.Is(err, failed) {
 		t.Fatalf("the build's error is the answer, got %v", err)
 	}
-	if !reflect.DeepEqual(calls, []string{"build"}) {
+	if !reflect.DeepEqual(calls, []string{"build", "untag jarvis-hermes:casaos-rebuild-new"}) {
 		t.Fatalf("a failed build must tag nothing and recreate nothing, got %v", calls)
 	}
 }
@@ -114,6 +133,68 @@ func TestARebuildThatWillNotStartPutsTheOldImageBack(t *testing.T) {
 	}
 	if len(compose.creates) != 2 {
 		t.Fatalf("the old image must be brought up again, got %d creates", len(compose.creates))
+	}
+}
+
+// compose's own wait sees a container in a restart loop as running: the app is judged
+// once settled, before the previous image loses its last name.
+func TestARebuildThatCrashLoopsPutsTheOldImageBack(t *testing.T) {
+	docker := &fakeRebuild{
+		here:    map[string]string{"jarvis-hermes:latest": "sha256:old"},
+		settled: []map[string][]api.ContainerSummary{{"hermes": {{Name: "hermes", State: "restarting"}}}},
+	}
+	compose := &fakeCompose{}
+
+	_, err := rebuildOf(t, builtApp(), docker, compose)
+
+	if err == nil {
+		t.Fatal("a built service that restarts in a loop is a failed rebuild")
+	}
+	if docker.calls[3] != "tag jarvis-hermes:casaos-rebuild-previous jarvis-hermes:latest" || len(compose.creates) != 2 {
+		t.Fatalf("the old image must be put back and brought up, got %v and %d creates", docker.calls, len(compose.creates))
+	}
+}
+
+// An app with a one-shot container never satisfies compose's wait. Its rebuild worked.
+func TestARebuildWhoseStartIsOnlyNotConfirmedIsKept(t *testing.T) {
+	docker := &fakeRebuild{here: map[string]string{"jarvis-hermes:latest": "sha256:old"}}
+	compose := &fakeCompose{startBlocks: true}
+
+	_, err := rebuildOf(t, builtApp(), docker, compose)
+	if err != nil {
+		t.Fatalf("a start that only ran out of time is no failed rebuild, got %v", err)
+	}
+	if len(compose.creates) != 1 {
+		t.Fatalf("nothing is rolled back, got %d creates", len(compose.creates))
+	}
+}
+
+// A build of several services that fails half-way has tagged some of them already.
+func TestAFailedBuildLeavesNoProvisionalTag(t *testing.T) {
+	calls, _ := rebuildOf(t, builtApp(), &fakeRebuild{buildErr: errors.New("half-way")}, &fakeCompose{})
+
+	if !reflect.DeepEqual(calls, []string{"build", "untag jarvis-hermes:casaos-rebuild-new"}) {
+		t.Fatalf("got %v", calls)
+	}
+}
+
+// compose writes a build's progress and its output from two goroutines.
+func TestTheLogTailTakesWritersAtOnce(t *testing.T) {
+	tail := &tailWriter{keep: 8}
+	var writers sync.WaitGroup
+	for range 4 {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			for range 200 {
+				_, _ = tail.Write([]byte("abcdefghij"))
+			}
+		}()
+	}
+	writers.Wait()
+
+	if got := tail.String(); len(got) != 8 {
+		t.Fatalf("the tail keeps its last 8 bytes, got %q", got)
 	}
 }
 
@@ -197,9 +278,24 @@ func TestWhatARebuildRefuses(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 
+	// the folder of an app installed from the dashboard: there, with no Dockerfile in it
+	app.Services["hermes"] = types.ServiceConfig{Name: "hermes", Build: &types.BuildConfig{Context: t.TempDir()}}
+	if err := app.RebuildImagesRefusal(); !errors.As(err, &noSources) {
+		t.Fatalf("a folder without its Dockerfile is no source, got %v", err)
+	}
+	app.Services["hermes"] = types.ServiceConfig{Name: "hermes", Build: &types.BuildConfig{Context: t.TempDir(), DockerfileInline: "FROM busybox"}}
+	if err := app.RebuildImagesRefusal(); err != nil {
+		t.Fatalf("a Dockerfile written in the compose file needs none on disk, got %v", err)
+	}
+
 	app.Services["hermes"] = types.ServiceConfig{Name: "hermes", Build: &types.BuildConfig{Context: dir}}
 	if err := app.RebuildImagesRefusal(); err != nil {
 		t.Fatalf("sources that are here can be rebuilt, got %v", err)
+	}
+
+	app.Services["hermes"] = types.ServiceConfig{Name: "hermes", Image: "jarvis@sha256:" + strings.Repeat("a", 64), Build: &types.BuildConfig{Context: dir}}
+	if err := app.RebuildImagesRefusal(); !errors.Is(err, ErrRebuildPinnedImage) {
+		t.Fatalf("a digest cannot be rebuilt, got %v", err)
 	}
 
 	// compose also builds from a repository or an archive it fetches itself

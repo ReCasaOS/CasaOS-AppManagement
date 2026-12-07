@@ -650,7 +650,7 @@ func (a *AppManagement) RebuildComposeApp(ctx echo.Context, id codegen.ComposeAp
 
 // rebuildRefused answers a rebuild that did not start: what the app itself rules out is a bad request.
 func rebuildRefused(ctx echo.Context, err error) error {
-	if errors.Is(err, service.ErrRebuildNothingBuilt) || errors.Is(err, service.ErrRebuildGitApp) || errors.As(err, new(service.ErrRebuildNoSources)) {
+	if errors.Is(err, service.ErrRebuildNothingBuilt) || errors.Is(err, service.ErrRebuildGitApp) || errors.Is(err, service.ErrRebuildPinnedImage) || errors.As(err, new(service.ErrRebuildNoSources)) {
 		message := err.Error()
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 	}

@@ -26,6 +26,7 @@ func TestARebuildRefusedIsABadRequest(t *testing.T) {
 
 	assert.Equal(t, answer(service.ErrRebuildNothingBuilt), http.StatusBadRequest)
 	assert.Equal(t, answer(service.ErrRebuildGitApp), http.StatusBadRequest)
+	assert.Equal(t, answer(service.ErrRebuildPinnedImage), http.StatusBadRequest)
 	assert.Equal(t, answer(service.ErrRebuildNoSources{Service: "hermes", Context: "/var/lib/casaos/apps/jarvis"}), http.StatusBadRequest)
 	assert.Equal(t, answer(service.ErrAppBusy{App: "jarvis", Running: "update"}), http.StatusConflict)
 	assert.Equal(t, answer(errors.New("the daemon is gone")), http.StatusInternalServerError)

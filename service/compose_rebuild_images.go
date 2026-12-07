@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -33,13 +35,14 @@ import (
 var (
 	ErrRebuildNothingBuilt = errors.New("no image of this app is built on this box: there is nothing to rebuild")
 	ErrRebuildGitApp       = errors.New("this app is deployed from a git repository: deploy it from its Repository tab")
+	ErrRebuildPinnedImage  = errors.New("a built service names its image by digest, which a build cannot replace")
 )
 
 // ErrRebuildNoSources is a build context that is not a folder of this box.
 type ErrRebuildNoSources struct{ Service, Context string }
 
 func (e ErrRebuildNoSources) Error() string {
-	return fmt.Sprintf("the sources of service `%s` are not on this box: `%s` is not a folder", e.Service, e.Context)
+	return fmt.Sprintf("the sources of service `%s` are not on this box: `%s` is not a folder with its Dockerfile", e.Service, e.Context)
 }
 
 // rebuildLogTail is how much of the end of a build's output goes in the error the card shows.
@@ -83,7 +86,15 @@ func (a *ComposeApp) RebuildImagesRefusal() error {
 	}
 
 	for _, name := range built {
-		buildContext := a.Services[name].Build.Context
+		// refused now rather than after a whole build: Docker tags no image under a digest
+		if named, err := reference.ParseNormalizedNamed(a.Services[name].Image); err == nil {
+			if _, pinned := named.(reference.Digested); pinned {
+				return ErrRebuildPinnedImage
+			}
+		}
+
+		build := a.Services[name].Build
+		buildContext := build.Context
 		// a repository or an archive is compose's to fetch
 		if strings.Contains(buildContext, "://") || strings.HasPrefix(buildContext, "git@") {
 			continue
@@ -92,8 +103,22 @@ func (a *ComposeApp) RebuildImagesRefusal() error {
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(a.WorkingDir, dir)
 		}
-		// an app installed from the dashboard keeps its compose file alone in its folder
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return ErrRebuildNoSources{Service: name, Context: dir}
+		}
+		// an app installed from the dashboard keeps its compose file alone in its folder:
+		// the folder is there, the Dockerfile is not
+		if build.DockerfileInline != "" {
+			continue
+		}
+		dockerfile := build.Dockerfile
+		if dockerfile == "" {
+			dockerfile = "Dockerfile"
+		}
+		if !filepath.IsAbs(dockerfile) {
+			dockerfile = filepath.Join(dir, dockerfile)
+		}
+		if info, err := os.Stat(dockerfile); err != nil || info.IsDir() {
 			return ErrRebuildNoSources{Service: name, Context: dir}
 		}
 	}
@@ -145,7 +170,7 @@ func (a *ComposeApp) RebuildImages(ctx context.Context) error {
 		}
 		// what the dashboard reloads the grid on, as after any update that replaced what the app runs
 		common.SetProperties(ctx, map[string]string{common.PropertyTypeAppUpdated.Name: "true"})
-		RecordAppEvent(a.Name, "rebuilt", before, mainImage(a), "")
+		RecordAppEvent(a.Name, "updated", before, mainImage(a), "images rebuilt on this box")
 	}()
 
 	return nil
@@ -177,10 +202,6 @@ func (a *ComposeApp) rebuildImages(ctx context.Context, docker rebuildRuntime, c
 		project.Services[name] = service
 	}
 
-	if err := docker.Build(ctx, &project, built, out); err != nil {
-		return err
-	}
-
 	previous := map[string]string{} // image name -> the tag its previous image is kept under
 	defer func() {
 		for _, target := range targets {
@@ -190,6 +211,10 @@ func (a *ComposeApp) rebuildImages(ctx context.Context, docker rebuildRuntime, c
 			}
 		}
 	}()
+	if err := docker.Build(ctx, &project, built, out); err != nil {
+		return err
+	}
+
 	putBack := func() {
 		for target, tag := range previous {
 			if err := docker.Tag(ctx, tag, target); err != nil {
@@ -221,15 +246,44 @@ func (a *ComposeApp) rebuildImages(ctx context.Context, docker rebuildRuntime, c
 		}
 	}
 
-	err := a.up(ctx, compose, false)
+	err := a.startRebuilt(ctx, compose)
 	if err != nil && len(previous) > 0 {
 		putBack()
-		if again := a.up(ctx, compose, false); again != nil {
+		if again := a.upWithCheckRequire(ctx, compose, false); again != nil {
 			logger.Error("failed to start the app again on its previous images", zap.Error(again), zap.String("name", a.Name))
 		}
 	}
 
 	return err
+}
+
+// rebuiltContainers is the app's containers by service, a variable so a test gives its own.
+var rebuiltContainers = func(ctx context.Context, a *ComposeApp) (map[string][]api.ContainerSummary, error) {
+	return a.Containers(ctx)
+}
+
+// startRebuilt brings the app up on the images its names now point at, and judges it as a
+// git deployment is judged (composeGitRuntime.Start). A wait that only ran out of time is
+// no failure: an app with a one-shot container never satisfies it. A built service whose
+// container restarts, exited with an error or is unhealthy once settled is one: compose's
+// wait sees a crash loop as running.
+func (a *ComposeApp) startRebuilt(ctx context.Context, compose composeCreateStarter) error {
+	if err := a.upWithCheckRequire(ctx, compose, false); err != nil && !errors.Is(err, errUpNotConfirmed) {
+		return err
+	}
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(gitSettleDelay):
+	}
+
+	containers, err := rebuiltContainers(ctx, a)
+	if err != nil {
+		return err
+	}
+
+	return failedBuiltContainer(containers, builtServiceNames(a.Services))
 }
 
 // rebuildTag is where a rebuild keeps an image aside: the repository of the name compose
@@ -243,13 +297,18 @@ func rebuildTag(image, suffix string) (string, error) {
 	return reference.FamiliarName(named) + ":casaos-rebuild-" + suffix, nil
 }
 
-// tailWriter keeps the last keep bytes written to it.
+// tailWriter keeps the last keep bytes written to it. Locked: compose writes a build's
+// progress and its output from two goroutines.
 type tailWriter struct {
 	keep int
+	mu   sync.Mutex
 	buf  bytes.Buffer
 }
 
 func (w *tailWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
 	w.buf.Write(p)
 	if extra := w.buf.Len() - w.keep; extra > 0 {
 		w.buf.Next(extra)
@@ -258,7 +317,12 @@ func (w *tailWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (w *tailWriter) String() string { return w.buf.String() }
+func (w *tailWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.buf.String()
+}
 
 type composeRebuildRuntime struct{}
 
