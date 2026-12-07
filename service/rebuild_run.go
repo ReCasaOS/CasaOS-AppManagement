@@ -37,13 +37,15 @@ type Rebuilder struct {
 	Ready func() error
 	// Installed is the apps this box runs now.
 	Installed func(context.Context) (map[string]*ComposeApp, error)
+	// Modules runs the core's module assistant; nil installs no module.
+	Modules moduleAssistant
 }
 
 // NewRebuilder is the Rebuilder of this box.
 func NewRebuilder(restorer rebuildRestorer, docker backupDocker, install RestoreInstaller, installed func(context.Context) (map[string]*ComposeApp, error)) Rebuilder {
 	return Rebuilder{
 		Restorer: restorer, Units: Systemd(), Docker: docker, Install: install,
-		RcloneConf: rcloneConfigPath, Installed: installed,
+		RcloneConf: rcloneConfigPath, Installed: installed, Modules: SystemdModules(),
 		Ready: func() error {
 			_, err := rclone.NewClient().Destinations()
 
@@ -180,6 +182,7 @@ func (r Rebuilder) Resume() error {
 			job.Phase = RebuildPhaseBox
 		}
 		job.Abort, job.Error = false, ""
+		resumeModules(job.Modules)
 		var again []RebuildApp
 		for i, app := range job.Apps {
 			switch app.State {
@@ -233,6 +236,10 @@ func AbortRebuild() error {
 func (r Rebuilder) RecoverAtStart() {
 	// a clone cut short, or whose put-back failed, left this box's files set aside: they come
 	// back whatever the job says, with the services stopped meanwhile
+	// the module fiches a restore cut short held aside come back too; nothing else depends on them
+	if err := putKeptBackFrom(moduleKeptDir); err != nil {
+		logger.Error("the module fiches of this machine could not be put back", zap.Error(err))
+	}
 	revived := false
 	if _, err := os.Stat(keptList()); err == nil {
 		for _, unit := range systemUnits {
@@ -419,6 +426,11 @@ func (r Rebuilder) runSteps(ctx context.Context) error {
 		}
 	}
 
+	// after the apps: the packages of a module can be slow to come
+	if err := r.restoreModules(ctx); err != nil {
+		return err
+	}
+
 	_, err = updateRebuild(func(job *Rebuild) error {
 		for i := range job.Apps {
 			if job.Abort && job.Apps[i].State == RebuildAppTodo {
@@ -444,13 +456,14 @@ func (r Rebuilder) restoreBox(ctx context.Context, job *Rebuild) error {
 	if err := r.putDestination(); err != nil {
 		return err
 	}
-	report, err := rebuildRestoreBox(ctx, r.Restorer, r.Units, SystemRestoreOptions{Destination: job.Destination, Stamp: job.BoxStamp, Clone: job.Mode == RebuildModeClone})
+	report, err := rebuildRestoreBox(ctx, r.Restorer, r.Units, SystemRestoreOptions{Destination: job.Destination, Stamp: job.BoxStamp, Clone: job.Mode == RebuildModeClone, Rebuild: true})
 	// put back after a failure too: what stays in rclone's configuration then holds the
 	// destination in use, and what the owner repairs there is kept when trying again
 	putErr := r.putDestination()
 	// the notes of this pass replace those of the last, whether the box came back or not
 	_, noteErr := updateRebuild(func(job *Rebuild) error {
 		job.BoxNotes = report.Notes
+		job.Modules = mergeModules(job.Modules, report.Modules)
 
 		return nil
 	})

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/restic"
 )
 
@@ -52,6 +53,9 @@ type RebuildCheck struct {
 	// NeedsPassword: the destination keeps a repository whose key this box does not hold.
 	NeedsPassword bool     `json:"needs_password,omitempty"`
 	Shared        []string `json:"shared,omitempty"`
+	// Modules are the modules the newest readable backup of the box had installed; absent
+	// when that could not be read.
+	Modules []RebuildCheckModule `json:"modules,omitempty"`
 }
 
 // ErrNoBoxBackup is a destination a rebuild cannot start from.
@@ -176,6 +180,44 @@ func newestReadable(ctx context.Context, source manifestFetcher, destination, ap
 	return 0, BackupManifest{}, first
 }
 
+// RebuildCheckModule is one module the backup of the box had installed: a rebuild installs it
+// again, unless this machine already has it.
+type RebuildCheckModule struct {
+	Name      string `json:"name"`
+	Installed bool   `json:"installed"`
+}
+
+// heldModules is the modules the backup of the box at root had installed, by one look at the
+// names of its fiches. A destination that cannot be looked into, a backup without the
+// configuration folder and a listing that fails all say nothing: the rebuild reads the
+// names again when it restores the box.
+func heldModules(ctx context.Context, source any, destination, root string, manifest BackupManifest) []RebuildCheckModule {
+	browser, ok := source.(interface {
+		List(ctx context.Context, destinationName, remotePath, sub string) ([]rclone.File, error)
+	})
+	if !ok {
+		return nil
+	}
+	at := slices.IndexFunc(manifest.Operations, func(o BackupOperation) bool { return o.Target == etcCasaOS && o.Directory })
+	if at < 0 {
+		return nil
+	}
+	files, err := browser.List(ctx, destination, path.Join(root, manifest.Operations[at].Destination), "modules")
+	if err != nil {
+		return nil
+	}
+	var modules []RebuildCheckModule
+	for _, file := range files {
+		name, isFiche := strings.CutSuffix(file.Name, ".json")
+		if isFiche && !file.Directory && moduleNameRe.MatchString(name) {
+			modules = append(modules, RebuildCheckModule{Name: name, Installed: modulePresent(name)})
+		}
+	}
+	slices.SortFunc(modules, func(a, b RebuildCheckModule) int { return strings.Compare(a.Name, b.Name) })
+
+	return modules
+}
+
 // CheckRebuild reads what destination holds; installed is what this box runs. It writes
 // nothing.
 func CheckRebuild(ctx context.Context, source rebuildSource, destination string, installed map[string]bool) (RebuildCheck, error) {
@@ -200,11 +242,12 @@ func CheckRebuild(ctx context.Context, source rebuildSource, destination string,
 		}
 		if entry.App == SystemBackupName {
 			// from the newest one whose manifest reads on
-			at, _, err := newestReadable(ctx, source, destination, entry.App, entry.Stamps)
+			at, manifest, err := newestReadable(ctx, source, destination, entry.App, entry.Stamps)
 			if err != nil {
 				return check, fmt.Errorf("no recent backup of the box can be read: %w", err)
 			}
 			check.BoxStamps = entry.Stamps[at:]
+			check.Modules = heldModules(ctx, source, destination, RootFor(entry.App, entry.Stamps[at]), manifest)
 		}
 	}
 

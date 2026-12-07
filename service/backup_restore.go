@@ -128,6 +128,8 @@ type RestoreReport struct {
 	Installed bool
 	// Notes are sentences for the owner about what came back and needs a look
 	Notes []string
+	// Modules are the names of the modules the backup of a box had installed.
+	Modules []string
 }
 
 var (

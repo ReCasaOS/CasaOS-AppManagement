@@ -46,6 +46,9 @@ var systemPaths = []string{
 	// `docker login` writes and pkg/docker reads (loginFile). The whole file goes back.
 	dockerConfigPath,
 	tailscaleStatePath,
+	// the tokens the MCP module gave to the assistants of the accounts: without them every
+	// assistant is to be connected again. The module names the file in its main.go.
+	mcpTokensPath,
 }
 
 const (
@@ -53,6 +56,9 @@ const (
 	apiWidgetsPath   = "/var/lib/casaos/api_widgets.json"
 	monitorsPath     = "/var/lib/casaos/monitors.json"
 	dockerConfigPath = "/root/.docker/config.json"
+	mcpTokensPath    = "/var/lib/casaos-mcp/tokens.json"
+	// mcpUnit holds the tokens in memory and writes them back: they are not replaced under it
+	mcpUnit = "casaos-mcp.service"
 )
 
 // tailscaleStatePath is the file tailscaled keeps its node key in: Tailscale's own unit file,
@@ -64,7 +70,7 @@ var tailscaleStatePath = "/var/lib/tailscale/tailscaled.state"
 // destination does not always give a file back with the mode it had, so a restore
 // that cannot leave these to root only fails and says so. A watched address may
 // carry a key in its query.
-var systemSecretFiles = []string{rcloneConfigPath, apiWidgetsPath, monitorsPath, dockerConfigPath, tailscaleStatePath}
+var systemSecretFiles = []string{rcloneConfigPath, apiWidgetsPath, monitorsPath, dockerConfigPath, tailscaleStatePath, mcpTokensPath}
 
 // systemUnits are the services that hold the files above open. Stopped for the
 // copy in both directions -- sqlite files copied under a running writer are the
@@ -361,6 +367,8 @@ type SystemRestoreOptions struct {
 	// Clone restores this box from another box's backup: its identity and its
 	// disks stay its own (see rebuild_clone.go).
 	Clone bool
+	// Rebuild says the caller installs the backup's modules itself: nothing is noted about them.
+	Rebuild bool
 }
 
 // RestoreSystemBackup puts the box's own state back the way the backup had it.
@@ -451,6 +459,22 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			}()
 		}
 
+		if !opts.Clone {
+			// the mirror of the configuration folder would put the backup's module fiches in
+			// place of this machine's: a clone already holds them in its own list
+			if err := keepAsideIn(moduleKeptDir, append([]string{moduleFichesDir()}, moduleSamples()...)); err != nil {
+				return err
+			}
+			// runs before release: no unit reads the fiches of another box
+			defer func() {
+				putErr := putKeptBackFrom(moduleKeptDir)
+				if putErr != nil {
+					report.Notes = append(report.Notes, "the modules of this machine could not be put back as they were: restore this box again, or look at the Modules window")
+				}
+				result = errors.Join(result, putErr)
+			}()
+		}
+
 		// rclone's configuration last: the copies are read through it, and the one the
 		// backup holds may name the destination otherwise, or carry a token since expired
 		operations := slices.Clone(manifest.Operations)
@@ -481,6 +505,13 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			// this box's path, not the one the manifest's Source names
 			operation.Source = operation.Target
 			remote := path.Join(root, operation.Destination)
+			if operation.Target == mcpTokensPath && units.Active(mcpUnit) {
+				const why = "the MCP module runs on this machine: its tokens are left as they are"
+				report.Skipped = append(report.Skipped, BackupEntry{Path: operation.Target, Skip: why})
+				report.Notes = append(report.Notes, "the MCP tokens were not put back: "+why)
+
+				continue
+			}
 			if operation.Target == tailscaleStatePath {
 				skip, err := putTailscaleState(ctx, restorer, units, opts.Destination, remote)
 				if err != nil {
@@ -531,6 +562,10 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 
 				continue
 			}
+			if operation.Target == etcCasaOS {
+				// the fiches the mirror left are the backup's: their names are all that is taken
+				report.Modules = moduleNamesIn(moduleFichesDir())
+			}
 			switch {
 			case operation.Source == rcloneConfigPath:
 				rcloneTouched = true
@@ -546,6 +581,12 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 	if err != nil {
 		publishBackupError(ctx, err)
 		return report, err
+	}
+
+	if !opts.Rebuild {
+		if note := modulesNotHere(report.Modules); note != "" {
+			report.Notes = append(report.Notes, note)
+		}
 	}
 
 	// Last, once nothing more goes through the daemon: it reads its configuration
