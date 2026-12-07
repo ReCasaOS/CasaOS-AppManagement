@@ -43,7 +43,7 @@ func (e ErrRebuildNoSources) Error() string {
 }
 
 // rebuildLogTail is how much of the end of a build's output goes in the error the card shows.
-const rebuildLogTail = 2000
+const rebuildLogTail = 600
 
 // rebuildRuntime is what a rebuild needs of Docker. An interface, so a test can read back
 // what was asked.
@@ -143,6 +143,8 @@ func (a *ComposeApp) RebuildImages(ctx context.Context) error {
 			})
 			return
 		}
+		// what the dashboard reloads the grid on, as after any update that replaced what the app runs
+		common.SetProperties(ctx, map[string]string{common.PropertyTypeAppUpdated.Name: "true"})
 		RecordAppEvent(a.Name, "rebuilt", before, mainImage(a), "")
 	}()
 
