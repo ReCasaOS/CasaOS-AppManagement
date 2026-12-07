@@ -84,6 +84,9 @@ type Rebuild struct {
 	BoxNotes  []string  `json:"box_notes,omitempty"`
 	// Modules are the modules the backup of the box had, installed again after the apps.
 	Modules []RebuildModule `json:"modules,omitempty"`
+	// VMs are the virtual machines the box backup holds the definitions of, and what came of
+	// putting each back.
+	VMs []RebuildVM `json:"vms,omitempty"`
 	Abort     bool      `json:"abort,omitempty"`
 	StartedAt time.Time `json:"started_at"`
 }

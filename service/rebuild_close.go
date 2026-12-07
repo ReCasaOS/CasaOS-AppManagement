@@ -191,6 +191,10 @@ func CloseRebuild(lister backupLister, destinations func() ([]string, error)) ([
 	if err := os.Remove(rebuildDestinationPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	// the definitions of the old box's VMs: put back by now, or said in the report
+	if err := os.RemoveAll(vmHandoffDir); err != nil {
+		return nil, err
+	}
 
 	return paused, removeRebuild()
 }

@@ -1827,6 +1827,9 @@ paths:
         `modules` names the modules the newest readable backup of the box had installed, each with
         `installed` (this machine already has it); a rebuild installs the others again after the apps.
         The field is absent when the backup could not be looked into.
+        `vms` names the virtual machines that backup holds the definitions of, each with its `title`
+        and `disks_found` (every disk of the machine is on this box, where it was); a rebuild has the
+        VM module put back those whose disks are there. Absent when the backup holds none.
       operationId: checkRebuild
       tags:
         - Backup methods
