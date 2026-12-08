@@ -53,6 +53,9 @@ const rebuildLogTail = 600
 type rebuildRuntime interface {
 	// Build builds services of project under the image names project gives them, pulling their base images.
 	Build(ctx context.Context, project *types.Project, services []string, out io.Writer) error
+	// RunningImages is the image each service of app runs, by service: what a container was
+	// created from, not where its tag points now, which a build made by hand may have moved.
+	RunningImages(ctx context.Context, app string) map[string]string
 	// ImageID is the image ref points at, "" when there is none.
 	ImageID(ctx context.Context, ref string) (string, error)
 	Tag(ctx context.Context, source, target string) error
@@ -185,7 +188,9 @@ func (a *ComposeApp) rebuildImages(ctx context.Context, docker rebuildRuntime, c
 	project.Services = maps.Clone(a.Services)
 
 	built := builtServiceNames(a.Services)
+	running := docker.RunningImages(ctx, a.Name)
 	fresh := map[string]string{} // image name the app uses -> provisional tag
+	ran := map[string]string{}   // image name -> the image its container runs, "" without one
 	targets := []string{}        // in service order
 	for _, name := range built {
 		service := project.Services[name]
@@ -198,15 +203,24 @@ func (a *ComposeApp) rebuildImages(ctx context.Context, docker rebuildRuntime, c
 			targets = append(targets, target)
 		}
 		fresh[target] = tag
+		if _, seen := ran[target]; !seen {
+			ran[target] = running[name]
+		}
 		service.Image = tag
+		// and under no other name: a build.tags entry may be the very name the app runs
+		build := *service.Build
+		build.Tags = nil
+		service.Build = &build
 		project.Services[name] = service
 	}
 
 	previous := map[string]string{} // image name -> the tag its previous image is kept under
+	lost := map[string]bool{}       // image names whose previous image could not be put back
 	defer func() {
 		for _, target := range targets {
 			_ = docker.Untag(ctx, fresh[target])
-			if tag, kept := previous[target]; kept {
+			// kept when it is the only name the previous image has left
+			if tag, kept := previous[target]; kept && !lost[target] {
 				_ = docker.Untag(ctx, tag)
 			}
 		}
@@ -218,16 +232,20 @@ func (a *ComposeApp) rebuildImages(ctx context.Context, docker rebuildRuntime, c
 	putBack := func() {
 		for target, tag := range previous {
 			if err := docker.Tag(ctx, tag, target); err != nil {
-				logger.Error("failed to put the previous image back", zap.Error(err), zap.String("image", target))
+				lost[target] = true
+				logger.Error("failed to put the previous image back: it stays under its provisional tag", zap.Error(err), zap.String("image", target), zap.String("tag", tag))
 			}
 		}
 	}
 
 	for _, target := range targets {
-		id, err := docker.ImageID(ctx, target)
-		if err != nil {
-			putBack()
-			return err
+		id := ran[target]
+		if id == "" {
+			var err error
+			if id, err = docker.ImageID(ctx, target); err != nil {
+				putBack()
+				return err
+			}
 		}
 		if id != "" {
 			tag, err := rebuildTag(target, "previous")
@@ -246,15 +264,32 @@ func (a *ComposeApp) rebuildImages(ctx context.Context, docker rebuildRuntime, c
 		}
 	}
 
-	err := a.startRebuilt(ctx, compose)
+	// started from the images just tagged, whatever the service's pull_policy: no registry
+	// holds them, and `always` would have compose look for one
+	local := a.withBuiltNeverPulled()
+	err := local.startRebuilt(ctx, compose)
 	if err != nil && len(previous) > 0 {
 		putBack()
-		if again := a.upWithCheckRequire(ctx, compose, false); again != nil {
+		if again := local.upWithCheckRequire(ctx, compose, false); again != nil {
 			logger.Error("failed to start the app again on its previous images", zap.Error(again), zap.String("name", a.Name))
 		}
 	}
 
 	return err
+}
+
+// withBuiltNeverPulled is the app with its built services started from the local image
+// alone. pull_policy is no part of what compose compares to recreate a container.
+func (a *ComposeApp) withBuiltNeverPulled() *ComposeApp {
+	local := *a
+	local.Services = maps.Clone(a.Services)
+	for _, name := range builtServiceNames(a.Services) {
+		service := local.Services[name]
+		service.PullPolicy = types.PullPolicyNever
+		local.Services[name] = service
+	}
+
+	return &local
 }
 
 // rebuiltContainers is the app's containers by service, a variable so a test gives its own.
@@ -343,6 +378,31 @@ func (composeRebuildRuntime) Build(ctx context.Context, project *types.Project, 
 	}
 
 	return backend.Build(ctx, project, api.BuildOptions{Services: services, Pull: true, Progress: "plain", Out: out})
+}
+
+func (composeRebuildRuntime) RunningImages(ctx context.Context, app string) map[string]string {
+	running := map[string]string{}
+
+	_, dockerClient, err := apiService()
+	if err != nil {
+		return running
+	}
+	defer dockerClient.Close()
+
+	listed, err := dockerClient.ContainerList(ctx, client.ContainerListOptions{
+		All:     true,
+		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+app),
+	})
+	if err != nil {
+		return running
+	}
+	for _, c := range listed.Items {
+		if service := c.Labels[api.ServiceLabel]; service != "" && c.ImageID != "" {
+			running[service] = c.ImageID
+		}
+	}
+
+	return running
 }
 
 func (composeRebuildRuntime) ImageID(ctx context.Context, ref string) (string, error) {

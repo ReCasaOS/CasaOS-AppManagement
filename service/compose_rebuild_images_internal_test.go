@@ -20,6 +20,8 @@ import (
 type fakeRebuild struct {
 	buildErr error
 	here     map[string]string // image reference -> id, for the images that exist
+	running  map[string]string // service -> the image its container runs
+	tagErr   map[string]error  // the error of a Tag from this source
 	calls    []string
 	built    *types.Project
 	// what the app's containers are once settled, by service: each read takes the next one, the last one stays
@@ -36,9 +38,13 @@ func (f *fakeRebuild) ImageID(_ context.Context, ref string) (string, error) {
 	return f.here[ref], nil
 }
 
+func (f *fakeRebuild) RunningImages(context.Context, string) map[string]string {
+	return f.running
+}
+
 func (f *fakeRebuild) Tag(_ context.Context, source, target string) error {
 	f.calls = append(f.calls, "tag "+source+" "+target)
-	return nil
+	return f.tagErr[source]
 }
 
 func (f *fakeRebuild) Untag(_ context.Context, ref string) error {
@@ -195,6 +201,80 @@ func TestTheLogTailTakesWritersAtOnce(t *testing.T) {
 
 	if got := tail.String(); len(got) != 8 {
 		t.Fatalf("the tail keeps its last 8 bytes, got %q", got)
+	}
+}
+
+// A build made by hand moved the tag without recreating anything: going back is to what
+// the container runs, not to an image that never ran.
+func TestARebuildGoesBackToTheImageTheContainerRuns(t *testing.T) {
+	docker := &fakeRebuild{
+		here:    map[string]string{"jarvis-hermes:latest": "sha256:built-by-hand"},
+		running: map[string]string{"hermes": "sha256:ran"},
+	}
+
+	if _, err := rebuildOf(t, builtApp(), docker, &fakeCompose{}); err != nil {
+		t.Fatal(err)
+	}
+	if docker.calls[1] != "tag sha256:ran jarvis-hermes:casaos-rebuild-previous" {
+		t.Fatalf("the image kept aside is the one that ran, got %v", docker.calls)
+	}
+}
+
+// The provisional tag is then the only name the previous image has left.
+func TestAPreviousImageThatCouldNotBePutBackKeepsItsTag(t *testing.T) {
+	docker := &fakeRebuild{
+		here:   map[string]string{"jarvis-hermes:latest": "sha256:old"},
+		tagErr: map[string]error{"jarvis-hermes:casaos-rebuild-previous": errors.New("the daemon refused")},
+	}
+
+	_, err := rebuildOf(t, builtApp(), docker, &fakeCompose{createErrs: []error{errors.New("will not start")}})
+	if err == nil {
+		t.Fatal("the rebuild failed")
+	}
+	for _, call := range docker.calls {
+		if call == "untag jarvis-hermes:casaos-rebuild-previous" {
+			t.Fatalf("the previous image must keep its last name, got %v", docker.calls)
+		}
+	}
+}
+
+func TestTheBuildTagsNoOtherName(t *testing.T) {
+	app := builtApp()
+	service := app.Services["hermes"]
+	service.Build = &types.BuildConfig{Context: ".", Tags: []string{"jarvis-hermes:latest"}}
+	app.Services["hermes"] = service
+	docker := &fakeRebuild{}
+
+	if _, err := rebuildOf(t, app, docker, &fakeCompose{}); err != nil {
+		t.Fatal(err)
+	}
+	if tags := docker.built.Services["hermes"].Build.Tags; len(tags) != 0 {
+		t.Fatalf("a build.tags entry may be the name the app runs, got %v", tags)
+	}
+	if len(app.Services["hermes"].Build.Tags) != 1 {
+		t.Fatal("the app itself keeps its tags")
+	}
+}
+
+// No registry holds a built image: pull_policy always would have compose look for one.
+func TestARebuiltServiceIsStartedFromTheLocalImage(t *testing.T) {
+	app := builtApp()
+	service := app.Services["hermes"]
+	service.PullPolicy = types.PullPolicyAlways
+	app.Services["hermes"] = service
+	compose := &fakeCompose{}
+
+	if _, err := rebuildOf(t, app, &fakeRebuild{}, compose); err != nil {
+		t.Fatal(err)
+	}
+	if got := compose.created.Services["hermes"].PullPolicy; got != types.PullPolicyNever {
+		t.Fatalf("started with pull_policy %q", got)
+	}
+	if got := compose.created.Services["searxng"].PullPolicy; got != "" {
+		t.Fatalf("a pulled service keeps its policy, got %q", got)
+	}
+	if app.Services["hermes"].PullPolicy != types.PullPolicyAlways {
+		t.Fatal("the app itself keeps its policy")
 	}
 }
 
