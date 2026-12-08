@@ -9,6 +9,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -159,7 +161,11 @@ func (a *ComposeApp) RebuildImages(ctx context.Context) error {
 
 		before := mainImage(a)
 		out := &tailWriter{keep: rebuildLogTail}
-		if err := a.rebuildImages(ctx, rebuildDocker, service, io.MultiWriter(out, os.Stderr)); err != nil {
+		// the card on the dashboard follows the build step by step
+		steps := newBuildProgress(func(properties map[string]string) {
+			go publishEvent(ctx, common.EventTypeAppInstallProgress, properties)
+		})
+		if err := a.rebuildImages(ctx, rebuildDocker, service, io.MultiWriter(out, steps, os.Stderr)); err != nil {
 			logger.Error("failed to rebuild compose app", zap.Error(err), zap.String("name", a.Name))
 
 			message := err.Error()
@@ -263,6 +269,9 @@ func (a *ComposeApp) rebuildImages(ctx context.Context, docker rebuildRuntime, c
 			return err
 		}
 	}
+
+	// in line, as every step after the images: see PublishInstallStep
+	PublishInstallStep(ctx, InstallStepStart)
 
 	// started from the images just tagged, whatever the service's pull_policy: no registry
 	// holds them, and `always` would have compose look for one
@@ -446,4 +455,89 @@ func (composeRebuildRuntime) Untag(ctx context.Context, ref string) error {
 	_, err = dockerClient.ImageRemove(ctx, ref, client.ImageRemoveOptions{})
 
 	return err
+}
+
+// InstallStepBuild is the step of `app:install:step` a rebuild is on while its images build.
+const InstallStepBuild = "build"
+
+// buildStepShown is how many characters of a build step the card is given.
+const buildStepShown = 120
+
+// "#30 [jarvis-voix 9/18] RUN pip install ...": a step of a build as its plain output
+// announces it, with the service (and the stage of a multi-stage Dockerfile) it belongs to.
+var buildStepLine = regexp.MustCompile(`^#\d+ \[(.+?) +(\d+)/(\d+)\] (.+)$`)
+
+// buildStep reads a line of a build's plain output; ok is false for anything but a step that begins.
+func buildStep(line string) (stage string, n, total int, command string, ok bool) {
+	found := buildStepLine.FindStringSubmatch(strings.TrimRight(line, "\r"))
+	if found == nil {
+		return "", 0, 0, "", false
+	}
+	n, _ = strconv.Atoi(found[2])
+	total, _ = strconv.Atoi(found[3])
+	if total <= 0 || n > total {
+		return "", 0, 0, "", false
+	}
+
+	return found[1], n, total, found[4], true
+}
+
+// buildProgress is a build's output read for the dashboard: each step that begins is an
+// `app:install-progress` event, twice a second at most. The share is the steps begun over
+// the steps announced so far, which grows as services join: a build says no better.
+type buildProgress struct {
+	say       func(properties map[string]string)
+	mu        sync.Mutex
+	pending   []byte
+	begun     map[string]int
+	announced map[string]int
+	throttler *Throttler
+}
+
+func newBuildProgress(say func(properties map[string]string)) *buildProgress {
+	return &buildProgress{say: say, begun: map[string]int{}, announced: map[string]int{}, throttler: NewThrottler(500 * time.Millisecond)}
+}
+
+func (w *buildProgress) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.pending = append(w.pending, p...)
+	for {
+		end := bytes.IndexByte(w.pending, '\n')
+		if end < 0 {
+			break
+		}
+		line := string(w.pending[:end])
+		w.pending = w.pending[end+1:]
+
+		stage, n, total, command, ok := buildStep(line)
+		if !ok {
+			continue
+		}
+		w.begun[stage], w.announced[stage] = n, total
+
+		begun, announced := 0, 0
+		for stage := range w.announced {
+			begun += w.begun[stage]
+			announced += w.announced[stage]
+		}
+		shown := []rune(fmt.Sprintf("%s %d/%d · %s", stage, n, total, command))
+		if len(shown) > buildStepShown {
+			shown = append(shown[:buildStepShown], '…')
+		}
+		w.throttler.ThrottleFunc(func() {
+			w.say(map[string]string{
+				common.PropertyTypeAppProgress.Name:    strconv.Itoa(begun * 100 / announced),
+				common.PropertyTypeAppInstallStep.Name: InstallStepBuild,
+				common.PropertyTypeImageName.Name:      string(shown),
+			})
+		})
+	}
+	// a line that never ends is not kept for ever
+	if len(w.pending) > 64<<10 {
+		w.pending = nil
+	}
+
+	return len(p), nil
 }
