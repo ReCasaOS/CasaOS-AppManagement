@@ -40,8 +40,8 @@ type GitOverrideView struct {
 // gitOperationOverride holds an app while its override is written and it starts again.
 const gitOperationOverride = "override"
 
-// gitOverrideStartTimeout bounds a save's start, and the start of the previous override when
-// that one fails.
+// gitOverrideStartTimeout bounds a save's start, and on its own the start of the previous
+// override when that one fails.
 const gitOverrideStartTimeout = 20 * time.Minute
 
 // gitOverrideCap is the largest override taken.
@@ -226,7 +226,10 @@ func SetGitOverride(ctx context.Context, name, content string, dryRun bool) (*Gi
 		if rerr := writeGitOverride(repo, view.Path, previous); rerr != nil {
 			return nil, fmt.Errorf("%s did not start with the override, and the previous one could not be put back: %v (%w)", st.App, rerr, err)
 		}
-		if serr := gitDocker.Start(run, st.App, st.Dir); serr != nil {
+		// a bound of its own: the first start may have used all of its time
+		again, cancelAgain := context.WithTimeout(context.WithoutCancel(ctx), gitOverrideStartTimeout)
+		defer cancelAgain()
+		if serr := gitDocker.Start(again, st.App, st.Dir); serr != nil {
 			return nil, fmt.Errorf("%s did not start with the override, nor with the previous one put back: %v (%w)", st.App, serr, err)
 		}
 		return nil, GitRequestError(fmt.Sprintf("%s did not start with the override, so the previous one is back: %v", st.App, err))

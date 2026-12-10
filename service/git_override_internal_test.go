@@ -125,7 +125,7 @@ func TestTheOverrideOfADeployedAppStartsItAgain(t *testing.T) {
 	assertBadRequest(t, err, "the previous one is back")
 	written, err = os.ReadFile(file)
 	assert.NilError(t, err)
-	assert.Equal(t, len(written), len(large))
+	assert.Equal(t, string(written), large)
 	view, err = GetGitOverride(ctx, "jarvis")
 	assert.NilError(t, err)
 	assert.Equal(t, len(*view.Content), len(large), "shown whole, never as no file")
