@@ -10,14 +10,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// containerPortValue is the number a container port written as a reference stands for: the
-// app's `.env`, then what the runtime defines, then the reference's own default.
+// containerPortValue is the number a container port written as a reference stands for, as
+// docker resolves it: what the runtime defines (PUID, TZ, the environment of this process) wins
+// over the app's `.env`, then comes the reference's own default.
 func containerPortValue(written string, dotEnv map[string]string) (int, error) {
 	value, err := template.Substitute(written, func(key string) (string, bool) {
-		if value, ok := dotEnv[key]; ok {
+		if value, ok := runtimeEnvLookup(key); ok {
 			return value, true
 		}
-		return runtimeEnvLookup(key)
+		value, ok := dotEnv[key]
+		return value, ok
 	})
 	if err != nil {
 		return 0, err

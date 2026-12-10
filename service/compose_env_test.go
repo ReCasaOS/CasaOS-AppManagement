@@ -283,6 +283,24 @@ func TestSettingsRoundTripKeepsDotEnvReferenceInContainerPort(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Assert(t, strings.Contains(string(installed), `- "${API_PORT:-8000}:${API_PORT:-8000}"`), string(installed))
 
+	// a literal port that is also a number standing in for a reference is still a literal
+	_, composeFile = installedApp(t, "name: musikat\nservices:\n  musikat:\n    image: i\n    ports:\n      - ${PORT}:65001\n      - 65001:${PORT}\n", "PORT=8080\n")
+	editing, err = service.LoadComposeAppForEditing(id, composeFile, map[string]struct{}{"PORT": {}})
+	assert.NilError(t, err)
+	written, err = service.GenerateYAMLFromComposeApp(*editing)
+	assert.NilError(t, err)
+	assert.Assert(t, strings.Contains(string(written), "target: 65001"), string(written))
+	assert.Assert(t, strings.Contains(string(written), "published: ${PORT}"), string(written))
+	assert.Assert(t, strings.Contains(string(written), `- "65001:${PORT}"`), string(written))
+
+	// what the runtime defines wins over .env, as when docker runs the app
+	_, composeFile = installedApp(t, "name: musikat\nservices:\n  musikat:\n    image: i\n    ports:\n      - 9000:${PUID}\n", "PUID=12345\n")
+	editing, err = service.LoadComposeAppForEditing(id, composeFile, nil)
+	assert.NilError(t, err)
+	running, err = service.LoadComposeAppFromConfigFile(id, composeFile)
+	assert.NilError(t, err)
+	assert.Equal(t, editing.Services["musikat"].Ports[0].Target, running.Services["musikat"].Ports[0].Target)
+
 	// a reference with no value and no default: an error that says what to do
 	_, composeFile = installedApp(t, "name: musikat\nservices:\n  musikat:\n    image: i\n    ports:\n      - 80:${MISSING}\n", "MISSING=\n")
 	_, err = service.LoadComposeAppForEditing(id, composeFile, map[string]struct{}{"MISSING": {}})

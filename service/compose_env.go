@@ -319,10 +319,16 @@ func keptPortSyntax(value string, dotEnv map[string]string) (any, error) {
 		hostIP, spec = spec[:i], "127.0.0.1"+spec[i:]
 	}
 
+	// the numbers standing in for the references must not be in the text already (`${PORT}:65001`),
+	// or a literal port would be taken for a reference
+	literal, base, count := keptToken.ReplaceAllString(spec, ""), 65001, len(keptToken.FindAllString(spec, -1))
+	for base > 1024 && placeholderIn(literal, base, count) {
+		base -= 1000
+	}
 	var refs []string
 	resolved := keptToken.ReplaceAllStringFunc(spec, func(ref string) string {
 		refs = append(refs, ref)
-		return strconv.Itoa(65000 + len(refs))
+		return strconv.Itoa(base - 1 + len(refs))
 	})
 
 	parsed, err := types.ParsePortConfig(resolved)
@@ -340,12 +346,12 @@ func keptPortSyntax(value string, dotEnv map[string]string) (any, error) {
 	var written string
 	restored := 0
 	for i, ref := range refs {
-		placeholder := strconv.Itoa(65001 + i)
+		placeholder := strconv.Itoa(base + i)
 		if strings.Contains(port.Published, placeholder) {
 			port.Published = strings.ReplaceAll(port.Published, placeholder, ref)
 			restored++
 		}
-		if port.Target == uint32(65001+i) {
+		if port.Target == uint32(base+i) {
 			written = ref
 			restored++
 		}
@@ -368,6 +374,16 @@ func keptPortSyntax(value string, dotEnv map[string]string) (any, error) {
 		long["host_ip"] = port.HostIP
 	}
 	return long, nil
+}
+
+// placeholderIn says whether one of the count numbers from base is written in text.
+func placeholderIn(text string, base, count int) bool {
+	for i := range count {
+		if strings.Contains(text, strconv.Itoa(base+i)) {
+			return true
+		}
+	}
+	return false
 }
 
 // keptVolumeSyntax runs on each volume right after interpolation, where compose parses the short
