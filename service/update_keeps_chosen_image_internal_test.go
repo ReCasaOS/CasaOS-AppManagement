@@ -107,7 +107,7 @@ func TestAnImageFromAnotherRepositoryStillFollowsItsOwnRegistry(t *testing.T) {
 }
 
 // A store app on the catalogue's own repository updates as it always did, however the
-// name of a Docker Hub image is written.
+// name of a Docker Hub image is written and whichever registry serves it.
 func TestAStoreAppOnTheCataloguesRepositoryStillUpdates(t *testing.T) {
 	logger.LogInitConsoleOnly()
 	ownImageMoved(t, false)
@@ -115,6 +115,10 @@ func TestAStoreAppOnTheCataloguesRepositoryStillUpdates(t *testing.T) {
 	for _, c := range []struct{ local, store string }{
 		{"ghcr.io/home-assistant/home-assistant:2026.11.3", "ghcr.io/home-assistant/home-assistant:2026.12.1"},
 		{"homeassistant/home-assistant:2026.11.3", "docker.io/homeassistant/home-assistant:2026.12.1"},
+		// a catalogue that moved the image to another registry, same path
+		{"linuxserver/x:1.2.3", "lscr.io/linuxserver/x:1.2.4"},
+		// the accepted cost: a private mirror of the store's image is replaced by it
+		{"registry.local:5000/linuxserver/x:1.2.3", "linuxserver/x:1.2.4"},
 	} {
 		local, store := bigBearApp(t, c.local), bigBearStore(t, c.store)
 

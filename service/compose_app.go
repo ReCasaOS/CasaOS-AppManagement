@@ -572,23 +572,37 @@ func servicesUpdateCannotCreate(local, store types.Services) []string {
 // and was overwritten by a catalogue on `1.2.3`. Not a rule -- an accident.
 //
 // An image from another repository than the catalogue's is the owner's choice -- their
-// own build, or the same app from another registry -- and the catalogue cannot say
+// own build, or another project's image of the app -- and the catalogue cannot say
 // which version of it to run. Writing over it replaced the image a Big Bear Home
 // Assistant's owner had chosen with the store's (CasaOS#292), so it stays as written.
+// Only the path counts, not the registry: a catalogue that moves an image from Docker
+// Hub to lscr.io or ghcr.io keeps updating the apps it installed.
 func updateWritesStoreImage(localImage, storeImage string) bool {
 	return !referenceFloats(localImage) && !referenceFloats(storeImage) && sameRepository(localImage, storeImage)
 }
 
-// sameRepository compares two references by repository, Docker Hub names written short
-// or long alike. A reference no parser can read -- a registry taken from the .env --
-// counts as the same, which is what every update did before.
+// sameRepository compares two references by repository path, whatever their registry:
+// `linuxserver/x` and `lscr.io/linuxserver/x` are the same, and Docker Hub names are
+// read in full, so `nginx` is `library/nginx`. A reference no parser can read -- a
+// registry taken from the .env -- counts as the same, which is what every update did
+// before.
+// The cost, accepted: the same path on another registry, such as a private mirror of the
+// store's image, is again replaced by the store's image.
 // shortcut: the decision reads the image with the .env applied and the write reads it as
 // written, so a registry from the .env is kept by one and replaced by the other once the
 // app is offered for another reason; read both resolved if a report shows it.
 func sameRepository(a, b string) bool {
-	repositoryA, repositoryB := repositoryOf(a), repositoryOf(b)
+	pathA, pathB := repositoryPath(a), repositoryPath(b)
 
-	return repositoryA == "" || repositoryB == "" || repositoryA == repositoryB
+	return pathA == "" || pathB == "" || pathA == pathB
+}
+
+// repositoryPath is the repository without its registry, or nothing when the name cannot
+// be read. A normalized name always starts with its registry.
+func repositoryPath(image string) string {
+	_, path, _ := strings.Cut(repositoryOf(image), "/")
+
+	return path
 }
 
 // referenceFloats reports whether a pull can move this reference: a tag republished

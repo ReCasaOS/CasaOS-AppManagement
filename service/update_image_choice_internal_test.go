@@ -75,7 +75,19 @@ func TestWhichImageAnUpdateWrites(t *testing.T) {
 			"an image from another repository", "local/home-assistant:2026.12.0-pyelftools033", "ghcr.io/home-assistant/home-assistant:2026.12.1", false,
 		},
 		{
-			"the same image from another registry", "homeassistant/home-assistant:2026.12.1", "ghcr.io/home-assistant/home-assistant:2026.12.1", false,
+			// Docker Hub's image is under another path than the project's own on ghcr
+			"another project's image of the app", "homeassistant/home-assistant:2026.12.1", "ghcr.io/home-assistant/home-assistant:2026.12.1", false,
+		},
+		{
+			// the registry is not the repository: a catalogue that moves one keeps updating
+			"a catalogue that moves registry", "linuxserver/x:1.2.3", "lscr.io/linuxserver/x:1.2.4", true,
+		},
+		{
+			"Docker Hub's library path", "nginx:1.25", "ghcr.io/library/nginx:1.26", true,
+		},
+		{
+			// the accepted cost: a private mirror of the store's image is replaced by it
+			"a private mirror of the store's image", "registry.local:5000/linuxserver/x:1.2.3", "linuxserver/x:1.2.4", true,
 		},
 		{
 			"Docker Hub written short and long", "acme/app:1.2.3", "docker.io/acme/app:1.2.4", true,
