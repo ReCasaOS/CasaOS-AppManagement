@@ -12,8 +12,10 @@ import (
 )
 
 // CasaOS#292, the second report: a real Big Bear store app whose owner set its service
-// to an image of their own. The catalogue's image comes from another repository, and an
-// update wrote it over the owner's choice -- an older Home Assistant, in the report.
+// to an image of their own, from another repository than the catalogue's. The report
+// says an update put an older Home Assistant in its place. What the code did: a
+// catalogue tag level with or ahead of the owner's was offered and written over it; an
+// older one was refused, but a forced update still wrote it.
 const bigBearHomeAssistant = "name: big-bear-home-assistant\nservices:\n  app:\n    image: %s\n" +
 	"x-casaos:\n  main: app\n  store_app_id: big-bear-home-assistant\n  author: BigBearTechWorld\n  category: Home\n"
 
@@ -131,4 +133,21 @@ func TestAStoreAppOnTheCataloguesRepositoryStillUpdates(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Assert(t, !offered)
 	assert.Assert(t, strings.Contains(reason, "behind"), reason)
+}
+
+// The upgradable list names the version an update installs. For an app that keeps its
+// own image that is its own tag, never the catalogue's -- which here is older.
+func TestTheOfferNamesTheVersionTheUpdateInstalls(t *testing.T) {
+	logger.LogInitConsoleOnly()
+
+	for _, c := range []struct{ local, store, want string }{
+		{"local/home-assistant:2026.12.0-pyelftools033", "ghcr.io/home-assistant/home-assistant:2023.12.4", "2026.12.0-pyelftools033"},
+		{"ghcr.io/home-assistant/home-assistant:2026.11.3", "ghcr.io/home-assistant/home-assistant:2026.12.1", "2026.12.1"},
+		// a stream is re-pulled, as the list always said
+		{"ghcr.io/home-assistant/home-assistant:stable", "ghcr.io/home-assistant/home-assistant:2026.12.1", "stable"},
+	} {
+		tag, err := bigBearApp(t, c.local).UpdateTargetTag(bigBearStore(t, c.store))
+		assert.NilError(t, err)
+		assert.Equal(t, tag, c.want, "%s -> %s", c.local, c.store)
+	}
 }

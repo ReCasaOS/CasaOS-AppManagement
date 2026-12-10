@@ -573,8 +573,8 @@ func servicesUpdateCannotCreate(local, store types.Services) []string {
 //
 // An image from another repository than the catalogue's is the owner's choice -- their
 // own build, or the same app from another registry -- and the catalogue cannot say
-// which version of it to run. Writing over it replaced a running Home Assistant with
-// an older one from the store's repository (CasaOS#292), so it stays as written.
+// which version of it to run. Writing over it replaced the image a Big Bear Home
+// Assistant's owner had chosen with the store's (CasaOS#292), so it stays as written.
 func updateWritesStoreImage(localImage, storeImage string) bool {
 	return !referenceFloats(localImage) && !referenceFloats(storeImage) && sameRepository(localImage, storeImage)
 }
@@ -582,6 +582,9 @@ func updateWritesStoreImage(localImage, storeImage string) bool {
 // sameRepository compares two references by repository, Docker Hub names written short
 // or long alike. A reference no parser can read -- a registry taken from the .env --
 // counts as the same, which is what every update did before.
+// shortcut: the decision reads the image with the .env applied and the write reads it as
+// written, so a registry from the .env is kept by one and replaced by the other once the
+// app is offered for another reason; read both resolved if a report shows it.
 func sameRepository(a, b string) bool {
 	repositoryA, repositoryB := repositoryOf(a), repositoryOf(b)
 
@@ -650,6 +653,27 @@ func (a *ComposeApp) MainService() (*App, error) {
 	}
 
 	return a.App(name), nil
+}
+
+// UpdateTargetTag is the tag an update gives the main service: the catalogue's when the
+// update writes its image, else the one the app runs. Naming the catalogue's there
+// offered an older version that the update would never install (CasaOS#292).
+func (a *ComposeApp) UpdateTargetTag(store *ComposeApp) (string, error) {
+	local, err := a.MainService()
+	if err != nil {
+		return "", err
+	}
+	if local == nil {
+		return "", ErrMainServiceNotSpecified
+	}
+
+	target := local.Image
+	if storeService, ok := store.Services[local.Name]; ok && updateWritesStoreImage(local.Image, storeService.Image) {
+		target = storeService.Image
+	}
+	_, tag := docker.ExtractImageAndTag(target)
+
+	return tag, nil
 }
 
 func (a *ComposeApp) MainTag() (string, error) {

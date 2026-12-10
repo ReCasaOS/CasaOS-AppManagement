@@ -444,28 +444,16 @@ func (a *AppManagement) UpgradableAppList(ctx echo.Context) error {
 			logger.Error("failed to get compose app", zap.Error(err), zap.String("appStoreID", id))
 			continue
 		}
-		tag, err := storeComposeApp.MainTag()
+		// the version the update installs: the app's own when it keeps its image
+		targetTag, err := composeApp.UpdateTargetTag(storeComposeApp)
 		if err != nil {
-			// TODO
-			logger.Error("failed to get compose app main tag", zap.Error(err), zap.String("appStoreID", id))
+			logger.Error("failed to get the tag an update gives", zap.Error(err), zap.String("appStoreID", id))
 			continue
 		}
 
 		status := codegen.UpgradableAppInfoStatusIdle
 		if service.MyService.AppStoreManagement().IsUpdating(composeApp.Name) {
 			status = codegen.UpgradableAppInfoStatusUpdating
-		}
-
-		// not change the main tag
-		mainTag, err := composeApp.MainTag()
-		if err != nil {
-			logger.Error("failed to get main tag", zap.Error(err), zap.String("name", composeApp.Name))
-			continue
-		}
-
-		targetTag := tag
-		if lo.Contains(common.NeedCheckDigestTags, mainTag) {
-			targetTag = mainTag
 		}
 
 		if service.MyService.AppStoreManagement().IsUpdateAvailable(composeApp) {
