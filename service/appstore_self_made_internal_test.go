@@ -113,6 +113,28 @@ func TestAStoreAppStillFollowsItsCatalogue(t *testing.T) {
 	assert.Equal(t, store.Services["homeassistant"].Image, "homeassistant/home-assistant:2026.5.4")
 }
 
+// An app decided by its registry alone, now including one made in the dashboard, is
+// still never offered an image whose digest comparison is known to be wrong.
+func TestTheBlacklistHoldsWithoutACatalogueEntry(t *testing.T) {
+	imageUpdates.Lock()
+	imageUpdates.registry = map[string]bool{"sd": true}
+	imageUpdates.Unlock()
+	t.Cleanup(func() {
+		imageUpdates.Lock()
+		imageUpdates.registry = map[string]bool{}
+		imageUpdates.Unlock()
+	})
+
+	app, err := NewComposeAppFromYAML([]byte("name: sd\nservices:\n  sd:\n    image: "+NoUpdateBlacklist[0]+"\n"+
+		"x-casaos:\n  main: sd\n  author: self\n  category: self\n  store_app_id: sd\n"), true, true)
+	assert.NilError(t, err)
+
+	available, reason, err := (&AppStoreManagement{}).isUpdateAvailable(app)
+	assert.NilError(t, err)
+	assert.Assert(t, !available)
+	assert.Assert(t, strings.Contains(reason, "cannot be compared"), reason)
+}
+
 // registryMoved sets what the registry said about homeassistant, until the test ends.
 func registryMoved(t *testing.T, moved bool) {
 	t.Helper()

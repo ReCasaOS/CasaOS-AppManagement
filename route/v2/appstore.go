@@ -434,7 +434,12 @@ func (a *AppManagement) UpgradableAppList(ctx echo.Context) error {
 		// Marshalling the map used to put JSON object text in the field (e.g. {"en_us":"Nextcloud"}).
 		title := upgradableAppTitle(storeInfo, composeApp.Name)
 
-		storeComposeApp, err := service.MyService.AppStoreManagement().ComposeApp(id)
+		// the entry its update follows, not whatever the catalogue holds under its name (CasaOS#292)
+		storeAppID, err := composeApp.CatalogueAppID()
+		if err != nil || storeAppID == "" {
+			continue
+		}
+		storeComposeApp, err := service.MyService.AppStoreManagement().ComposeApp(storeAppID)
 		if err != nil || storeComposeApp == nil {
 			logger.Error("failed to get compose app", zap.Error(err), zap.String("appStoreID", id))
 			continue

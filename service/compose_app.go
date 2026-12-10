@@ -334,7 +334,7 @@ func (a *ComposeApp) prepareUpdate(ctx context.Context) ([]byte, context.Context
 // storeComposeAppForUpdate is the catalogue's version of the app an update takes its images
 // from; nil means no catalogue entry, which is an answer rather than a failure.
 func (a *ComposeApp) storeComposeAppForUpdate() (*ComposeApp, error) {
-	id, err := a.catalogueAppID()
+	id, err := a.CatalogueAppID()
 	if err != nil || id == "" {
 		return nil, err
 	}
@@ -348,14 +348,15 @@ func (a *ComposeApp) storeComposeAppForUpdate() (*ComposeApp, error) {
 // the author.
 const selfMade = "self"
 
-// catalogueAppID is the catalogue entry an update of this app follows, "" when it has
-// none. The badge, the update and the plan of Update all read it, so they agree.
+// CatalogueAppID is the catalogue entry an update of this app follows, "" when it has
+// none. The badge, the update, the plan of Update all and the upgradable list read it,
+// so they agree.
 //
 // Install stamps an app's NAME as its store_app_id, from the store or not, so for an app
 // made in the dashboard's form the id says only what it is called: one called
 // `homeassistant` was compared with the catalogue's Home Assistant, an entry it never came
 // from, and refused or updated against it (CasaOS#292).
-func (a *ComposeApp) catalogueAppID() (string, error) {
+func (a *ComposeApp) CatalogueAppID() (string, error) {
 	storeInfo, err := a.StoreInfo(false)
 	if err != nil && !errors.Is(err, ErrComposeExtensionNameXCasaOSNotFound) {
 		return "", err

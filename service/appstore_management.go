@@ -546,14 +546,15 @@ func (a *AppStoreManagement) isUpdateAvailable(composeApp *ComposeApp) (bool, st
 	// Giving up here instead was how an app could wear the update badge and be told
 	// `is up to date` by the button in the same breath: the badge comes from the image
 	// check, and this never reached it.
-	storeAppID, err := composeApp.catalogueAppID()
+	storeAppID, err := composeApp.CatalogueAppID()
 	if err != nil {
 		logger.Error("failed to get store info of compose app, thus no update available", zap.Error(err))
 		return false, "", nil
 	}
 
 	if storeAppID == "" {
-		return imageUpdatable(composeApp.Name), "", nil
+		available, reason := imageAnswer(composeApp)
+		return available, reason, nil
 	}
 
 	storeComposeApp, err := a.ComposeApp(storeAppID)
@@ -567,10 +568,27 @@ func (a *AppStoreManagement) isUpdateAvailable(composeApp *ComposeApp) (bool, st
 	// whole answer. This used to be a flat no, which is why an imported app could
 	// never update.
 	if storeComposeApp == nil {
-		return imageUpdatable(composeApp.Name), "", nil
+		available, reason := imageAnswer(composeApp)
+		return available, reason, nil
 	}
 
 	return a.IsUpdateAvailableWith(composeApp, storeComposeApp)
+}
+
+// imageAnswer is the image check's answer for an app with no catalogue entry, minus the
+// images that check is known to get wrong: the blacklist holds on this path too.
+func imageAnswer(composeApp *ComposeApp) (bool, string) {
+	for _, name := range sortedServiceNames(composeApp.Services) {
+		if image := composeApp.Services[name].Image; lo.Contains(NoUpdateBlacklist, image) {
+			return false, blacklistedReason(image)
+		}
+	}
+
+	return imageUpdatable(composeApp.Name), ""
+}
+
+func blacklistedReason(image string) string {
+	return fmt.Sprintf("%s cannot be compared against its registry, so no update is offered for it", image)
 }
 
 // the patch is have no choice
@@ -613,7 +631,7 @@ func (a *AppStoreManagement) IsUpdateAvailableWith(composeApp *ComposeApp, store
 		// that could offer an update for one, so a blacklisted image anywhere in the
 		// app is a flat no.
 		if lo.Contains(NoUpdateBlacklist, service.Image) {
-			return false, fmt.Sprintf("%s cannot be compared against its registry, so no update is offered for it", service.Image), nil
+			return false, blacklistedReason(service.Image), nil
 		}
 
 		storeService, ok := storeComposeApp.Services[name]
