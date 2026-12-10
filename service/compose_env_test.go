@@ -68,7 +68,7 @@ func TestSettingsRoundTripKeepsDotEnvReferences(t *testing.T) {
 	assert.Assert(t, strings.Contains(string(get), "TZ: ${TZ}"), string(get))                         // a runtime reference, as the file has it
 
 	save := func(yaml string) string {
-		app, err := service.ComposeAppFromSettingsYAML([]byte(yaml), keep)
+		app, err := service.ComposeAppFromSettingsYAML([]byte(yaml), keep, nil)
 		assert.NilError(t, err)
 		out, err := service.GenerateYAMLFromComposeApp(*app)
 		assert.NilError(t, err)
@@ -165,7 +165,7 @@ func TestSettingsRoundTripKeepsDotEnvReferenceInPorts(t *testing.T) {
 
 	// the settings parse takes both what GET returned and the short syntax a user types
 	save := func(yaml string) string {
-		app, err := service.ComposeAppFromSettingsYAML([]byte(yaml), keep)
+		app, err := service.ComposeAppFromSettingsYAML([]byte(yaml), keep, nil)
 		assert.NilError(t, err)
 		out, err := service.GenerateYAMLFromComposeApp(*app)
 		assert.NilError(t, err)
@@ -228,7 +228,7 @@ func TestSettingsRoundTripKeepsDotEnvReferenceInContainerPort(t *testing.T) {
 	}
 
 	// saving what the window got, untouched, writes the same file
-	app, err := service.ComposeAppFromSettingsYAML(get, keep)
+	app, err := service.ComposeAppFromSettingsYAML(get, keep, nil)
 	assert.NilError(t, err)
 	saved, err := service.GenerateYAMLFromComposeApp(*app)
 	assert.NilError(t, err)
@@ -249,7 +249,7 @@ func TestSettingsRoundTripKeepsDotEnvReferenceInContainerPort(t *testing.T) {
 	assert.Equal(t, running.Services["musikat"].Ports[0].Published, "8582")
 
 	// a number typed over a container port written as a reference is refused, never written
-	_, err = service.ComposeAppFromSettingsYAML([]byte(strings.Replace(string(get), "target: 8582", "target: 9999", 1)), keep)
+	_, err = service.ComposeAppFromSettingsYAML([]byte(strings.Replace(string(get), "target: 8582", "target: 9999", 1)), keep, nil)
 	assert.ErrorContains(t, err, "${API_PORT:-8000}")
 
 	// removing the reference beside it is how a number replaces it
@@ -261,7 +261,7 @@ func TestSettingsRoundTripKeepsDotEnvReferenceInContainerPort(t *testing.T) {
 			break
 		}
 	}
-	app, err = service.ComposeAppFromSettingsYAML([]byte(strings.Join(lines, "\n")), keep)
+	app, err = service.ComposeAppFromSettingsYAML([]byte(strings.Join(lines, "\n")), keep, nil)
 	assert.NilError(t, err)
 	saved, err = service.GenerateYAMLFromComposeApp(*app)
 	assert.NilError(t, err)
@@ -269,11 +269,32 @@ func TestSettingsRoundTripKeepsDotEnvReferenceInContainerPort(t *testing.T) {
 	assert.Assert(t, strings.Contains(string(saved), "published: ${API_PORT:-8000}"), string(saved))
 
 	// the short syntax a user types in the Compose tab
-	app, err = service.ComposeAppFromSettingsYAML([]byte("name: musikat\nservices:\n  musikat:\n    image: i\n    ports:\n      - ${API_PORT:-8000}:${API_PORT:-8000}\n"), keep)
+	app, err = service.ComposeAppFromSettingsYAML([]byte("name: musikat\nservices:\n  musikat:\n    image: i\n    ports:\n      - ${API_PORT:-8000}:${API_PORT:-8000}\n"), keep, nil)
 	assert.NilError(t, err)
 	saved, err = service.GenerateYAMLFromComposeApp(*app)
 	assert.NilError(t, err)
 	assert.Assert(t, strings.Contains(string(saved), `- "${API_PORT:-8000}:${API_PORT:-8000}"`), string(saved))
+
+	// a reference with no default typed in the Compose tab takes its number from the app's .env
+	dotEnv, err := (&service.ComposeApp{WorkingDir: filepath.Dir(composeFile)}).DotEnv()
+	assert.NilError(t, err)
+	app, err = service.ComposeAppFromSettingsYAML([]byte("name: musikat\nservices:\n  musikat:\n    image: i\n    ports:\n      - 9000:${B}\n"), keep, dotEnv)
+	assert.NilError(t, err)
+	assert.Equal(t, app.Services["musikat"].Ports[0].Target, uint32(7001))
+	saved, err = service.GenerateYAMLFromComposeApp(*app)
+	assert.NilError(t, err)
+	assert.Assert(t, strings.Contains(string(saved), `- "9000:${B}"`), string(saved))
+
+	// a variable that left .env between the window's load and its save: the reference would be
+	// resolved by the save, and that number is refused rather than written in its place
+	gone := map[string]struct{}{}
+	for k := range keep {
+		if k != "API_PORT" {
+			gone[k] = struct{}{}
+		}
+	}
+	_, err = service.ComposeAppFromSettingsYAML(get, gone, nil)
+	assert.ErrorContains(t, err, "not a .env reference")
 
 	// an install with its .env (a Git deploy, the dashboard's compose import) writes it as written too
 	resolved, kept, err := service.NewComposeAppWithEnv([]byte(compose), []byte("API_PORT=8582\nA=7000\nB=7001\nHOSTIP=10.0.0.5\n"))
@@ -313,7 +334,7 @@ func TestSettingsRoundTripKeepsDotEnvSpelling(t *testing.T) {
 	logger.LogInitConsoleOnly()
 	keep := map[string]struct{}{"SECRET": {}}
 	save := func(yaml string) string {
-		app, err := service.ComposeAppFromSettingsYAML([]byte(yaml), keep)
+		app, err := service.ComposeAppFromSettingsYAML([]byte(yaml), keep, nil)
 		assert.NilError(t, err)
 		out, err := service.GenerateYAMLFromComposeApp(*app)
 		assert.NilError(t, err)
@@ -379,7 +400,7 @@ func TestSettingsRoundTripKeepsDotEnvReferenceInVolumes(t *testing.T) {
 
 	// PUT of what GET returned is a no-op, and the short syntax a user types is accepted
 	save := func(yaml string) string {
-		app, err := service.ComposeAppFromSettingsYAML([]byte(yaml), keep)
+		app, err := service.ComposeAppFromSettingsYAML([]byte(yaml), keep, nil)
 		assert.NilError(t, err)
 		out, err := service.GenerateYAMLFromComposeApp(*app)
 		assert.NilError(t, err)
@@ -444,7 +465,7 @@ func TestEditingLoadNamesTheFieldThatCannotKeepDotEnv(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Assert(t, strings.Contains(string(get), "- path: ${ENVF}\n"), string(get))
 	assert.Assert(t, !strings.Contains(string(get), "A:"), string(get)) // not merged into environment
-	saved, err := service.ComposeAppFromSettingsYAML(get, keep)
+	saved, err := service.ComposeAppFromSettingsYAML(get, keep, nil)
 	assert.NilError(t, err)
 	assert.NilError(t, os.WriteFile(composeFile, get, 0o600))
 	running, err := service.LoadComposeAppFromConfigFile(id, composeFile)
@@ -462,7 +483,7 @@ func TestSettingsSaveKeepsRuntimeReferences(t *testing.T) {
 	logger.LogInitConsoleOnly()
 	keep := map[string]struct{}{"SECRET": {}}
 	save := func(yaml string) string {
-		app, err := service.ComposeAppFromSettingsYAML([]byte(yaml), keep)
+		app, err := service.ComposeAppFromSettingsYAML([]byte(yaml), keep, nil)
 		assert.NilError(t, err)
 		out, err := service.GenerateYAMLFromComposeApp(*app)
 		assert.NilError(t, err)
@@ -540,7 +561,7 @@ func TestSettingsRoundTripKeepsNestedDotEnvReference(t *testing.T) {
 	assert.Assert(t, strings.Contains(string(get), "PLAIN: plain\n"), string(get)) // no kept reference inside: resolved as before
 	assert.Assert(t, !strings.Contains(string(get), "s3cr3t"), string(get))
 
-	saved, err := service.ComposeAppFromSettingsYAML(get, keep)
+	saved, err := service.ComposeAppFromSettingsYAML(get, keep, nil)
 	assert.NilError(t, err)
 	out, err := service.GenerateYAMLFromComposeApp(*saved)
 	assert.NilError(t, err)

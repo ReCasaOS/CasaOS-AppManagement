@@ -38,8 +38,10 @@ func containerPortValue(written string, dotEnv map[string]string) (int, error) {
 func keptTargetShortSyntax(port types.ServicePortConfig) (string, error) {
 	kept, _ := port.Extensions[keptTargetKey].(map[string]any)
 	written, _ := kept["written"].(string)
-	if written == "" {
-		return "", fmt.Errorf("%s has no `written` reference", keptTargetKey)
+	// a save resolves `written` when its variable has left .env since the editor got it: the
+	// number it became must not be written as if it were the reference
+	if written == "" || keptToken.FindString(written) != written || strings.HasPrefix(written, "$$") {
+		return "", fmt.Errorf("%s.written is %q, not a .env reference (has its variable left .env?): write the port again", keptTargetKey, written)
 	}
 	if fmt.Sprint(kept["shown"]) != strconv.FormatUint(uint64(port.Target), 10) {
 		return "", fmt.Errorf("the container port is written %s in the file: change its value in .env, or remove %s from the port to write the number %d instead", written, keptTargetKey, port.Target)

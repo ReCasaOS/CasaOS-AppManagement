@@ -200,7 +200,13 @@ func (a *AppManagement) ApplyComposeAppSettings(ctx echo.Context, id codegen.Com
 		return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
 	}
 
-	newComposeApp, err := service.ComposeAppFromSettingsYAML(buf, keep)
+	dotEnv, err := composeApp.DotEnv()
+	if err != nil {
+		message := err.Error()
+		return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
+	}
+
+	newComposeApp, err := service.ComposeAppFromSettingsYAML(buf, keep, dotEnv)
 	if err != nil {
 		message := err.Error()
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{

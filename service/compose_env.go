@@ -101,13 +101,9 @@ func (a *ComposeApp) WriteEnvFile(text []byte) error {
 // shows the value the runtime uses. A missing file yields an empty set; an unreadable one is an
 // error, an empty set would bake every value on the next save.
 func (a *ComposeApp) EnvKeys() (map[string]struct{}, error) {
-	text, err := a.EnvFileText()
+	env, err := a.DotEnv()
 	if err != nil {
 		return nil, err
-	}
-	env, err := parseEnv(text)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", a.EnvFile(), err)
 	}
 	keys := map[string]struct{}{}
 	for k := range env {
@@ -116,6 +112,19 @@ func (a *ComposeApp) EnvKeys() (map[string]struct{}, error) {
 		}
 	}
 	return keys, nil
+}
+
+// DotEnv is the app's `.env` as the runtime reads it, empty when there is none.
+func (a *ComposeApp) DotEnv() (map[string]string, error) {
+	text, err := a.EnvFileText()
+	if err != nil {
+		return nil, err
+	}
+	env, err := parseEnv(text)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", a.EnvFile(), err)
+	}
+	return env, nil
 }
 
 // keepRefs is the environment the settings pipeline resolves a kept key from: `${KEY}` itself, so
