@@ -454,6 +454,10 @@ func buildGitCommit(ctx context.Context, st *gitApp, commit string, auth git.Aut
 		if err := git.AddWorktree(ctx, st.Dir, commit, worktree, auth); err != nil {
 			return nil, err
 		}
+		// the app's own override, which COMPOSE_FILE may name, is no file of the commit
+		if err := copyGitOverride(st.Dir, worktree); err != nil {
+			return nil, err
+		}
 
 		return gitDocker.Build(ctx, st.App, worktree, filepath.Join(st.Dir, ".env"), commit, out)
 	}()

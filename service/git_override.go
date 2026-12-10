@@ -131,7 +131,13 @@ func GetGitOverride(ctx context.Context, name string) (*GitOverrideView, error) 
 		return nil, err
 	}
 	defer repo.Close()
-	view.Content = gitReadTemplate(repo, view.Path)
+	// whole: null says there is no file, never that it is large
+	if buf, err := repo.ReadFile(view.Path); err == nil {
+		text := string(buf)
+		view.Content = &text
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 
 	summary, _ := gitComposeSummary(st.Dir)
 	view.Sensitive = gitSensitiveOf(summary)
@@ -187,6 +193,10 @@ func SetGitOverride(ctx context.Context, name, content string, dryRun bool) (*Gi
 		}
 		view.Content = &content
 	} else {
+		named, _ := gitComposeFileEnvAllowing(st.Dir, filepath.Join(st.Dir, ".env"), filepath.Join(st.Dir, view.Path))
+		if slices.Contains(named, filepath.Join(st.Dir, view.Path)) {
+			return nil, GitRequestError(fmt.Sprintf("COMPOSE_FILE in the .env names %s: take it out there before deleting the file", view.Path))
+		}
 		summary, _ := gitComposeSummaryOf(gitOverrideFilesWithout(st.Dir, view.Path))
 		view.Sensitive = gitSensitiveOf(summary)
 	}
@@ -262,6 +272,40 @@ func checkGitOverride(ctx context.Context, st *gitApp, view *GitOverrideView, co
 	view.Sensitive = gitSensitiveOf(summary)
 
 	return nil
+}
+
+// copyGitOverride puts the app's own override, kept at dir, in worktree, a build's checkout
+// of a commit, so that the build reads the files a deployment will run. A commit that has a
+// file of that name keeps its own.
+func copyGitOverride(dir, worktree string) error {
+	name := gitOverrideName(worktree)
+	repo, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer repo.Close()
+	info, err := repo.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	content, err := repo.ReadFile(name)
+	if err != nil {
+		return err
+	}
+
+	work, err := os.OpenRoot(worktree)
+	if err != nil {
+		return err
+	}
+	defer work.Close()
+	if _, err := work.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+		return err // the commit's own, or what cannot be told
+	}
+	text := string(content)
+	return writeGitOverride(work, name, &text)
 }
 
 // gitOverrideFilesWithout is the files compose reads at root, the override left out.

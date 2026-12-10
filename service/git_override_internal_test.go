@@ -69,6 +69,23 @@ func TestTheOverrideOfAnAppNotDeployedYet(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, view.Ignored, false)
 	assert.DeepEqual(t, view.Sensitive, map[string][]string{"web": {"privileged"}})
+	// and not deleted while COMPOSE_FILE names it, which compose would refuse
+	_, err = SetGitOverride(ctx, "jarvis", "", true)
+	assertBadRequest(t, err, "take it out there before deleting the file")
+
+	// a build's checkout of the commit gets it, the commit having none
+	worktree := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(worktree, "compose.yaml"), []byte(testComposeFile), 0o644))
+	assert.NilError(t, copyGitOverride(st.Dir, worktree))
+	copied, err := os.ReadFile(filepath.Join(worktree, "compose.override.yaml"))
+	assert.NilError(t, err)
+	assert.Equal(t, string(copied), privilegedOverride)
+	// a commit with its own keeps it
+	assert.NilError(t, os.WriteFile(filepath.Join(worktree, "compose.override.yaml"), []byte("services: {}\n"), 0o644))
+	assert.NilError(t, copyGitOverride(st.Dir, worktree))
+	copied, err = os.ReadFile(filepath.Join(worktree, "compose.override.yaml"))
+	assert.NilError(t, err)
+	assert.Equal(t, string(copied), "services: {}\n")
 
 	// COMPOSE_FILE naming the files without it: said, as compose leaves it out
 	assert.NilError(t, os.WriteFile(filepath.Join(st.Dir, ".env"), []byte("COMPOSE_FILE=compose.yaml\n"), 0o600))
@@ -109,6 +126,9 @@ func TestTheOverrideOfADeployedAppStartsItAgain(t *testing.T) {
 	written, err = os.ReadFile(file)
 	assert.NilError(t, err)
 	assert.Equal(t, len(written), len(large))
+	view, err = GetGitOverride(ctx, "jarvis")
+	assert.NilError(t, err)
+	assert.Equal(t, len(*view.Content), len(large), "shown whole, never as no file")
 	entries, err := os.ReadDir(st.Dir)
 	assert.NilError(t, err)
 	for _, entry := range entries {
