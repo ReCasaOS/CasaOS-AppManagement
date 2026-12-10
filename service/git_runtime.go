@@ -64,6 +64,12 @@ func gitComposeFiles(root, envFile string) ([]string, error) {
 // COMPOSE_PATH_SEPARATOR or ":"; nil when there is no envFile or it names none. A name that
 // leads out of the repository, or that it does not have, is refused.
 func gitComposeFileEnv(root, envFile string) ([]string, error) {
+	return gitComposeFileEnvAllowing(root, envFile, "")
+}
+
+// gitComposeFileEnvAllowing is gitComposeFileEnv that takes allowed, a path in root, while
+// it does not exist yet: the override a save is about to create.
+func gitComposeFileEnvAllowing(root, envFile, allowed string) ([]string, error) {
 	if !pathExists(envFile) {
 		return nil, nil
 	}
@@ -86,7 +92,7 @@ func gitComposeFileEnv(root, envFile string) ([]string, error) {
 			return nil, fmt.Errorf("COMPOSE_FILE names %s, outside the repository", name)
 		}
 		file := filepath.Join(root, clean)
-		if !pathExists(file) {
+		if !pathExists(file) && file != allowed {
 			return nil, fmt.Errorf("COMPOSE_FILE names %s, which the repository does not have", name)
 		}
 		files = append(files, file)
@@ -128,6 +134,11 @@ func loadGitProject(ctx context.Context, app, root, envFile string) (*types.Proj
 		return nil, err
 	}
 
+	return loadGitProjectFiles(ctx, app, root, envFile, files)
+}
+
+// loadGitProjectFiles is loadGitProject with the compose files given.
+func loadGitProjectFiles(ctx context.Context, app, root, envFile string, files []string) (*types.Project, error) {
 	env := []string{"AppID=" + app}
 	for k, v := range baseInterpolationMap() {
 		env = append(env, k+"="+v)
