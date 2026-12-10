@@ -108,6 +108,10 @@ func TestTheFirstDeploymentWritesTheEnvFiles(t *testing.T) {
 	assert.Equal(t, st.Deployed.Commit, first)
 	assert.Assert(t, len(fake.Calls()) > 0)
 
+	view, err = GetGitApp(ctx, "jarvis")
+	assert.NilError(t, err)
+	assert.Equal(t, len(view.EnvFiles), 0, "offered for the first deployment only")
+
 	// after a deployment that succeeded, the app's settings change it
 	assertBadRequest(t, WriteGitEnvFiles(ctx, "jarvis", map[string]string{"backend/.env": "API_KEY=3\n"}), "first deployment only")
 }

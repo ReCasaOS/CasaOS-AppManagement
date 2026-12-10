@@ -266,7 +266,8 @@ func newGitAppView(ctx context.Context, st *gitApp) *GitAppView {
 	}
 	view.Compose, _ = gitComposeSummary(st.Dir)
 	view.EnvTemplate = gitEnvTemplate(st.Dir)
-	if files := gitEnvFiles(ctx, st.Dir); files != nil {
+	// offered for the first deployment only, which is when they can be written
+	if files := gitEnvFiles(ctx, st.Dir); files != nil && st.Deployed == nil {
 		view.EnvFiles = files
 	}
 
