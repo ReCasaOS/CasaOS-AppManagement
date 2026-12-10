@@ -30,6 +30,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/utils/random"
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/loader"
+	"github.com/compose-spec/compose-go/v2/template"
 	"github.com/compose-spec/compose-go/v2/types"
 	composeCmd "github.com/docker/compose/v5/cmd/compose"
 
@@ -1510,9 +1511,18 @@ func (a *ComposeApp) apply(ctx context.Context, newComposeYAML []byte, newEnv *[
 		return ErrComposeAppNotMatch
 	}
 
+	// the .env the text will run with: a port written with a reference reads it (#285)
+	dotEnv, err := a.DotEnv()
+	if newEnv != nil {
+		dotEnv, err = parseEnv(*newEnv)
+	}
+	if err != nil {
+		return err
+	}
+
 	// in the app's own folder: parsed in a temporary one, a relative `env_file: .env` was looked
 	// for there, and every save of an app that has one failed, its settings and its .env alike
-	newComposeApp, err := newComposeAppFromYAML(newComposeYAML, true, true, nil, a.WorkingDir, nil, nil, nil)
+	newComposeApp, err := newComposeAppFromYAML(newComposeYAML, true, true, nil, a.WorkingDir, nil, dotEnv, nil)
 	if err != nil {
 		return err
 	}
@@ -1933,8 +1943,9 @@ func NewComposeAppFromYAML(yaml []byte, skipInterpolation, skipValidation bool) 
 // keep is non-nil for the settings pipeline (ComposeAppFromSettingsYAML): the output is compose
 // text again, see substituteEscaping. nil resolves everything as before.
 // values are what a .env installed with the text defines (NewComposeAppWithEnv): they resolve
-// before the environment of this process. dotEnv is the app's `.env` for the settings pipeline: only
-// a container port written as a reference reads it (keptPortSyntax). profiles are the profiles turned on: a service of
+// before the environment of this process. dotEnv is the app's `.env`: only a container port written
+// as a reference reads it (keptPortSyntax); with skipInterpolation it also has the ports parsed
+// as written (apply). profiles are the profiles turned on: a service of
 // another profile is left out, as docker compose leaves it.
 func newComposeAppFromYAML(yaml []byte, skipInterpolation, skipValidation bool, keep map[string]struct{}, workingDir string, values, dotEnv map[string]string, profiles []string) (*ComposeApp, error) {
 	// workingDir is where the relative paths of the text resolve (env_file, a build context, a
@@ -1975,6 +1986,14 @@ func newComposeAppFromYAML(yaml []byte, skipInterpolation, skipValidation bool, 
 			o.SkipInterpolation = skipInterpolation
 			o.SkipValidation = skipValidation
 			o.Profiles = profiles
+			if skipInterpolation && dotEnv != nil {
+				// compose parses a short port only through interpolation, and `${PORT}:80` or
+				// `"${API_PORT:-8000}:${API_PORT:-8000}"` (#285) failed to load here: interpolate
+				// with nothing substituted, for the casts to parse what is written
+				o.SkipInterpolation = false
+				o.Interpolate.Substitute = func(text string, _ template.Mapping) (string, error) { return text, nil }
+				keepRefCasts(o, dotEnv)
+			}
 			if keep != nil {
 				keepPathRefs(o)
 				keepRefCasts(o, dotEnv)

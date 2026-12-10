@@ -95,6 +95,9 @@ func checkKeptTargets(app *ComposeApp) error {
 // EditorYAMLFromComposeApp is the one marshal that keeps the key, for the editor to send back.
 func (a ComposeApp) MarshalYAML() (any, error) {
 	project := types.Project(a)
+	if !hasKeptTarget(&a) {
+		return &project, nil // every other app: marshalled exactly as before
+	}
 	var doc yaml.Node
 	if err := doc.Encode(&project); err != nil {
 		return nil, err
@@ -117,6 +120,17 @@ func (a ComposeApp) MarshalYAML() (any, error) {
 		}
 	}
 	return &doc, nil // Node.Encode leaves the root mapping in doc, not a document
+}
+
+func hasKeptTarget(app *ComposeApp) bool {
+	for _, service := range app.Services {
+		for _, port := range service.Ports {
+			if _, ok := port.Extensions[keptTargetKey]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mappingValue is the value of key in a mapping node (or the document holding one), nil if none.
