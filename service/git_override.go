@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/git"
 	"gopkg.in/yaml.v3"
@@ -39,6 +40,10 @@ type GitOverrideView struct {
 // gitOperationOverride holds an app while its override is written and it starts again.
 const gitOperationOverride = "override"
 
+// gitOverrideStartTimeout bounds a save's start, and the start of the previous override when
+// that one fails.
+const gitOverrideStartTimeout = 20 * time.Minute
+
 // gitOverrideCap is the largest override taken.
 const gitOverrideCap = 64 << 10
 
@@ -58,12 +63,17 @@ func gitOverrideName(root string) string {
 // where the override is, or after the others. The override COMPOSE_FILE leaves out is added
 // too, for its check only.
 func gitOverrideFiles(root, override, candidate string) ([]string, error) {
-	files, err := gitComposeFiles(root, filepath.Join(root, ".env"))
+	path := filepath.Join(root, override)
+	// COMPOSE_FILE may name the override before it exists
+	files, err := gitComposeFileEnvAllowing(root, filepath.Join(root, ".env"), path)
+	if err == nil && files == nil {
+		files, err = gitComposeFiles(root, filepath.Join(root, ".env"))
+	}
 	if err != nil {
 		return nil, err
 	}
 	files = slices.Clone(files)
-	if i := slices.Index(files, filepath.Join(root, override)); i >= 0 {
+	if i := slices.Index(files, path); i >= 0 {
 		files[i] = candidate
 	} else {
 		files = append(files, candidate)
@@ -85,17 +95,20 @@ func gitSensitiveOf(summary *GitComposeView) map[string][]string {
 }
 
 // gitOverrideView is what GetGitOverride answers for st, content aside.
-func gitOverrideView(ctx context.Context, st *gitApp) (*GitOverrideView, error) {
+func gitOverrideView(ctx context.Context, st *gitApp) (view *GitOverrideView, err error) {
 	if !st.Cloned {
 		return nil, GitRequestError(fmt.Sprintf("%s is not cloned yet: check it first", st.App))
 	}
 	name := gitOverrideName(st.Dir)
-	view := &GitOverrideView{Path: name, Sensitive: map[string][]string{}}
-	view.Tracked, _ = git.IsTracked(ctx, st.Dir, name)
+	view = &GitOverrideView{Path: name, Sensitive: map[string][]string{}}
+	// unknown is not untracked: a write could replace a tracked file
+	if view.Tracked, err = git.IsTracked(ctx, st.Dir, name); err != nil {
+		return nil, err
+	}
 	if !view.Tracked && st.Check != nil && st.Check.RemoteCommit != "" {
 		view.Upstream = git.HasPath(ctx, st.Dir, st.Check.RemoteCommit, name)
 	}
-	named, _ := gitComposeFileEnv(st.Dir, filepath.Join(st.Dir, ".env"))
+	named, _ := gitComposeFileEnvAllowing(st.Dir, filepath.Join(st.Dir, ".env"), filepath.Join(st.Dir, name))
 	view.Ignored = named != nil && !slices.Contains(named, filepath.Join(st.Dir, name))
 
 	return view, nil
@@ -153,6 +166,10 @@ func SetGitOverride(ctx context.Context, name, content string, dryRun bool) (*Gi
 	if view.Tracked {
 		return nil, GitRequestError(fmt.Sprintf("the repository tracks %s: change it there", view.Path))
 	}
+	if st.Origin == gitOriginAdoptable {
+		// its containers run as they were started: a saved override would not reach them
+		return nil, GitRequestError(fmt.Sprintf("%s is not deployed by CasaOS yet: deploy it once from the Repository tab first", st.App))
+	}
 
 	repo, err := os.OpenRoot(st.Dir)
 	if err != nil {
@@ -177,7 +194,14 @@ func SetGitOverride(ctx context.Context, name, content string, dryRun bool) (*Gi
 		return view, nil
 	}
 
-	previous := gitReadTemplate(repo, view.Path)
+	// whole, whatever its size, or the save is refused: a failed start puts it back
+	var previous *string
+	if buf, err := repo.ReadFile(view.Path); err == nil {
+		text := string(buf)
+		previous = &text
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	if err := writeGitOverride(repo, view.Path, view.Content); err != nil {
 		return nil, err
 	}
@@ -185,11 +209,14 @@ func SetGitOverride(ctx context.Context, name, content string, dryRun bool) (*Gi
 		return view, nil // the first deployment reads it
 	}
 
-	if err := gitDocker.Start(ctx, st.App, st.Dir); err != nil {
+	// the start and its recovery go to the end once begun, whoever stopped waiting for them
+	run, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitOverrideStartTimeout)
+	defer cancel()
+	if err := gitDocker.Start(run, st.App, st.Dir); err != nil {
 		if rerr := writeGitOverride(repo, view.Path, previous); rerr != nil {
 			return nil, fmt.Errorf("%s did not start with the override, and the previous one could not be put back: %v (%w)", st.App, rerr, err)
 		}
-		if serr := gitDocker.Start(ctx, st.App, st.Dir); serr != nil {
+		if serr := gitDocker.Start(run, st.App, st.Dir); serr != nil {
 			return nil, fmt.Errorf("%s did not start with the override, nor with the previous one put back: %v (%w)", st.App, serr, err)
 		}
 		return nil, GitRequestError(fmt.Sprintf("%s did not start with the override, so the previous one is back: %v", st.App, err))
@@ -247,7 +274,8 @@ func gitOverrideFilesWithout(root, override string) []string {
 }
 
 // writeGitOverride writes content as name, mode 0600 (it may hold secrets), or removes the
-// file when content is nil.
+// file when content is nil. The content goes to a file of its own first, renamed over name:
+// a write that fails leaves the previous override whole.
 func writeGitOverride(repo *os.Root, name string, content *string) error {
 	if content == nil {
 		if err := repo.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -255,7 +283,8 @@ func writeGitOverride(repo *os.Root, name string, content *string) error {
 		}
 		return nil
 	}
-	file, err := repo.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	temp := fmt.Sprintf("%s.casaos-%d", name, time.Now().UnixNano())
+	file, err := repo.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -263,8 +292,17 @@ func writeGitOverride(repo *os.Root, name string, content *string) error {
 	if err == nil {
 		_, err = file.WriteString(*content)
 	}
+	if err == nil {
+		err = file.Sync()
+	}
 	if cerr := file.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil {
+		err = repo.Rename(temp, name)
+	}
+	if err != nil {
+		_ = repo.Remove(temp)
 	}
 	return err
 }

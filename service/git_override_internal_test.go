@@ -62,6 +62,14 @@ func TestTheOverrideOfAnAppNotDeployedYet(t *testing.T) {
 	assert.Equal(t, *view.Content, privilegedOverride)
 	assert.DeepEqual(t, view.Sensitive, map[string][]string{"web": {"privileged"}})
 
+	// COMPOSE_FILE naming it before it exists: created
+	assert.NilError(t, os.Remove(filepath.Join(st.Dir, "compose.override.yaml")))
+	assert.NilError(t, os.WriteFile(filepath.Join(st.Dir, ".env"), []byte("COMPOSE_FILE=compose.yaml:compose.override.yaml\n"), 0o600))
+	view, err = SetGitOverride(ctx, "jarvis", privilegedOverride, false)
+	assert.NilError(t, err)
+	assert.Equal(t, view.Ignored, false)
+	assert.DeepEqual(t, view.Sensitive, map[string][]string{"web": {"privileged"}})
+
 	// COMPOSE_FILE naming the files without it: said, as compose leaves it out
 	assert.NilError(t, os.WriteFile(filepath.Join(st.Dir, ".env"), []byte("COMPOSE_FILE=compose.yaml\n"), 0o600))
 	view, err = GetGitOverride(ctx, "jarvis")
@@ -91,6 +99,21 @@ func TestTheOverrideOfADeployedAppStartsItAgain(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, string(written), privilegedOverride)
 	assert.DeepEqual(t, fake.Calls(), []string{"start " + first[:12], "start " + first[:12]})
+
+	// a previous override larger than the editor reads is put back whole
+	large := "services:\n  web:\n    environment:\n      BIG: \"" + strings.Repeat("x", gitOverrideCap) + "\"\n"
+	assert.NilError(t, os.WriteFile(file, []byte(large), 0o600))
+	fake.startErrs = []error{errors.New("port taken"), nil}
+	_, err = SetGitOverride(ctx, "jarvis", privilegedOverride, false)
+	assertBadRequest(t, err, "the previous one is back")
+	written, err = os.ReadFile(file)
+	assert.NilError(t, err)
+	assert.Equal(t, len(written), len(large))
+	entries, err := os.ReadDir(st.Dir)
+	assert.NilError(t, err)
+	for _, entry := range entries {
+		assert.Assert(t, !strings.Contains(entry.Name(), ".casaos-"), "no copy left behind: %s", entry.Name())
+	}
 
 	// empty: removed
 	view, err = SetGitOverride(ctx, "jarvis", "\n", false)
