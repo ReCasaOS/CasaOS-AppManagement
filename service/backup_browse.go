@@ -233,8 +233,20 @@ func restorePaths(ctx context.Context, restorer BackupPartialRestorer, opts Rest
 			hostPath = filepath.Join(target.Source, filepath.FromSlash(rest))
 		}
 
+		// what this box leaves out, or the backup did, is not written: a path in it is
+		// said, and one that holds some is copied without it
+		protected, inside := protectedUnder(protectedInside(target.Exclude, operation.Exclude), rest)
+		if inside {
+			report.Missing = append(report.Missing, operation)
+			continue
+		}
+		copyCtx, err := leavingAlone(ctx, restorer, protected)
+		if err != nil {
+			return fmt.Errorf("restoring %s: %w", rel, err)
+		}
+
 		publishBackupProgress(ctx, i, len(opts.Paths), rel)
-		err = restorer.CopyBack(ctx, opts.Destination, path.Join(root, operation.Destination), rest, hostPath)
+		err = restorer.CopyBack(copyCtx, opts.Destination, path.Join(root, operation.Destination), rest, hostPath)
 		// a copy keeps nothing of a folder that held no file (BackupOperation.Empty):
 		// told so, the folder is made, as the whole restore makes it. Asked first, so an
 		// engine that kept the folder brings it back; a folder the manifest does not

@@ -19,7 +19,10 @@ import (
 
 // Opt-in against the release's real daemon, with no remote of its own: every path is a
 // local folder under t.TempDir().
-func TestSyncWithRealRclone(t *testing.T) {
+// realDaemon starts the release's rclone daemon on a Unix socket of its own, with config
+// as its rclone.conf, and a client of it.
+func realDaemon(t *testing.T, config string) (*Client, context.Context) {
+	t.Helper()
 	if os.Getenv("CASAOS_RCLONE_INTEGRATION") != "1" {
 		t.Skip("set CASAOS_RCLONE_INTEGRATION=1 to test a local rclone v1.75.1 daemon")
 	}
@@ -31,14 +34,14 @@ func TestSyncWithRealRclone(t *testing.T) {
 		binary = "rclone"
 	}
 	root := t.TempDir()
-	config := filepath.Join(root, "rclone.conf")
-	if err := os.WriteFile(config, nil, 0o600); err != nil {
+	configFile := filepath.Join(root, "rclone.conf")
+	if err := os.WriteFile(configFile, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	socket := filepath.Join(root, "rclone.sock")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
-	command := exec.CommandContext(ctx, binary, "rcd", "--rc-addr", "unix://"+socket, "--rc-no-auth", "--config", config, "--log-level", "ERROR")
+	command := exec.CommandContext(ctx, binary, "rcd", "--rc-addr", "unix://"+socket, "--rc-no-auth", "--config", configFile, "--log-level", "ERROR")
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +61,12 @@ func TestSyncWithRealRclone(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+
+	return client, ctx
+}
+
+func TestSyncWithRealRclone(t *testing.T) {
+	client, ctx := realDaemon(t, "")
 	fastPolling(t)
 
 	folder := func(name string) string {

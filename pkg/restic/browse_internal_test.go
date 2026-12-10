@@ -142,7 +142,7 @@ func TestANameIsNotReadAsAPattern(t *testing.T) {
 	if err := e.CopyBack(context.Background(), "nas", "blog/20261002/volume-data", "we[ird]*?.txt", "/host/we[ird]*?.txt"); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(f.last(), " "); !strings.HasSuffix(got, `--include /we\[ird]\*\?.txt`) {
+	if got := strings.Join(f.last(), " "); !strings.HasSuffix(got, `--include /we\[ird\]\*\?.txt`) {
 		t.Fatalf("got %q", got)
 	}
 }

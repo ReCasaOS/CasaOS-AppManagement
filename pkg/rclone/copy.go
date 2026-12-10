@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/backupfilter"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/backupprogress"
 )
 
@@ -166,16 +167,40 @@ func Destination(name, remotePath string) string {
 // the previous one when the source is wrong -- an app whose folder was unmounted
 // at the moment of the run looks exactly like an app whose files were all deleted.
 func (c *Client) CopyDirectory(ctx context.Context, source, destinationName, destinationPath string) error {
-	id, err := c.startJob("/sync/copy", map[string]string{
+	id, err := c.startJob("/sync/copy", withExcluded(ctx, map[string]string{
 		"srcFs": source,
 		"dstFs": Destination(destinationName, destinationPath),
-	})
+	}))
 	if err != nil {
 		return err
 	}
 
 	return c.waitForJob(ctx, id)
 }
+
+// withExcluded adds the folders the context leaves out (backupfilter) as filter rules,
+// anchored at the folder the job reads or writes on this host: the name alone for a file
+// of that name, and everything under it for a folder. A sync deletes nothing a filter
+// leaves out, so a restore leaves those folders as they are.
+func withExcluded(ctx context.Context, params map[string]string) map[string]string {
+	relative := backupfilter.From(ctx)
+	if len(relative) == 0 {
+		return params
+	}
+
+	rules := make([]string, 0, 2*len(relative))
+	for _, folder := range relative {
+		escaped := "/" + backupfilter.Escape(folder)
+		rules = append(rules, escaped, escaped+"/**")
+	}
+	encoded, _ := json.Marshal(map[string][]string{"ExcludeRule": rules})
+	params["_filter"] = string(encoded)
+
+	return params
+}
+
+// FiltersExcluded says the folder calls leave out what the context says (backupfilter).
+func (c *Client) FiltersExcluded() bool { return true }
 
 // CopyFile copies a single file.
 //

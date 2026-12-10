@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
-	"strings"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/backupfilter"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 )
 
@@ -83,31 +83,40 @@ func (e *Engine) CopyBack(ctx context.Context, destinationName, remotePath, sub,
 	}
 
 	abs := path.Join(snap.Paths[0], sub)
-	if sub != "" {
-		// it sits in a folder of the snapshot: the folder is the root to restore
-		// from, and its name the one thing to take. The host path ends in the same
-		// name, which the caller built from sub.
-		_, err = e.call(ctx, destinationName, "restore", snap.ID+":"+path.Dir(abs),
+	// it sits in a folder of the snapshot: the folder is the root to restore from, and its
+	// name the one thing to take. The host path ends in the same name, which the caller
+	// built from sub.
+	takeOne := func() error {
+		_, err := e.call(ctx, destinationName, "restore", snap.ID+":"+path.Dir(abs),
 			"--target", filepath.ToSlash(filepath.Dir(hostPath)), "--include", "/"+globEscape(path.Base(abs)))
 
 		return err
 	}
+	// with folders to leave alone, a folder is restored as its own root, as the whole copy
+	// is: restic refuses --include beside --exclude
+	if sub != "" && len(backupfilter.From(ctx)) == 0 {
+		return takeOne()
+	}
 
-	// the whole copy: a folder's contents into the folder, or the one file
+	// a folder's contents into the folder, or the one file
 	nodes, err := e.ls(ctx, destinationName, snap.ID, abs)
 	if err != nil {
 		return err
 	}
 	if len(nodes) == 1 && nodes[0].Path == abs {
+		if sub != "" {
+			return takeOne() // a file holds nothing to leave alone
+		}
+
 		return e.RestoreFile(ctx, destinationName, remotePath, hostPath)
 	}
 
-	_, err = e.call(ctx, destinationName, "restore", snap.ID+":"+abs, "--target", hostPath)
+	_, err = e.call(ctx, destinationName, append([]string{"restore", snap.ID + ":" + abs, "--target", hostPath}, excludeArgs(ctx, "")...)...)
 
 	return err
 }
 
 // globEscape keeps a name from being read as a pattern by --include.
 func globEscape(name string) string {
-	return strings.NewReplacer(`\`, `\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(name)
+	return backupfilter.Escape(name)
 }

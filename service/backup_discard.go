@@ -10,6 +10,8 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"go.uber.org/zap"
+
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/backupfilter"
 )
 
 // A run that fails half way leaves at the destination what it had copied, under its own
@@ -86,6 +88,9 @@ func (t *trackedCopier) begin() {
 		t.existed = slices.Contains(stamps, t.stamp)
 	}
 }
+
+// FiltersExcluded is the wrapped copier's: see backupfilter.
+func (t *trackedCopier) FiltersExcluded() bool { return backupfilter.Supported(t.BackupCopier) }
 
 func (t *trackedCopier) CopyDirectory(ctx context.Context, source, destinationName, destinationPath string) error {
 	t.begin()

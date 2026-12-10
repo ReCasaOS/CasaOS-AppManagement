@@ -49,6 +49,9 @@ type BackupEntry struct {
 	Skip string `json:"skip,omitempty"`
 	// Class is what the box's own entries are for: "config", "identity" or "machine"
 	Class string `json:"class,omitempty"`
+	// Exclude is what this box's backup settings leave out inside a folder that is
+	// copied: paths relative to Path, with forward slashes (withoutExcluded).
+	Exclude []string `json:"exclude,omitempty"`
 }
 
 // IsIncluded reports whether this entry is part of the backup.
@@ -144,7 +147,7 @@ func backupEntryForVolume(volume types.ServiceVolumeConfig, serviceName, compose
 			// find it again after a restore. Saying so beats a silent omission.
 			return BackupEntry{
 				Kind: BackupKindVolume, Service: serviceName, Target: volume.Target,
-				Skip: "an anonymous volume has no name to restore it under",
+				Skip: volumeAnonymous,
 			}
 		}
 

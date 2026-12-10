@@ -16,10 +16,10 @@ import (
 // This is the one call in the package that deletes something on this host, and
 // it deletes exactly what a restore is asked to undo.
 func (c *Client) RestoreDirectory(ctx context.Context, destinationName, remotePath, hostPath string) error {
-	id, err := c.startJob("/sync/sync", map[string]string{
+	id, err := c.startJob("/sync/sync", withExcluded(ctx, map[string]string{
 		"srcFs": Destination(destinationName, remotePath),
 		"dstFs": hostPath,
-	})
+	}))
 	if err != nil {
 		return err
 	}

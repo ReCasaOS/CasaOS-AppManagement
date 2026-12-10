@@ -36,6 +36,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/backupfilter"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/backupprogress"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 )
@@ -499,8 +500,11 @@ func (e *Engine) backup(ctx context.Context, source, destination, remotePath str
 	}
 
 	args := []string{"backup",
-		"--tag", tagOwner, "--tag", "app=" + escape(app), "--tag", "stamp=" + escape(stamp), "--tag", "key=" + escape(remotePath),
-		source}
+		"--tag", tagOwner, "--tag", "app=" + escape(app), "--tag", "stamp=" + escape(stamp), "--tag", "key=" + escape(remotePath)}
+	// restic keeps the full path it reads, and a pattern that starts with / is matched
+	// against it
+	args = append(args, excludeArgs(ctx, path.Clean(source))...)
+	args = append(args, source)
 	if backupprogress.Wanted(ctx) {
 		return e.callFollowed(ctx, destination, args...)
 	}
@@ -531,10 +535,76 @@ func (e *Engine) RestoreDirectory(ctx context.Context, destinationName, remotePa
 		return err
 	}
 
-	_, err = e.call(ctx, destinationName, "restore", snap.ID+":"+snap.Paths[0], "--target", hostPath, "--delete")
+	// what is left out is matched from the root of what is restored, and --delete
+	// deletes nothing it leaves out
+	if relative := backupfilter.From(ctx); len(relative) > 0 {
+		absent, err := e.absentAncestors(ctx, destinationName, snap, relative)
+		if err != nil {
+			return err
+		}
+		ctx = backupfilter.With(ctx, absent)
+	}
+	args := append([]string{"restore", snap.ID + ":" + snap.Paths[0], "--target", hostPath, "--delete"}, excludeArgs(ctx, "")...)
+	_, err = e.call(ctx, destinationName, args...)
 
 	return err
 }
+
+// absentAncestors is each folder to leave alone, or the topmost folder above it that the
+// snapshot does not hold as a folder: --delete removes such a folder whole, with what it holds, since
+// only the folder under it is left out. The snapshot holds nothing there, so leaving the
+// folder above alone takes nothing of the restore.
+func (e *Engine) absentAncestors(ctx context.Context, destinationName string, snap snapshot, relative []string) ([]string, error) {
+	listed := map[string]map[string]bool{}
+	held := func(dir, name string) (bool, error) {
+		if listed[dir] == nil {
+			nodes, err := e.ls(ctx, destinationName, snap.ID, dir)
+			if err != nil {
+				return false, err
+			}
+			listed[dir] = map[string]bool{}
+			for _, node := range nodes {
+				// a file or a link where the folder is: restic replaces it whole
+				listed[dir][node.Name] = node.Type == "dir"
+			}
+		}
+
+		return listed[dir][name], nil
+	}
+
+	out := make([]string, 0, len(relative))
+	for _, folder := range relative {
+		parts := strings.Split(folder, "/")
+		kept := folder
+		for i := range parts[:len(parts)-1] {
+			ok, err := held(path.Join(snap.Paths[0], path.Join(parts[:i]...)), parts[i])
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				kept = path.Join(parts[:i+1]...)
+				break
+			}
+		}
+		out = append(out, kept)
+	}
+
+	return out, nil
+}
+
+// excludeArgs is the folders the context leaves out (backupfilter) as restic patterns,
+// under root: the full path read for a backup, "" for the root of a restore.
+func excludeArgs(ctx context.Context, root string) []string {
+	args := []string{}
+	for _, folder := range backupfilter.From(ctx) {
+		args = append(args, "--exclude", backupfilter.Escape(root)+"/"+backupfilter.Escape(folder))
+	}
+
+	return args
+}
+
+// FiltersExcluded says the folder calls leave out what the context says (backupfilter).
+func (e *Engine) FiltersExcluded() bool { return true }
 
 // RestoreFile puts one file from the repository at hostPath.
 func (e *Engine) RestoreFile(ctx context.Context, destinationName, remotePath, hostPath string) error {

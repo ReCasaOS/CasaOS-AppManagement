@@ -66,6 +66,12 @@ func beforeUpdateEntries(app string, inventory []BackupEntry) (covered, notCover
 		if e.Skip != "" || e.Kind == BackupKindCompose || e.Kind == BackupKindEnv {
 			continue
 		}
+		// shortcut: a folder that holds one left out of backups is left out of this copy, as
+		// it was before backups filtered it (BackupEntry.Exclude); filter this copy and its
+		// go-back too when somebody misses it there.
+		if len(e.Exclude) > 0 {
+			continue
+		}
 
 		// compare whole, cleaned path elements: /AppData/immich-other and
 		// /AppData/immich/../Media are not immich's
