@@ -78,6 +78,8 @@ var (
 var (
 	syncDestinationKind = func(name string) (string, bool, error) { return rclone.NewClient().DestinationKind(name) }
 	syncDestinations    = func() ([]string, error) { return rclone.NewClient().Destinations() }
+	// a destination on a drive of this box answers only while its own drive is mounted (CasaOS#280)
+	syncDriveReady = func(name string, writing bool) error { return rclone.NewClient().DriveReady(name, writing) }
 	// installed apps and the apps backups are scheduled for; an error means "no names"
 	syncAppNames = func() []string {
 		names := []string{}

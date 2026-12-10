@@ -353,3 +353,29 @@ func TestAFailureOfTheRepositoryIsNotCoveredUpWhenListing(t *testing.T) {
 		t.Fatalf("fell back to the stamped copies: %v", s.calls)
 	}
 }
+
+func TestNoCopyAndNoResticCallReachesADestinationWhoseDriveIsGone(t *testing.T) {
+	gone := errors.New("the drive of destination \"usb\" is not mounted")
+	f := &fake{replies: listing()}
+	s := &stamped{}
+	r := routerWith(t, f, s, true)
+	asked := map[bool]int{}
+	r.ready = func(name string, writing bool) error { asked[writing]++; return gone }
+	r.Restic.ready = func(string) error { return gone }
+
+	if err := r.CopyDirectory(context.Background(), "/DATA/AppData/blog", "usb", "blog/x"); !errors.Is(err, gone) {
+		t.Fatalf("CopyDirectory: %v", err)
+	}
+	if err := r.CopyFile(context.Background(), "/DATA/a", "usb", "blog/x/a"); !errors.Is(err, gone) {
+		t.Fatalf("CopyFile: %v", err)
+	}
+	if err := r.Purge(context.Background(), "usb", "blog/x"); !errors.Is(err, gone) {
+		t.Fatalf("Purge: %v", err)
+	}
+	if _, err := r.Restic.Enable(context.Background(), "fresh", ""); !errors.Is(err, gone) {
+		t.Fatalf("a repository was made on whatever disk is there: %v", err)
+	}
+	if len(s.calls) != 0 || len(f.calls) != 0 || asked[true] != 2 || asked[false] != 1 {
+		t.Fatalf("rclone %v, restic %v, asked %v", s.calls, f.calls, asked)
+	}
+}

@@ -136,6 +136,10 @@ func syncGuards(task SyncTask, mode syncMode, engine syncEngine) (SyncTask, erro
 		return task, errors.New("this task's id was not issued by the box, so it has nowhere to keep its state: save it again")
 	}
 
+	if err := syncDriveReady(task.Destination, task.Direction != SyncDownload); err != nil {
+		return task, err
+	}
+
 	if task.Direction != SyncDownload {
 		if err := checkNoBoxBackups(task, engine); err != nil {
 			return task, err

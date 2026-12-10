@@ -135,13 +135,15 @@ type Engine struct {
 	run        runner
 	stream     streamer
 	repository func(destination string) string
+	// ready refuses a destination whose drive is not the one mounted at its folder (CasaOS#280); nil asks nothing
+	ready func(destination string) error
 }
 
 // New returns the engine that drives the restic binary on this box.
 func New() *Engine {
 	return &Engine{run: execRunner, stream: execStreamer, repository: func(destination string) string {
 		return "rclone:" + rclone.DestinationPrefix + destination + ":" + RepositoryFolder
-	}}
+	}, ready: func(destination string) error { return rclone.NewClient().DriveReady(destination, false) }}
 }
 
 func keyPath(destination string) (string, error) {
@@ -295,6 +297,12 @@ func (e *Engine) env(destination string) ([]string, error) {
 	key, err := keyPath(destination)
 	if err != nil {
 		return nil, err
+	}
+	// every restic call comes here: none reaches a folder whose drive is gone, not even an init
+	if e.ready != nil {
+		if err := e.ready(destination); err != nil {
+			return nil, err
+		}
 	}
 
 	return []string{

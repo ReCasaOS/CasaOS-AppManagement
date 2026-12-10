@@ -158,7 +158,12 @@ func (a *AppManagement) DeleteBackupDestination(ctx echo.Context, name codegen.B
 
 // CheckBackupDestination asks a destination whether it is reachable.
 func (a *AppManagement) CheckBackupDestination(ctx echo.Context, name codegen.BackupDestinationName) error {
-	space, err := rclone.NewClient().CheckDestination(string(name))
+	client := rclone.NewClient()
+	// a drive of this box that is not the destination's own says so, rather than the space of another disk
+	if err := client.DriveReady(string(name), false); err != nil {
+		return backupError(ctx, err)
+	}
+	space, err := client.CheckDestination(string(name))
 	if err != nil {
 		return backupError(ctx, err)
 	}

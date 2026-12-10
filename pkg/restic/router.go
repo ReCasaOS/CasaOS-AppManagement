@@ -37,13 +37,15 @@ type Router struct {
 	Restic *Engine
 
 	legacy legacy
+	// ready refuses a copy to a destination whose drive is gone or full (CasaOS#280); nil asks nothing
+	ready func(name string, writing bool) error
 }
 
 // NewRouter is the engine every backup call goes through.
 func NewRouter() *Router {
 	client := rclone.NewClient()
 
-	return &Router{Client: client, Restic: New(), legacy: client}
+	return &Router{Client: client, Restic: New(), legacy: client, ready: client.DriveReady}
 }
 
 // isNotFound is rclone saying a folder is not there: for an app that only has runs
@@ -53,6 +55,9 @@ func isNotFound(err error) bool {
 }
 
 func (r *Router) CopyDirectory(ctx context.Context, source, destinationName, destinationPath string) error {
+	if err := r.driveReady(destinationName, true); err != nil {
+		return err
+	}
 	if r.Restic.Enabled(destinationName) {
 		return r.Restic.CopyDirectory(ctx, source, destinationName, destinationPath)
 	}
@@ -61,6 +66,9 @@ func (r *Router) CopyDirectory(ctx context.Context, source, destinationName, des
 }
 
 func (r *Router) CopyFile(ctx context.Context, source, destinationName, destinationPath string) error {
+	if err := r.driveReady(destinationName, true); err != nil {
+		return err
+	}
 	if r.Restic.Enabled(destinationName) {
 		return r.Restic.CopyFile(ctx, source, destinationName, destinationPath)
 	}
@@ -198,6 +206,9 @@ func (r *Router) Runs(destinationName, appPath string) ([]string, error) {
 // Purge deletes one run, from the repository if it is there and otherwise as the
 // stamped copy it is.
 func (r *Router) Purge(ctx context.Context, destinationName, remotePath string) error {
+	if err := r.driveReady(destinationName, false); err != nil {
+		return err
+	}
 	if r.Restic.Held(destinationName) {
 		forgotten, err := r.Restic.forget(ctx, destinationName, remotePath)
 		if err != nil {
@@ -216,4 +227,13 @@ func (r *Router) Purge(ctx context.Context, destinationName, remotePath string) 
 	}
 
 	return r.legacy.Purge(ctx, destinationName, remotePath)
+}
+
+// driveReady asks ready, when there is one.
+func (r *Router) driveReady(name string, writing bool) error {
+	if r.ready == nil {
+		return nil
+	}
+
+	return r.ready(name, writing)
 }
