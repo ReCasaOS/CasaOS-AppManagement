@@ -290,10 +290,21 @@ func keepPathRefs(o *loader.Options) {
 	o.SkipResolveEnvironment = true
 }
 
-// keepRefCasts registers keptPortSyntax on `services.*.ports.*` and keptVolumeSyntax on
-// `services.*.volumes.*`. dotEnv is the app's `.env`, nil when the text has none yet: a container
+// keepRefCasts registers keptVolumeSyntax on `services.*.volumes.*` and keptPortSyntax on
+// `services.*.ports.*`. dotEnv is the app's `.env`, nil when the text has none yet: a container
 // port written as a reference is shown as the number it stands for.
 func keepRefCasts(o *loader.Options, dotEnv map[string]string) {
+	casts := map[tree.Path]interpolation.Cast{}
+	for path, cast := range o.Interpolate.TypeCastMapping { // the default mapping is shared, copy it
+		casts[path] = cast
+	}
+	casts[tree.NewPath("services", tree.PathMatchAll, "volumes", tree.PathMatchList)] = keptVolumeSyntax
+	o.Interpolate.TypeCastMapping = casts
+	keepPortRefCast(o, dotEnv)
+}
+
+// keepPortRefCast registers keptPortSyntax alone on `services.*.ports.*`.
+func keepPortRefCast(o *loader.Options, dotEnv map[string]string) {
 	casts := map[tree.Path]interpolation.Cast{}
 	for path, cast := range o.Interpolate.TypeCastMapping { // the default mapping is shared, copy it
 		casts[path] = cast
@@ -301,7 +312,6 @@ func keepRefCasts(o *loader.Options, dotEnv map[string]string) {
 	casts[tree.NewPath("services", tree.PathMatchAll, "ports", tree.PathMatchList)] = func(value string) (any, error) {
 		return keptPortSyntax(value, dotEnv)
 	}
-	casts[tree.NewPath("services", tree.PathMatchAll, "volumes", tree.PathMatchList)] = keptVolumeSyntax
 	o.Interpolate.TypeCastMapping = casts
 }
 

@@ -1992,7 +1992,7 @@ func newComposeAppFromYAML(yaml []byte, skipInterpolation, skipValidation bool, 
 				// with nothing substituted, for the casts to parse what is written
 				o.SkipInterpolation = false
 				o.Interpolate.Substitute = func(text string, _ template.Mapping) (string, error) { return text, nil }
-				keepRefCasts(o, dotEnv)
+				keepPortRefCast(o, dotEnv) // the ports only: volumes parse as before without interpolation
 			}
 			if keep != nil {
 				keepPathRefs(o)

@@ -21,6 +21,11 @@ func TestApplyParsesAPortKeptWithAReference(t *testing.T) {
 	assert.Equal(t, app.Services["musikat"].Ports[0].Published, "${API_PORT:-8000}") // nothing substituted
 	assert.Equal(t, len(app.Services["musikat"].Ports), 2)
 
+	// a reference in a volume's container path parses here as it did before
+	withVolume := text + "    volumes:\n      - /srv:/data/${SUBDIR}\n"
+	_, err = newComposeAppFromYAML([]byte(withVolume), true, true, nil, dir, nil, map[string]string{"API_PORT": "8582", "A": "1", "B": "2"}, nil)
+	assert.NilError(t, err)
+
 	// the app's own apply: a settings save of that text, and a .env save of it
 	a := &ComposeApp{Name: "musikat", WorkingDir: dir, ComposeFiles: []string{filepath.Join(dir, "docker-compose.yml")}}
 	dotEnv, err := a.DotEnv()
