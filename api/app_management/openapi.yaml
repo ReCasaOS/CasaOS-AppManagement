@@ -6351,6 +6351,12 @@ components:
         error:
           type: string
           description: Empty when the run succeeded.
+        warning:
+          type: string
+          description: >-
+            Set on a backup that finished and holds none of the app's data, only its compose file: every folder
+            and volume of the app was left out (by the box's backup settings, or because Docker could not say
+            where a volume lives). Says why. Such a run does not count for retention.
 
     BackupDestinationInfo:
       required:

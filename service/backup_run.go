@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"time"
 
 	stdjson "encoding/json"
@@ -16,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/backupfilter"
 )
 
 // Running a backup: the one place the pieces meet.
@@ -186,7 +188,7 @@ func copyPlan(ctx context.Context, manifest *BackupManifest, copier BackupCopier
 
 		var err error
 		if operation.Directory {
-			err = copier.CopyDirectory(ctx, operation.Source, destinationName, destination)
+			err = copyDirectory(ctx, copier, operation, destinationName, destination)
 		} else {
 			err = copier.CopyFile(ctx, operation.Source, destinationName, destination)
 		}
@@ -207,6 +209,20 @@ func copyPlan(ctx context.Context, manifest *BackupManifest, copier BackupCopier
 	return writeManifest(ctx, *manifest, copier, destinationName, root)
 }
 
+// copyDirectory copies a folder less what this box's settings leave out inside it. An engine
+// that cannot leave it out copies nothing of the folder: it would copy what the owner left
+// out, and a restore of it would delete or write over what is there.
+func copyDirectory(ctx context.Context, copier BackupCopier, operation BackupOperation, destinationName, destination string) error {
+	if len(operation.Exclude) > 0 {
+		if !backupfilter.Supported(copier) {
+			return errors.New("this destination cannot leave out the folders inside it this box's backup settings leave out, so it was not copied")
+		}
+		ctx = backupfilter.With(ctx, operation.Exclude)
+	}
+
+	return copier.CopyDirectory(ctx, operation.Source, destinationName, destination)
+}
+
 // sourceContent is what an operation read, measured on this host: the size of a
 // file, or of the regular files under a folder added up, and how many files that
 // was. Measured here rather than asked of the engine, so rclone and restic answer
@@ -222,7 +238,15 @@ func sourceContent(operation BackupOperation) (total int64, files int) {
 		return info.Size(), 1
 	}
 
-	_ = filepath.WalkDir(operation.Source, func(_ string, entry fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(operation.Source, func(p string, entry fs.DirEntry, err error) error {
+		// what the copy left out is not counted: see BackupOperation.Exclude
+		if rel, relErr := filepath.Rel(operation.Source, p); relErr == nil && slices.Contains(operation.Exclude, filepath.ToSlash(rel)) {
+			if entry != nil && entry.IsDir() {
+				return filepath.SkipDir
+			}
+
+			return nil
+		}
 		if err != nil || entry.IsDir() {
 			return nil
 		}

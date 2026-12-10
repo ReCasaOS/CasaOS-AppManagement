@@ -82,7 +82,7 @@ func TestAFolderInsideAnExcludedOneIsLeftOut(t *testing.T) {
 		"/d": "",
 		"/e": "kernel interface, with no contents to copy", // its own reason stays
 		"/f": "",
-		"/g": backupExclusionInsideSkip, // copying /mnt would copy /mnt/nas
+		"/g": "", // copied without /mnt/nas: see TestAFolderExcludedInsideAMountIsFilteredNotTheMount
 	}
 	for target, skip := range want {
 		if skips[target] != skip {
@@ -110,7 +110,8 @@ func TestAnUnreadableExclusionListIsAnErrorNotAnEmptyList(t *testing.T) {
 }
 
 // A restore goes by the list too. A folder left out since the backup was taken is not
-// written over by it: not the folder itself, not one inside it, not one that holds it.
+// written over by it: not the folder itself, not one inside it. One that holds it is
+// restored leaving it alone: see TestARestoreLeavesAloneTheFoldersExcludedInsideItsMount.
 func TestARestoreDoesNotWriteToAFolderLeftOut(t *testing.T) {
 	logInTempDir(t)
 	exclusionsInTempDir(t)
@@ -120,7 +121,7 @@ func TestARestoreDoesNotWriteToAFolderLeftOut(t *testing.T) {
 	// taken before anything was left out: it holds the bind at <dir>/config
 	restorer, _ := backupOf(t, app)
 
-	for _, excluded := range []string{slash + "/config", slash, slash + "/config/cache"} {
+	for _, excluded := range []string{slash + "/config", slash} {
 		if err := SetBackupExclusions([]string{excluded}); err != nil {
 			t.Fatal(err)
 		}

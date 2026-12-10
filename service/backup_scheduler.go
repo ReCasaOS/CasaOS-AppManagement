@@ -275,6 +275,12 @@ func runScheduled(ctx context.Context, now time.Time, schedule BackupSchedule, r
 		// good backup from last week in favour of a broken one from tonight.
 		return record
 	}
+	if record.Warning != "" {
+		// nor after a backup that holds no data: kept, it would push out the last one that does
+		logger.Warn("scheduled backup holds none of the app's data", zap.String("app", schedule.App), zap.String("why", record.Warning))
+
+		return record
+	}
 
 	applyRetention(ctx, schedule, runner)
 

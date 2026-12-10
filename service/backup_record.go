@@ -50,6 +50,8 @@ func finishBackupRecordWith(record *BackupRunRecord, manifest BackupManifest, er
 	record.Bytes = manifest.Bytes
 	if err != nil {
 		record.Error = err.Error()
+	} else if !record.Restore {
+		record.Warning = manifest.hollow()
 	}
 
 	if logErr := write(*record); logErr != nil {

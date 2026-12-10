@@ -35,6 +35,9 @@ type BackupRunRecord struct {
 	SkippedCount int   `json:"skipped_count"`
 	// Error is empty when the run succeeded.
 	Error string `json:"error,omitempty"`
+	// Warning is set on a backup that finished and holds none of the app's data
+	// (BackupManifest.hollow): done, and not what anybody wanted kept.
+	Warning string `json:"warning,omitempty"`
 	// Restore marks a run that put the app back from a backup rather than one
 	// that took a backup. Same log, because a person looking for what happened
 	// to an app wants both in one place, newest first.

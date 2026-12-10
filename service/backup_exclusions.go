@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	stdjson "encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/backupfilter"
 )
 
 // Folders the owner of the box never wants in a backup, whichever app mounts them: a
@@ -25,11 +28,8 @@ var (
 	backupExclusionsLock sync.Mutex
 )
 
-// The reasons the manifest gives for a folder left out this way.
-const (
-	backupExclusionSkip       = "left out by this box's backup settings"
-	backupExclusionInsideSkip = "left out whole: it holds a folder this box's backup settings leave out"
-)
+// The reason the manifest gives for a folder left out this way.
+const backupExclusionSkip = "left out by this box's backup settings"
 
 // BackupExclusions reads the list; a missing file is an empty one. A file that cannot be
 // understood is an error, and whoever asked copies nothing: carrying on without the list
@@ -117,14 +117,11 @@ func cleanBackupExclusions(paths []string) ([]string, error) {
 	return clean, nil
 }
 
-// withoutExcluded marks as skipped the folders an app mounts from inside an excluded one,
-// and the ones that hold an excluded one: copying `/DATA` would copy `/DATA/nas` with it,
-// and restoring it would write there and delete what the backup does not hold.
+// withoutExcluded marks as skipped the folders an app mounts from an excluded one or from
+// inside one, and lists on a folder the excluded ones it holds (BackupEntry.Exclude): the
+// copy and the restore leave those alone and take the rest. `/DATA/nas` excluded, a mount
+// of `/DATA` is copied without it, and a restore neither deletes nor writes over it.
 //
-// shortcut: a folder that holds an excluded one is left out whole, where the copy could
-// skip only the excluded part; hand the excluded sub-folders to rclone and restic as
-// filters, on the copy and on the restore, when leaving it out whole costs somebody a
-// backup they wanted.
 // shortcut: paths are compared as written, so a symlink to an excluded folder and a named
 // volume kept on one are still copied; resolve both when somebody is bitten by it.
 func withoutExcluded(entries []BackupEntry, excluded []string) []BackupEntry {
@@ -133,19 +130,70 @@ func withoutExcluded(entries []BackupEntry, excluded []string) []BackupEntry {
 			continue
 		}
 
+		mount := path.Clean(entry.Path)
+		inside := strings.TrimSuffix(mount, "/") + "/"
+		entries[i].Exclude = nil
 		for _, folder := range excluded {
-			if entry.Path == folder || strings.HasPrefix(entry.Path, folder+"/") {
+			if mount == folder || strings.HasPrefix(mount, folder+"/") {
 				entries[i].Skip = backupExclusionSkip
+				entries[i].Exclude = nil
 				break
 			}
-			if strings.HasPrefix(folder, entry.Path+"/") {
-				entries[i].Skip = backupExclusionInsideSkip
-				break
+			if rel, found := strings.CutPrefix(folder, inside); found {
+				entries[i].Exclude = append(entries[i].Exclude, rel)
 			}
 		}
 	}
 
 	return entries
+}
+
+// protectedInside is what a restore of a folder leaves alone: what this box leaves out
+// inside it now, so an older backup that holds it writes nothing over it, and what the
+// backup left out, so the restore deletes nothing the backup never held. The backup's
+// list is read from a file on the destination: only plain paths under the folder count.
+func protectedInside(here, held []string) []string {
+	protected := slices.Clone(here)
+	for _, rel := range held {
+		plain := rel != "" && path.Clean(rel) == rel && !strings.HasPrefix(rel, "/") && rel != ".." && !strings.HasPrefix(rel, "../")
+		if plain && rel != "." && !slices.Contains(protected, rel) {
+			protected = append(protected, rel)
+		}
+	}
+	sort.Strings(protected)
+
+	return protected
+}
+
+// protectedUnder is the protected folders of a mount seen from `rest` under it: those
+// inside it, relative to it, and whether `rest` is one of them or inside one.
+func protectedUnder(protected []string, rest string) (under []string, inside bool) {
+	if rest == "" {
+		return protected, false
+	}
+	for _, folder := range protected {
+		if rest == folder || strings.HasPrefix(rest, folder+"/") {
+			return nil, true
+		}
+		if rel, found := strings.CutPrefix(folder, rest+"/"); found {
+			under = append(under, rel)
+		}
+	}
+
+	return under, false
+}
+
+// leavingAlone is ctx telling the engine to leave the protected folders alone, or an
+// error when it cannot: its mirror would delete them, or write an older copy over them.
+func leavingAlone(ctx context.Context, engine any, protected []string) (context.Context, error) {
+	if len(protected) == 0 {
+		return ctx, nil
+	}
+	if !backupfilter.Supported(engine) {
+		return ctx, errors.New("this destination cannot leave alone the folders this box's backup settings leave out, so nothing was written there")
+	}
+
+	return backupfilter.With(ctx, protected), nil
 }
 
 // BackupInventoryHere is the app's inventory less what this box's settings leave out. A

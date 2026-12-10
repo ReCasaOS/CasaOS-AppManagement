@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/backupfilter"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 )
 
@@ -56,6 +57,10 @@ func NewRouter() *Router {
 func isNotFound(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "directory not found")
 }
+
+// FiltersExcluded says the folder calls leave out what the context says (backupfilter):
+// the repository always does, the stamped copies when their client does.
+func (r *Router) FiltersExcluded() bool { return backupfilter.Supported(r.legacy) }
 
 func (r *Router) CopyDirectory(ctx context.Context, source, destinationName, destinationPath string) error {
 	return r.watched(ctx, destinationName, func(ctx context.Context) error {

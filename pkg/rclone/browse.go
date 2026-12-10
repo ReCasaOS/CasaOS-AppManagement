@@ -81,10 +81,10 @@ func (c *Client) CopyBack(ctx context.Context, destinationName, remotePath, sub,
 		return c.RestoreFile(ctx, destinationName, remote, hostPath)
 	}
 
-	id, err := c.startJob("/sync/copy", map[string]string{
+	id, err := c.startJob("/sync/copy", withExcluded(ctx, map[string]string{
 		"srcFs": Destination(destinationName, remote),
 		"dstFs": hostPath,
-	})
+	}))
 	if err != nil {
 		return err
 	}

@@ -41,6 +41,10 @@ type BackupOperation struct {
 	// A repository keeps it, with its sub-folders and links (restoreMarkedFolder).
 	// Optional, so the format version stays: an older reader ignores it.
 	Empty bool `json:"empty,omitempty"`
+	// Exclude is what was left out inside this folder, relative to Source, with
+	// forward slashes: neither copied, nor deleted or written over by a restore.
+	// Optional, so the format version stays.
+	Exclude []string `json:"exclude,omitempty"`
 }
 
 // BackupManifest is written at the root of every backup, and is the only thing a
@@ -79,6 +83,31 @@ func (m BackupManifest) unmarked() bool {
 	return !m.MarksEmpty && !slices.ContainsFunc(m.Operations, func(o BackupOperation) bool { return o.Empty })
 }
 
+// hollow says why a backup holds none of the app's data when every folder and volume
+// it has was left out, by this box's settings or because Docker could not place it: only
+// the compose file was copied, and the run must not read as a plain success. "" when it
+// holds some data, or the app has none to hold.
+func (m BackupManifest) hollow() string {
+	if slices.ContainsFunc(m.Operations, func(o BackupOperation) bool {
+		return o.Kind == BackupKindBind || o.Kind == BackupKindVolume
+	}) {
+		return ""
+	}
+
+	reasons := []string{}
+	for _, entry := range m.Skipped {
+		data := entry.Kind == BackupKindBind || entry.Kind == BackupKindVolume
+		if data && (entry.Skip == backupExclusionSkip || entry.Skip == volumeNotPlaced) && !slices.Contains(reasons, entry.Skip) {
+			reasons = append(reasons, entry.Skip)
+		}
+	}
+	if len(reasons) == 0 {
+		return ""
+	}
+
+	return "none of the app's data was copied, only its definition: every folder of it is " + strings.Join(reasons, ", or ")
+}
+
 // BackupGit is a git app's origin as a backup records it. Never a key or a token.
 type BackupGit struct {
 	Remote string `json:"remote"`
@@ -91,6 +120,9 @@ type BackupGit struct {
 	TagPattern  string `json:"tag_pattern,omitempty"`
 	Prereleases bool   `json:"prereleases,omitempty"`
 }
+
+// volumeNotPlaced is why a volume Docker could not place is not copied.
+const volumeNotPlaced = "Docker could not say where this volume lives"
 
 // BackupFormatVersion is bumped when the layout changes in a way a reader must
 // know about.
@@ -141,7 +173,7 @@ func PlanBackup(app string, inventory []BackupEntry, volumeMountpoints map[strin
 		case BackupKindVolume:
 			mountpoint, known := volumeMountpoints[entry.Volume]
 			if !known || mountpoint == "" {
-				entry.Skip = "Docker could not say where this volume lives"
+				entry.Skip = volumeNotPlaced
 				manifest.Skipped = append(manifest.Skipped, entry)
 				continue
 			}
@@ -158,6 +190,7 @@ func PlanBackup(app string, inventory []BackupEntry, volumeMountpoints map[strin
 				Kind: entry.Kind, Source: entry.Path, Directory: true,
 				Destination: fmt.Sprintf("binds/%d", bind),
 				Service:     entry.Service, Target: entry.Target, Class: entry.Class,
+				Exclude: entry.Exclude,
 			})
 		}
 	}

@@ -740,7 +740,7 @@ func backupRunOut(record service.BackupRunRecord) codegen.BackupRunRecord {
 		StartedAt: &record.StartedAt, FinishedAt: &record.FinishedAt,
 		Scheduled: &record.Scheduled, ContainersStopped: &record.ContainersStopped,
 		Copied: &record.Copied, SkippedCount: &record.SkippedCount, Bytes: &record.Bytes,
-		Error: &record.Error, Restore: &record.Restore,
+		Error: &record.Error, Restore: &record.Restore, Warning: &record.Warning,
 	}
 }
 

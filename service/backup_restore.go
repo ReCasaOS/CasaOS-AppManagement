@@ -315,11 +315,18 @@ func restoreBackup(ctx context.Context, installed *ComposeApp, docker backupDock
 		publishBackupProgress(ctx, i, len(local.Operations), operation.Destination)
 
 		remote := path.Join(root, operation.Destination)
+		folderCtx := ctx
+		if operation.Directory {
+			folderCtx, err = leavingAlone(ctx, restorer, protectedInside(operation.Exclude, held.Exclude))
+			if err != nil {
+				return report, fmt.Errorf("restoring %s: %w", operation.Destination, err)
+			}
+		}
 		switch {
 		case operation.Directory && held.Directory && held.Empty:
-			err = restoreMarkedFolder(ctx, restorer, opts.Destination, remote, operation.Source)
+			err = restoreMarkedFolder(folderCtx, restorer, opts.Destination, remote, operation.Source)
 		case operation.Directory:
-			err = restorer.RestoreDirectory(ctx, opts.Destination, remote, operation.Source)
+			err = restorer.RestoreDirectory(folderCtx, opts.Destination, remote, operation.Source)
 		default:
 			err = restorer.RestoreFile(ctx, opts.Destination, remote, operation.Source)
 		}
