@@ -74,6 +74,8 @@ func gitEnvFiles(ctx context.Context, root string) []GitEnvFileView {
 		return nil
 	}
 
+	// compose resolves an env_file against the project directory, the first file's folder
+	project := filepath.Dir(files[0])
 	names := map[string]bool{}
 	for _, file := range files {
 		buf, err := os.ReadFile(file)
@@ -90,7 +92,13 @@ func gitEnvFiles(ctx context.Context, root string) []GitEnvFileView {
 		}
 		for _, service := range parsed.Services {
 			for _, name := range gitEnvFileNames(service.EnvFile) {
-				names[name] = true
+				rel, err := filepath.Rel(root, filepath.Join(project, filepath.FromSlash(name)))
+				if err != nil {
+					continue
+				}
+				if rel = filepath.ToSlash(rel); rel != ".env" && rel != ".." && !strings.HasPrefix(rel, "../") {
+					names[rel] = true
+				}
 			}
 		}
 	}
@@ -103,6 +111,9 @@ func gitEnvFiles(ctx context.Context, root string) []GitEnvFileView {
 
 	views := []GitEnvFileView{}
 	for name := range names {
+		if !gitEnvFileWritable(repo, name) {
+			continue
+		}
 		if tracked, err := git.IsTracked(ctx, root, name); err != nil || tracked {
 			continue
 		}
@@ -140,36 +151,36 @@ func gitEnvFileNames(value any) []string {
 		if !required || name == "" || strings.Contains(name, "$") || path.IsAbs(name) || filepath.IsAbs(name) {
 			continue
 		}
-		name = path.Clean(filepath.ToSlash(name))
-		if name == ".env" || name == ".." || strings.HasPrefix(name, "../") {
-			continue
-		}
-		names = append(names, name)
+		names = append(names, path.Clean(filepath.ToSlash(name)))
 	}
 	return names
 }
 
-// WriteGitEnvFiles writes files, env_files of the app named by gitEnvFiles, before its first
-// deployment: by path, the text to write. A file already there (a deployment that failed on
-// one of its values) is written again. Refused once a deployment has succeeded, as the root
-// `.env`; the app's own settings change them after that.
-func WriteGitEnvFiles(ctx context.Context, name string, files map[string]string) error {
+// gitEnvFileWritable reports whether name, relative to the repository, may be written: nothing
+// of git's own (.git), no folder on the way that is a link (a committed `alias -> .` would
+// make a tracked file look untracked to git), and the file itself regular or absent.
+func gitEnvFileWritable(repo *os.Root, name string) bool {
+	parts := strings.Split(name, "/")
+	for i, part := range parts {
+		if strings.EqualFold(part, ".git") {
+			return false
+		}
+		info, err := repo.Lstat(strings.Join(parts[:i+1], "/"))
+		if errors.Is(err, os.ErrNotExist) {
+			return true // created as plain folders
+		}
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || (i < len(parts)-1 && !info.IsDir()) || (i == len(parts)-1 && !info.Mode().IsRegular()) {
+			return false
+		}
+	}
+	return true
+}
+
+// checkGitEnvFiles refuses files, by path the env_files a first deployment writes, unless each
+// is one gitEnvFiles offers, in dotenv syntax. The caller holds the app.
+func checkGitEnvFiles(ctx context.Context, st *gitApp, files map[string]string) error {
 	if len(files) == 0 {
 		return nil
-	}
-
-	end, err := Begin(name, gitOperationDeploy)
-	if err != nil {
-		return err
-	}
-	defer end()
-
-	st, err := findGitApp(ctx, name)
-	if err != nil {
-		return err
-	}
-	if !st.Cloned {
-		return GitRequestError(fmt.Sprintf("%s is not cloned yet: check it first", st.App))
 	}
 	if st.Deployed != nil {
 		return GitRequestError("env files are written with the first deployment only")
@@ -188,7 +199,15 @@ func WriteGitEnvFiles(ctx context.Context, name string, files map[string]string)
 			return GitRequestError(fmt.Sprintf("%s: %v", path, err))
 		}
 	}
+	return nil
+}
 
+// writeGitEnvFiles writes files checkGitEnvFiles let through, mode 0600; a file already there
+// (a deployment that failed on one of its values) is written again.
+func writeGitEnvFiles(st *gitApp, files map[string]string) error {
+	if len(files) == 0 {
+		return nil
+	}
 	repo, err := os.OpenRoot(st.Dir)
 	if err != nil {
 		return err
@@ -196,10 +215,8 @@ func WriteGitEnvFiles(ctx context.Context, name string, files map[string]string)
 	defer repo.Close()
 
 	for name, text := range files {
-		if info, err := repo.Lstat(name); err == nil && !info.Mode().IsRegular() {
-			return GitRequestError(fmt.Sprintf("%s is not a regular file", name))
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		if !gitEnvFileWritable(repo, name) {
+			return GitRequestError(fmt.Sprintf("%s cannot be written", name))
 		}
 		if dir := path.Dir(name); dir != "." {
 			if err := repo.MkdirAll(dir, 0o755); err != nil {
@@ -211,7 +228,11 @@ func WriteGitEnvFiles(ctx context.Context, name string, files map[string]string)
 		if err != nil {
 			return err
 		}
-		_, err = file.WriteString(text)
+		// a file already there keeps its mode otherwise
+		err = file.Chmod(0o600)
+		if err == nil {
+			_, err = file.WriteString(text)
+		}
 		if cerr := file.Close(); err == nil {
 			err = cerr
 		}

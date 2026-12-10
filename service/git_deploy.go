@@ -42,19 +42,26 @@ var gitCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // follows tags, the highest eligible tag), in the background. A commit of the history is a
 // revert. env is written as .env first.
 func DeployGitApp(ctx context.Context, name, commit string, env *string) (*GitAppView, error) {
-	return startGitDeploy(ctx, name, commit, "", env, gitTriggerManual)
+	return startGitDeploy(ctx, name, commit, "", env, nil, gitTriggerManual)
 }
 
 // DeployGitAppTag deploys tag, one of the eligible tags of an app that follows tags, lower ones
 // included, or the highest when tag is empty, in the background. A tag whose commit ran is a
 // revert. env is written as .env first.
 func DeployGitAppTag(ctx context.Context, name, tag string, env *string) (*GitAppView, error) {
-	return startGitDeploy(ctx, name, "", tag, env, gitTriggerManual)
+	return startGitDeploy(ctx, name, "", tag, env, nil, gitTriggerManual)
+}
+
+// DeployGitAppWithEnvFiles is DeployGitAppTag when tag is set, DeployGitApp otherwise, that
+// also writes envFiles, by path the env_files the app's view offers, before its first
+// deployment, under the same hold as the deployment.
+func DeployGitAppWithEnvFiles(ctx context.Context, name, commit, tag string, env *string, envFiles map[string]string) (*GitAppView, error) {
+	return startGitDeploy(ctx, name, commit, tag, env, envFiles, gitTriggerManual)
 }
 
 // startGitDeploy checks what must hold, records the operation and starts the deployment,
 // and returns the app as the deployment starts. The guard is released when it ends.
-func startGitDeploy(ctx context.Context, name, commit, tag string, env *string, trigger gitTrigger) (*GitAppView, error) {
+func startGitDeploy(ctx context.Context, name, commit, tag string, env *string, envFiles map[string]string, trigger gitTrigger) (*GitAppView, error) {
 	if commit != "" && !gitCommitPattern.MatchString(commit) {
 		return nil, GitRequestError(fmt.Sprintf("`%s` is not a full commit hash", commit))
 	}
@@ -64,14 +71,14 @@ func startGitDeploy(ctx context.Context, name, commit, tag string, env *string, 
 		return nil, err
 	}
 
-	return deployHolding(ctx, name, commit, tag, env, trigger, end)
+	return deployHolding(ctx, name, commit, tag, env, envFiles, trigger, end)
 }
 
 // deployHolding is startGitDeploy for a caller that holds the app already: end is released
 // when the deployment ends, or before returning when it does not start. The automatic
 // deployment gives the commit and the tag its check saw; by hand, an app that follows tags is
 // given a tag, a commit of its history, or neither for the highest tag.
-func deployHolding(ctx context.Context, name, commit, tag string, env *string, trigger gitTrigger, end func()) (*GitAppView, error) {
+func deployHolding(ctx context.Context, name, commit, tag string, env *string, envFiles map[string]string, trigger gitTrigger, end func()) (*GitAppView, error) {
 	handedOff := false
 	defer func() {
 		if !handedOff {
@@ -149,10 +156,16 @@ func deployHolding(ctx context.Context, name, commit, tag string, env *string, t
 	redeploy := st.Deployed != nil && target == st.Deployed.Commit
 	revert = revert && !redeploy
 
+	if err := checkGitEnvFiles(ctx, st, envFiles); err != nil {
+		return nil, err
+	}
 	if env != nil {
 		if err := (&ComposeApp{WorkingDir: st.Dir}).WriteEnvFile([]byte(*env)); err != nil {
 			return nil, err
 		}
+	}
+	if err := writeGitEnvFiles(st, envFiles); err != nil {
+		return nil, err
 	}
 
 	kind := gitOperationBuild
@@ -577,7 +590,7 @@ func deployGitAppAutomatically(ctx context.Context, name string, end func()) {
 	}
 
 	handOver(name, gitOperationDeploy)
-	if _, err := deployHolding(ctx, name, st.Check.RemoteCommit, st.Check.RemoteTag, nil, gitTriggerAutomatic, end); err != nil {
+	if _, err := deployHolding(ctx, name, st.Check.RemoteCommit, st.Check.RemoteTag, nil, nil, gitTriggerAutomatic, end); err != nil {
 		logger.Info("no automatic deployment", zap.String("app", name), zap.Error(err))
 	}
 }
