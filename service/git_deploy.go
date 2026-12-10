@@ -455,7 +455,7 @@ func buildGitCommit(ctx context.Context, st *gitApp, commit string, auth git.Aut
 			return nil, err
 		}
 		// the app's own override, which COMPOSE_FILE may name, is no file of the commit
-		if err := copyGitOverride(st.Dir, worktree); err != nil {
+		if err := copyGitOverride(ctx, st.Dir, worktree); err != nil {
 			return nil, err
 		}
 

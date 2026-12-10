@@ -279,9 +279,13 @@ func checkGitOverride(ctx context.Context, st *gitApp, view *GitOverrideView, co
 
 // copyGitOverride puts the app's own override, kept at dir, in worktree, a build's checkout
 // of a commit, so that the build reads the files a deployment will run. A commit that has a
-// file of that name keeps its own.
-func copyGitOverride(dir, worktree string) error {
+// file of that name keeps its own, and a file dir's commit tracks is the repository's, not
+// the app's: a commit that deleted it must not get it back.
+func copyGitOverride(ctx context.Context, dir, worktree string) error {
 	name := gitOverrideName(worktree)
+	if tracked, err := git.IsTracked(ctx, dir, name); err != nil || tracked {
+		return err
+	}
 	repo, err := os.OpenRoot(dir)
 	if err != nil {
 		return err

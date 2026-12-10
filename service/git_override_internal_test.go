@@ -76,13 +76,13 @@ func TestTheOverrideOfAnAppNotDeployedYet(t *testing.T) {
 	// a build's checkout of the commit gets it, the commit having none
 	worktree := t.TempDir()
 	assert.NilError(t, os.WriteFile(filepath.Join(worktree, "compose.yaml"), []byte(testComposeFile), 0o644))
-	assert.NilError(t, copyGitOverride(st.Dir, worktree))
+	assert.NilError(t, copyGitOverride(ctx, st.Dir, worktree))
 	copied, err := os.ReadFile(filepath.Join(worktree, "compose.override.yaml"))
 	assert.NilError(t, err)
 	assert.Equal(t, string(copied), privilegedOverride)
 	// a commit with its own keeps it
 	assert.NilError(t, os.WriteFile(filepath.Join(worktree, "compose.override.yaml"), []byte("services: {}\n"), 0o644))
-	assert.NilError(t, copyGitOverride(st.Dir, worktree))
+	assert.NilError(t, copyGitOverride(ctx, st.Dir, worktree))
 	copied, err = os.ReadFile(filepath.Join(worktree, "compose.override.yaml"))
 	assert.NilError(t, err)
 	assert.Equal(t, string(copied), "services: {}\n")
@@ -169,4 +169,19 @@ func TestATrackedOverrideIsNotWritten(t *testing.T) {
 
 	_, err = SetGitOverride(ctx, "jarvis", privilegedOverride, false)
 	assertBadRequest(t, err, "the repository tracks compose.override.yaml")
+}
+
+// A file the folder's commit tracks is the repository's: a commit that deleted it does not
+// get it back in its build.
+func TestATrackedOverrideIsNotCopiedIntoABuild(t *testing.T) {
+	dir := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(testComposeFile), 0o644))
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, "compose.override.yaml"), []byte(privilegedOverride), 0o644))
+	gitShell(t, dir, "git init -q && git add -A")
+
+	worktree := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(worktree, "compose.yaml"), []byte(testComposeFile), 0o644))
+	assert.NilError(t, copyGitOverride(context.Background(), dir, worktree))
+	_, err := os.Stat(filepath.Join(worktree, "compose.override.yaml"))
+	assert.Assert(t, os.IsNotExist(err))
 }
