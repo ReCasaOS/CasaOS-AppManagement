@@ -334,15 +334,39 @@ func (a *ComposeApp) prepareUpdate(ctx context.Context) ([]byte, context.Context
 // storeComposeAppForUpdate is the catalogue's version of the app an update takes its images
 // from; nil means no catalogue entry, which is an answer rather than a failure.
 func (a *ComposeApp) storeComposeAppForUpdate() (*ComposeApp, error) {
-	storeInfo, err := a.StoreInfo(true)
-	if err != nil && !errors.Is(err, ErrComposeExtensionNameXCasaOSNotFound) {
+	id, err := a.CatalogueAppID()
+	if err != nil || id == "" {
 		return nil, err
 	}
-	if storeInfo == nil || storeInfo.StoreAppID == nil || *storeInfo.StoreAppID == "" {
-		return nil, nil
+
+	return MyService.AppStoreManagement().ComposeApp(id)
+}
+
+// selfMade is the author and the category the dashboard's form writes into an app made
+// there. Both, because the form also fills either one an app's file lacks when its
+// settings are saved; no entry of the default catalogue had both on 2026-12-10, four had
+// the author.
+const selfMade = "self"
+
+// CatalogueAppID is the catalogue entry an update of this app follows, "" when it has
+// none. The badge, the update, the plan of Update all and the upgradable list read it,
+// so they agree.
+//
+// Install stamps an app's NAME as its store_app_id, from the store or not, so for an app
+// made in the dashboard's form the id says only what it is called: one called
+// `homeassistant` was compared with the catalogue's Home Assistant, an entry it never came
+// from, and refused or updated against it (CasaOS#292).
+func (a *ComposeApp) CatalogueAppID() (string, error) {
+	storeInfo, err := a.StoreInfo(false)
+	if err != nil && !errors.Is(err, ErrComposeExtensionNameXCasaOSNotFound) {
+		return "", err
+	}
+	if storeInfo == nil || storeInfo.StoreAppID == nil ||
+		strings.EqualFold(storeInfo.Author, selfMade) && strings.EqualFold(storeInfo.Category, selfMade) {
+		return "", nil
 	}
 
-	return MyService.AppStoreManagement().ComposeApp(*storeInfo.StoreAppID)
+	return *storeInfo.StoreAppID, nil
 }
 
 // applyUpdate replaces the app with the compose file given and says so on the
