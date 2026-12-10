@@ -15,6 +15,7 @@ builds:
     ldflags:
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
+      - -X github.com/ReCasaOS/CasaOS-AppManagement/common.AppManagementVersion={{.Version}}
       - -s
       - -w
       - -extldflags "-static"
@@ -33,6 +34,7 @@ builds:
     ldflags:
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
+      - -X github.com/ReCasaOS/CasaOS-AppManagement/common.AppManagementVersion={{.Version}}
       - -s
       - -w
       - -extldflags "-static"
@@ -51,6 +53,7 @@ builds:
     ldflags:
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
+      - -X github.com/ReCasaOS/CasaOS-AppManagement/common.AppManagementVersion={{.Version}}
       - -s
       - -w
       - -extldflags "-static"
@@ -71,6 +74,7 @@ builds:
     ldflags:
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
+      - -X github.com/ReCasaOS/CasaOS-AppManagement/common.AppManagementVersion={{.Version}}
       - -s
       - -w
       - -extldflags "-static"
@@ -160,6 +164,7 @@ builds:
     ldflags:
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
+      - -X github.com/ReCasaOS/CasaOS-AppManagement/common.AppManagementVersion={{.Version}}
       - -s
       - -w
       - -extldflags "-static"
@@ -179,6 +184,7 @@ builds:
     ldflags:
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
+      - -X github.com/ReCasaOS/CasaOS-AppManagement/common.AppManagementVersion={{.Version}}
       - -s
       - -w
       - -extldflags "-static"
@@ -198,6 +204,7 @@ builds:
     ldflags:
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
+      - -X github.com/ReCasaOS/CasaOS-AppManagement/common.AppManagementVersion={{.Version}}
       - -s
       - -w
       - -extldflags "-static"
@@ -219,6 +226,7 @@ builds:
     ldflags:
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
+      - -X github.com/ReCasaOS/CasaOS-AppManagement/common.AppManagementVersion={{.Version}}
       - -s
       - -w
       - -extldflags "-static"
