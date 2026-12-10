@@ -128,6 +128,11 @@ func loadGitProject(ctx context.Context, app, root, envFile string) (*types.Proj
 		return nil, err
 	}
 
+	return loadGitProjectFiles(ctx, app, root, envFile, files)
+}
+
+// loadGitProjectFiles is loadGitProject with the compose files given.
+func loadGitProjectFiles(ctx context.Context, app, root, envFile string, files []string) (*types.Project, error) {
 	env := []string{"AppID=" + app}
 	for k, v := range baseInterpolationMap() {
 		env = append(env, k+"="+v)

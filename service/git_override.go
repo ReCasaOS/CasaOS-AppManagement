@@ -1,0 +1,270 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/git"
+	"gopkg.in/yaml.v3"
+)
+
+// GitOverrideView is a git app's own compose override (#287): the file beside the
+// repository's compose file that docker compose reads after it (`docker-compose.override.yml`
+// beside `docker-compose.yml`), which the repository does not track. Git updates keep it, and
+// every deployment reads it: the owner's volumes, environment and `x-casaos` live there
+// without touching a tracked file.
+type GitOverrideView struct {
+	Path string `json:"path"`
+	// Content is nil when there is no such file.
+	Content *string `json:"content"`
+	// Tracked: the repository has a file of that name, so it is not written here.
+	Tracked bool `json:"tracked"`
+	// Upstream: the remote's latest commit, as the last check saw it, adds a file of that
+	// name, and the update that brings it stops on the file kept here. Known once the commit
+	// is fetched: a check does not fetch, the update that stopped did.
+	Upstream bool `json:"upstream"`
+	// Ignored: COMPOSE_FILE in the .env names the files, and not this one.
+	Ignored bool `json:"ignored"`
+	// Sensitive is, by service, what the files with the override reach beyond the container.
+	Sensitive map[string][]string `json:"sensitive"`
+	// Restarted: the save started the app again, on the build that runs.
+	Restarted bool `json:"restarted"`
+}
+
+// gitOperationOverride holds an app while its override is written and it starts again.
+const gitOperationOverride = "override"
+
+// gitOverrideCap is the largest override taken.
+const gitOverrideCap = 64 << 10
+
+// gitOverrideName is the override docker compose reads beside the repository's compose
+// file, relative to root: `compose.override.yaml` beside `compose.yaml`.
+func gitOverrideName(root string) string {
+	for _, name := range gitComposeFileNames {
+		if pathExists(filepath.Join(root, name)) {
+			ext := filepath.Ext(name)
+			return strings.TrimSuffix(name, ext) + ".override" + ext
+		}
+	}
+	return "docker-compose.override.yml"
+}
+
+// gitOverrideFiles is what compose reads at root with candidate in place of the override:
+// where the override is, or after the others. The override COMPOSE_FILE leaves out is added
+// too, for its check only.
+func gitOverrideFiles(root, override, candidate string) ([]string, error) {
+	files, err := gitComposeFiles(root, filepath.Join(root, ".env"))
+	if err != nil {
+		return nil, err
+	}
+	files = slices.Clone(files)
+	if i := slices.Index(files, filepath.Join(root, override)); i >= 0 {
+		files[i] = candidate
+	} else {
+		files = append(files, candidate)
+	}
+	return files, nil
+}
+
+func gitSensitiveOf(summary *GitComposeView) map[string][]string {
+	sensitive := map[string][]string{}
+	if summary == nil {
+		return sensitive
+	}
+	for _, service := range summary.Services {
+		if len(service.Sensitive) > 0 {
+			sensitive[service.Name] = service.Sensitive
+		}
+	}
+	return sensitive
+}
+
+// gitOverrideView is what GetGitOverride answers for st, content aside.
+func gitOverrideView(ctx context.Context, st *gitApp) (*GitOverrideView, error) {
+	if !st.Cloned {
+		return nil, GitRequestError(fmt.Sprintf("%s is not cloned yet: check it first", st.App))
+	}
+	name := gitOverrideName(st.Dir)
+	view := &GitOverrideView{Path: name, Sensitive: map[string][]string{}}
+	view.Tracked, _ = git.IsTracked(ctx, st.Dir, name)
+	if !view.Tracked && st.Check != nil && st.Check.RemoteCommit != "" {
+		view.Upstream = git.HasPath(ctx, st.Dir, st.Check.RemoteCommit, name)
+	}
+	named, _ := gitComposeFileEnv(st.Dir, filepath.Join(st.Dir, ".env"))
+	view.Ignored = named != nil && !slices.Contains(named, filepath.Join(st.Dir, name))
+
+	return view, nil
+}
+
+// GetGitOverride is the override of the app named, with what the files with it reach beyond
+// the container.
+func GetGitOverride(ctx context.Context, name string) (*GitOverrideView, error) {
+	st, err := findGitApp(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	view, err := gitOverrideView(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+
+	repo, err := os.OpenRoot(st.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer repo.Close()
+	view.Content = gitReadTemplate(repo, view.Path)
+
+	summary, _ := gitComposeSummary(st.Dir)
+	view.Sensitive = gitSensitiveOf(summary)
+
+	return view, nil
+}
+
+// SetGitOverride checks content as the override of the app named: with the repository's
+// compose files it must load as a project. Unless dryRun it is then written (empty, the file
+// is removed), and a deployed app started again on the build that runs; an app that does not
+// start with it gets the previous override back. The answer says what the files with it reach
+// beyond the container, which a dry run shows before anything is written.
+func SetGitOverride(ctx context.Context, name, content string, dryRun bool) (*GitOverrideView, error) {
+	if len(content) > gitOverrideCap {
+		return nil, GitRequestError(fmt.Sprintf("the override is larger than %d KiB", gitOverrideCap>>10))
+	}
+
+	end, err := Begin(name, gitOperationOverride)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+
+	st, err := findGitApp(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	view, err := gitOverrideView(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	if view.Tracked {
+		return nil, GitRequestError(fmt.Sprintf("the repository tracks %s: change it there", view.Path))
+	}
+
+	repo, err := os.OpenRoot(st.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer repo.Close()
+	if !gitEnvFileWritable(repo, view.Path) {
+		return nil, GitRequestError(fmt.Sprintf("%s cannot be written", view.Path))
+	}
+
+	remove := strings.TrimSpace(content) == ""
+	if !remove {
+		if err := checkGitOverride(ctx, st, view, content); err != nil {
+			return nil, err
+		}
+		view.Content = &content
+	} else {
+		summary, _ := gitComposeSummaryOf(gitOverrideFilesWithout(st.Dir, view.Path))
+		view.Sensitive = gitSensitiveOf(summary)
+	}
+	if dryRun {
+		return view, nil
+	}
+
+	previous := gitReadTemplate(repo, view.Path)
+	if err := writeGitOverride(repo, view.Path, view.Content); err != nil {
+		return nil, err
+	}
+	if st.Deployed == nil {
+		return view, nil // the first deployment reads it
+	}
+
+	if err := gitDocker.Start(ctx, st.App, st.Dir); err != nil {
+		if rerr := writeGitOverride(repo, view.Path, previous); rerr != nil {
+			return nil, fmt.Errorf("%s did not start with the override, and the previous one could not be put back: %v (%w)", st.App, rerr, err)
+		}
+		if serr := gitDocker.Start(ctx, st.App, st.Dir); serr != nil {
+			return nil, fmt.Errorf("%s did not start with the override, nor with the previous one put back: %v (%w)", st.App, serr, err)
+		}
+		return nil, GitRequestError(fmt.Sprintf("%s did not start with the override, so the previous one is back: %v", st.App, err))
+	}
+	view.Restarted = true
+
+	return view, nil
+}
+
+// checkGitOverride loads the repository's compose files with content as the override, and
+// puts in view what they reach beyond the container. The content is checked from a file of
+// its own beside the others, so that relative paths read as they will.
+func checkGitOverride(ctx context.Context, st *gitApp, view *GitOverrideView, content string) error {
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(content), &doc); err != nil || doc == nil {
+		return GitRequestError("the override is not a compose file: a YAML mapping is expected")
+	}
+
+	file, err := os.CreateTemp(st.Dir, ".casaos-override-*"+filepath.Ext(view.Path))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.WriteString(content)
+	if cerr := file.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+
+	files, err := gitOverrideFiles(st.Dir, view.Path, file.Name())
+	if err != nil {
+		return err
+	}
+	if _, err := loadGitProjectFiles(ctx, st.App, st.Dir, filepath.Join(st.Dir, ".env"), files); err != nil {
+		return GitRequestError(fmt.Sprintf("the compose files do not load with the override: %v", err))
+	}
+	summary, err := gitComposeSummaryOf(files)
+	if err != nil {
+		return GitRequestError(fmt.Sprintf("the override cannot be read: %v", err))
+	}
+	view.Sensitive = gitSensitiveOf(summary)
+
+	return nil
+}
+
+// gitOverrideFilesWithout is the files compose reads at root, the override left out.
+func gitOverrideFilesWithout(root, override string) []string {
+	files, err := gitComposeFiles(root, filepath.Join(root, ".env"))
+	if err != nil {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(files), func(f string) bool { return f == filepath.Join(root, override) })
+}
+
+// writeGitOverride writes content as name, mode 0600 (it may hold secrets), or removes the
+// file when content is nil.
+func writeGitOverride(repo *os.Root, name string, content *string) error {
+	if content == nil {
+		if err := repo.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	file, err := repo.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	err = file.Chmod(0o600)
+	if err == nil {
+		_, err = file.WriteString(*content)
+	}
+	if cerr := file.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}

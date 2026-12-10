@@ -343,6 +343,12 @@ func IsTracked(ctx context.Context, dir, path string) (bool, error) {
 	return false, err
 }
 
+// HasPath reports whether commit, here, holds path, relative to the repository.
+func HasPath(ctx context.Context, dir, commit, path string) bool {
+	_, err := run(ctx, localTimeout, dir, Auth{}, "cat-file", "-e", commit+":"+path)
+	return err == nil
+}
+
 // IsAncestor reports whether ancestor is descendant or one of its ancestors.
 func IsAncestor(ctx context.Context, dir, ancestor, descendant string) (bool, error) {
 	_, err := run(ctx, localTimeout, dir, Auth{}, "merge-base", "--is-ancestor", ancestor, descendant)

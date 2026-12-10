@@ -45,6 +45,9 @@ func TestTheGitRoutesAreServed(t *testing.T) {
 		{http.MethodPut, "/v2/app_management/git/no-such-app", `{"prereleases":"yes"}`, http.StatusBadRequest},
 		{http.MethodPost, "/v2/app_management/git", `{"name":"Not A Name","url":"https://example.invalid/r.git","access":"none","follow":1}`, http.StatusBadRequest},
 		{http.MethodDelete, "/v2/app_management/git/no-such-app", "", http.StatusNotFound},
+		{http.MethodGet, "/v2/app_management/git/no-such-app/override", "", http.StatusNotFound},
+		{http.MethodPut, "/v2/app_management/git/no-such-app/override", `{"content":"services: {}","dry_run":true}`, http.StatusNotFound},
+		{http.MethodPut, "/v2/app_management/git/no-such-app/override", `{"dry_run":true}`, http.StatusBadRequest},
 	} {
 		request := httptest.NewRequest(call.method, call.path, strings.NewReader(call.body))
 		request.RemoteAddr = "127.0.0.1:40000"

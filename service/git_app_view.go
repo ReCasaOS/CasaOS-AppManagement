@@ -348,6 +348,11 @@ func gitComposeSummary(root string) (*GitComposeView, error) {
 		return nil, err
 	}
 
+	return gitComposeSummaryOf(files)
+}
+
+// gitComposeSummaryOf is what the compose files given will run.
+func gitComposeSummaryOf(files []string) (*GitComposeView, error) {
 	merged := map[string]*gitComposeService{}
 	view := &GitComposeView{Files: []string{}, Services: []GitComposeServiceView{}}
 	for _, file := range files {

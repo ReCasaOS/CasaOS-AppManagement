@@ -108,6 +108,41 @@ func (a *AppManagement) DeployGitApp(ctx echo.Context, app codegen.GitAppName) e
 	return gitAppAnswer(ctx, http.StatusAccepted, view, err)
 }
 
+// GetGitOverride and SetGitOverride are the owner's: an override may hold secrets, and
+// reach beyond the container.
+func (a *AppManagement) GetGitOverride(ctx echo.Context, app codegen.GitAppName) error {
+	if !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+	view, err := service.GetGitOverride(ctx.Request().Context(), app)
+
+	return gitOverrideAnswer(ctx, view, err)
+}
+
+func (a *AppManagement) SetGitOverride(ctx echo.Context, app codegen.GitAppName) error {
+	if !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+	var body codegen.GitOverrideRequest
+	if err := ctx.Bind(&body); err != nil {
+		message := err.Error()
+		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
+	}
+	view, err := service.SetGitOverride(ctx.Request().Context(), app, body.Content, lo.FromPtr(body.DryRun))
+
+	return gitOverrideAnswer(ctx, view, err)
+}
+
+func gitOverrideAnswer(ctx echo.Context, view *service.GitOverrideView, err error) error {
+	if err != nil {
+		return gitAppError(ctx, err)
+	}
+
+	return ctx.JSON(http.StatusOK, struct {
+		Data *service.GitOverrideView `json:"data"`
+	}{Data: view})
+}
+
 func (a *AppManagement) GetGitAppTags(ctx echo.Context, app codegen.GitAppName) error {
 	tags, err := service.GitAppTags(ctx.Request().Context(), askAs(ctx, app))
 	err = asked(app, err)

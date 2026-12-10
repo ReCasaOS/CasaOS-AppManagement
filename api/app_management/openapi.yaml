@@ -2883,6 +2883,65 @@ paths:
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
+  /git/{app}/override:
+    get:
+      summary: A git app's own compose override
+      description: |
+        The file docker compose reads after the repository's compose file
+        (`docker-compose.override.yml` beside `docker-compose.yml`, `compose.override.yaml`
+        beside `compose.yaml`), kept out of the repository: git updates keep it and every
+        deployment reads it. `content` is null when there is none. `sensitive` is, by service,
+        what the files with it reach beyond the container. Owner only.
+      operationId: getGitOverride
+      tags:
+        - Git methods
+      parameters:
+        - $ref: "#/components/parameters/GitAppName"
+      responses:
+        "200":
+          $ref: "#/components/responses/GitOverrideOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+    put:
+      summary: Write a git app's own compose override
+      description: |
+        Checked first: with the repository's compose files it must load as a project, at most
+        64 KiB, and never a file the repository tracks (400). `dry_run` stops there and answers
+        what the files with it reach beyond the container. Otherwise it is written (empty
+        content removes it) and a deployed app is started again on the build that runs, without
+        building; one that does not start with it gets the previous override back (400). 409
+        while another operation holds the app. Owner only.
+      operationId: setGitOverride
+      tags:
+        - Git methods
+      parameters:
+        - $ref: "#/components/parameters/GitAppName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GitOverrideRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/GitOverrideOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/ResponseConflict"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
   /git/{app}/tags:
     get:
       summary: The tags an app that follows tags may deploy
@@ -4405,6 +4464,17 @@ components:
               - properties:
                   data:
                     $ref: "#/components/schemas/GitApp"
+
+    GitOverrideOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    $ref: "#/components/schemas/GitOverride"
 
     GitAppTagsOK:
       description: OK
@@ -7679,6 +7749,53 @@ components:
           type: string
           description: At most 100 characters, no space; a `path.Match` glob such as `v2.*`.
         prereleases:
+          type: boolean
+
+    GitOverride:
+      required:
+        - path
+        - content
+        - tracked
+        - upstream
+        - ignored
+        - sensitive
+        - restarted
+      properties:
+        path:
+          type: string
+          example: docker-compose.override.yml
+        content:
+          type: string
+          nullable: true
+        tracked:
+          type: boolean
+          description: The repository has a file of that name, so it is not written here.
+        upstream:
+          type: boolean
+          description: |
+            The remote's latest commit, as the last check saw it, adds a file of that name: the
+            update that brings it stops on the file kept here. Known once that commit is fetched, by the update that stopped.
+        ignored:
+          type: boolean
+          description: COMPOSE_FILE in the app's `.env` names the files, and not this one.
+        sensitive:
+          type: object
+          description: By service, what the compose files with the override reach beyond the container.
+          additionalProperties:
+            type: array
+            items:
+              type: string
+        restarted:
+          type: boolean
+          description: The save started the app again, on the build that runs.
+
+    GitOverrideRequest:
+      required:
+        - content
+      properties:
+        content:
+          type: string
+        dry_run:
           type: boolean
 
     GitEnvFile:
