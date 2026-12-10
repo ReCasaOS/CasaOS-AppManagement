@@ -114,6 +114,10 @@ func syncGuards(task SyncTask, mode syncMode, engine syncEngine) (SyncTask, erro
 	if (task.NeedsDeleteConfirm || task.NeedsFirstPass) && !answered {
 		return task, ErrSyncWrongState
 	}
+	// before anything lists the destination: an unplugged drive's folder says nothing true about it
+	if err := syncDriveReady(task.Destination, task.Direction != SyncDownload); err != nil {
+		return task, err
+	}
 	others := slices.Delete(tasks, i, i+1)
 	if err := checkSyncTask(task, others); err != nil {
 		return task, err
@@ -134,10 +138,6 @@ func syncGuards(task SyncTask, mode syncMode, engine syncEngine) (SyncTask, erro
 
 	if task.Direction == SyncBoth && task.workdir() == "" {
 		return task, errors.New("this task's id was not issued by the box, so it has nowhere to keep its state: save it again")
-	}
-
-	if err := syncDriveReady(task.Destination, task.Direction != SyncDownload); err != nil {
-		return task, err
 	}
 
 	if task.Direction != SyncDownload {

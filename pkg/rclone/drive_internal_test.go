@@ -61,8 +61,9 @@ func TestADestinationRemembersTheDriveItIsSavedOn(t *testing.T) {
 		mount{Target: "ROOT/media/usb", Source: "/dev/sdb1", FSType: "exfat", UUID: "A1B2"},
 		mount{Target: "ROOT/media/old", Source: "/dev/sdc1", FSType: "vfat"},
 		mount{Target: "ROOT/media/pool", Source: "tank/backups", FSType: "zfs"},
+		mount{Target: "ROOT/media/bound", Source: "/dev/sda1[/srv]", FSType: "ext4", UUID: "system"},
 	)
-	for _, dir := range []string{"old", "pool", "bare"} {
+	for _, dir := range []string{"old", "pool", "bare", "bound"} {
 		if err := os.MkdirAll(root+"/media/"+dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -81,6 +82,9 @@ func TestADestinationRemembersTheDriveItIsSavedOn(t *testing.T) {
 	// an empty mount point is the system disk: the very place an unplugged drive leaves behind
 	if _, _, err = withDrive(root+"/media/bare/b", nil); err == nil || !strings.Contains(err.Error(), "system disk") {
 		t.Fatalf("the system disk was taken: %v", err)
+	}
+	if _, _, err = withDrive(root+"/media/bound/b", nil); err == nil || !strings.Contains(err.Error(), "system disk") {
+		t.Fatalf("a folder of the system disk bound under /media was taken: %v", err)
 	}
 }
 

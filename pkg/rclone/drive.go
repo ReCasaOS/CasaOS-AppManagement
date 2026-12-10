@@ -141,7 +141,9 @@ func withDrive(root string, parameters map[string]string) (string, map[string]st
 	if err != nil {
 		return "", nil, err
 	}
-	if target == "/" {
+	// a folder of the system disk bind-mounted elsewhere has its own target, but the system's identity
+	system, _, systemErr := driveOf("/")
+	if target == "/" || (systemErr == nil && identity == system) {
 		return "", nil, fmt.Errorf("%s is on the system disk: choose a folder on the drive the backups go to, once it is mounted", root)
 	}
 	parameters = maps.Clone(parameters)
