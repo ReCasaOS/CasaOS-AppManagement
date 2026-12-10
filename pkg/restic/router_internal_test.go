@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 )
@@ -351,5 +353,60 @@ func TestAFailureOfTheRepositoryIsNotCoveredUpWhenListing(t *testing.T) {
 	}
 	if len(s.calls) != 0 {
 		t.Fatalf("fell back to the stamped copies: %v", s.calls)
+	}
+}
+
+func TestNoCopyAndNoResticCallReachesADestinationWhoseDriveIsGone(t *testing.T) {
+	gone := errors.New("the drive of destination \"usb\" is not mounted")
+	f := &fake{replies: listing()}
+	s := &stamped{}
+	r := routerWith(t, f, s, true)
+	asked := map[bool]int{}
+	r.ready = func(name string, writing bool) error { asked[writing]++; return gone }
+	r.Restic.ready = func(string) error { return gone }
+
+	if err := r.CopyDirectory(context.Background(), "/DATA/AppData/blog", "usb", "blog/x"); !errors.Is(err, gone) {
+		t.Fatalf("CopyDirectory: %v", err)
+	}
+	if err := r.CopyFile(context.Background(), "/DATA/a", "usb", "blog/x/a"); !errors.Is(err, gone) {
+		t.Fatalf("CopyFile: %v", err)
+	}
+	if err := r.Purge(context.Background(), "usb", "blog/x"); !errors.Is(err, gone) {
+		t.Fatalf("Purge: %v", err)
+	}
+	if _, err := r.Restic.Enable(context.Background(), "fresh", ""); !errors.Is(err, gone) {
+		t.Fatalf("a repository was made on whatever disk is there: %v", err)
+	}
+	if len(s.calls) != 0 || len(f.calls) != 0 || asked[true] != 2 || asked[false] != 1 {
+		t.Fatalf("rclone %v, restic %v, asked %v", s.calls, f.calls, asked)
+	}
+}
+
+// blocking is the rclone side of a copy that runs until it is stopped.
+type blocking struct{ stamped }
+
+func (b *blocking) CopyDirectory(ctx context.Context, _, _, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestACopyStopsWhenItsDriveGoesWhileItRuns(t *testing.T) {
+	was := driveWatch
+	driveWatch = 10 * time.Millisecond
+	t.Cleanup(func() { driveWatch = was })
+
+	r := routerWith(t, &fake{replies: listing()}, &stamped{}, false)
+	r.legacy = &blocking{}
+	looks := 0
+	r.ready = func(string, bool) error {
+		if looks++; looks > 3 {
+			return errors.New("the drive of destination \"usb\" is not mounted")
+		}
+		return nil
+	}
+
+	err := r.CopyDirectory(context.Background(), "/DATA/AppData/blog", "usb", "blog/x")
+	if err == nil || !strings.Contains(err.Error(), "is not mounted") || !strings.Contains(err.Error(), "system disk") {
+		t.Fatalf("a copy went on after its drive went: %v", err)
 	}
 }

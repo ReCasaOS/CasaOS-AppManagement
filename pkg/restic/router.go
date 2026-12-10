@@ -3,8 +3,11 @@ package restic
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 )
@@ -37,13 +40,15 @@ type Router struct {
 	Restic *Engine
 
 	legacy legacy
+	// ready refuses a copy to a destination whose drive is gone or full (CasaOS#280); nil asks nothing
+	ready func(name string, writing bool) error
 }
 
 // NewRouter is the engine every backup call goes through.
 func NewRouter() *Router {
 	client := rclone.NewClient()
 
-	return &Router{Client: client, Restic: New(), legacy: client}
+	return &Router{Client: client, Restic: New(), legacy: client, ready: client.DriveReady}
 }
 
 // isNotFound is rclone saying a folder is not there: for an app that only has runs
@@ -53,19 +58,23 @@ func isNotFound(err error) bool {
 }
 
 func (r *Router) CopyDirectory(ctx context.Context, source, destinationName, destinationPath string) error {
-	if r.Restic.Enabled(destinationName) {
-		return r.Restic.CopyDirectory(ctx, source, destinationName, destinationPath)
-	}
+	return r.watched(ctx, destinationName, func(ctx context.Context) error {
+		if r.Restic.Enabled(destinationName) {
+			return r.Restic.CopyDirectory(ctx, source, destinationName, destinationPath)
+		}
 
-	return r.legacy.CopyDirectory(ctx, source, destinationName, destinationPath)
+		return r.legacy.CopyDirectory(ctx, source, destinationName, destinationPath)
+	})
 }
 
 func (r *Router) CopyFile(ctx context.Context, source, destinationName, destinationPath string) error {
-	if r.Restic.Enabled(destinationName) {
-		return r.Restic.CopyFile(ctx, source, destinationName, destinationPath)
-	}
+	return r.watched(ctx, destinationName, func(ctx context.Context) error {
+		if r.Restic.Enabled(destinationName) {
+			return r.Restic.CopyFile(ctx, source, destinationName, destinationPath)
+		}
 
-	return r.legacy.CopyFile(ctx, source, destinationName, destinationPath)
+		return r.legacy.CopyFile(ctx, source, destinationName, destinationPath)
+	})
 }
 
 // The repository is asked first, and the stamped copies only when it holds nothing
@@ -198,6 +207,9 @@ func (r *Router) Runs(destinationName, appPath string) ([]string, error) {
 // Purge deletes one run, from the repository if it is there and otherwise as the
 // stamped copy it is.
 func (r *Router) Purge(ctx context.Context, destinationName, remotePath string) error {
+	if err := r.driveReady(destinationName, false); err != nil {
+		return err
+	}
 	if r.Restic.Held(destinationName) {
 		forgotten, err := r.Restic.forget(ctx, destinationName, remotePath)
 		if err != nil {
@@ -216,4 +228,56 @@ func (r *Router) Purge(ctx context.Context, destinationName, remotePath string) 
 	}
 
 	return r.legacy.Purge(ctx, destinationName, remotePath)
+}
+
+// driveReady asks ready, when there is one.
+func (r *Router) driveReady(name string, writing bool) error {
+	if r.ready == nil {
+		return nil
+	}
+
+	return r.ready(name, writing)
+}
+
+// driveWatch is how often a copy asks again whether its drive is still there.
+var driveWatch = 2 * time.Second
+
+// watched runs copy once its drive is there, and stops it as soon as that drive goes. Asked only
+// before it, a copy that outlives an unplugged drive goes on in the folder left on the system disk:
+// rclone makes the missing folders again (seen with a lazy unmount). What landed in the seconds
+// between two looks stays there; the error says so.
+func (r *Router) watched(ctx context.Context, name string, copy func(context.Context) error) error {
+	if err := r.driveReady(name, true); err != nil {
+		return err
+	}
+	if r.ready == nil {
+		return copy(ctx)
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var gone atomic.Pointer[error]
+	go func() {
+		ticker := time.NewTicker(driveWatch)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := r.ready(name, false); err != nil {
+					gone.Store(&err)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	err := copy(ctx)
+	if lost := gone.Load(); lost != nil {
+		return fmt.Errorf("the copy was stopped: %w. What was copied in the last seconds may be in that folder on the system disk", *lost)
+	}
+
+	return err
 }

@@ -170,6 +170,12 @@ func (c *Client) CreateDestination(name, backend, root string, parameters map[st
 	if err := checkDestination(name, backend, root); err != nil {
 		return err
 	}
+	if backend == LocalBackend {
+		var err error
+		if root, parameters, err = withDrive(root, parameters); err != nil {
+			return err
+		}
+	}
 
 	if root == "" {
 		return c.createRemote(name, backend, parameters)
@@ -338,6 +344,12 @@ func (c *Client) CreateEncryptedDestination(name, backend, root string, paramete
 	}
 	if password == "" {
 		return errors.New("an encrypted destination needs a password")
+	}
+	if backend == LocalBackend {
+		var err error
+		if root, parameters, err = withDrive(strings.TrimSpace(root), parameters); err != nil {
+			return err
+		}
 	}
 
 	if err := c.createRemote(name+RawSuffix, backend, parameters); err != nil {

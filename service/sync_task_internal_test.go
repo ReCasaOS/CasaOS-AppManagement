@@ -23,10 +23,10 @@ func syncBox(t *testing.T) (data string) {
 	}
 
 	oldPath, oldState, oldRoots, oldApp := SyncTasksPath, BisyncStateDir, syncLocalRoots, syncAppData
-	oldKind, oldDests, oldNames, oldMount, oldStamps, oldPlace := syncDestinationKind, syncDestinations, syncAppNames, isMountRoot, syncStampFolders, syncDestinationPlace
+	oldKind, oldDests, oldNames, oldMount, oldStamps, oldPlace, oldReady := syncDestinationKind, syncDestinations, syncAppNames, isMountRoot, syncStampFolders, syncDestinationPlace, syncDriveReady
 	t.Cleanup(func() {
 		SyncTasksPath, BisyncStateDir, syncLocalRoots, syncAppData = oldPath, oldState, oldRoots, oldApp
-		syncDestinationKind, syncDestinations, syncAppNames, isMountRoot, syncStampFolders, syncDestinationPlace = oldKind, oldDests, oldNames, oldMount, oldStamps, oldPlace
+		syncDestinationKind, syncDestinations, syncAppNames, isMountRoot, syncStampFolders, syncDestinationPlace, syncDriveReady = oldKind, oldDests, oldNames, oldMount, oldStamps, oldPlace, oldReady
 		syncUnrecorded.Lock()
 		clear(syncUnrecorded.ids)
 		syncUnrecorded.Unlock()
@@ -42,6 +42,7 @@ func syncBox(t *testing.T) (data string) {
 	isMountRoot = func(string) bool { return false }
 	syncStampFolders = func(string, string) ([]string, error) { return nil, errors.New("directory not found") }
 	syncDestinationPlace = func(string) (string, string, string, error) { return "drive", "", "", nil }
+	syncDriveReady = func(string, bool) error { return nil }
 
 	return data
 }
