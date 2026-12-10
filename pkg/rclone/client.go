@@ -406,6 +406,10 @@ func (c *Client) backendRemote(name string) (string, map[string]string, bool, er
 	if top["type"] != "crypt" && top["type"] != "alias" {
 		return DestinationPrefix + name, top, false, nil
 	}
+	// an alias made by hand through the API, such as one to a plain folder, has no raw remote of ours under it
+	if top["type"] == "alias" && !strings.HasPrefix(top["remote"], DestinationPrefix+name+RawSuffix+":") {
+		return DestinationPrefix + name, top, false, nil
+	}
 	raw, err := c.configGet(DestinationPrefix + name + RawSuffix)
 	if err != nil {
 		return "", nil, false, err
