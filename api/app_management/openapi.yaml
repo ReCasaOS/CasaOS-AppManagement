@@ -7296,6 +7296,7 @@ components:
         - compose
         - compose_example
         - env_template
+        - env_files
         - build_log
         - webhook
       properties:
@@ -7384,6 +7385,14 @@ components:
           type: string
           nullable: true
           description: The repository's `.env.example` or `.env.sample`.
+        env_files:
+          type: array
+          description: |
+            The env_files the compose files name that git does not track (`backend/.env`), other
+            than the root `.env`, with the example committed beside each; a deployment's
+            `env_files` writes them while no deployment has succeeded.
+          items:
+            $ref: "#/components/schemas/GitEnvFile"
         build_log:
           type: string
           description: The last 64 KiB of the last build's log.
@@ -7672,6 +7681,22 @@ components:
         prereleases:
           type: boolean
 
+    GitEnvFile:
+      required:
+        - path
+        - template
+        - exists
+      properties:
+        path:
+          type: string
+          example: backend/.env
+        template:
+          type: string
+          nullable: true
+          description: "`backend/.env.example`, `backend/.env.sample` or `backend/env.example`; null when there is none."
+        exists:
+          type: boolean
+
     GitAppDeployRequest:
       properties:
         commit:
@@ -7689,6 +7714,13 @@ components:
         env:
           type: string
           description: The `.env` to write, accepted while no deployment has succeeded and never when the repository tracks `.env`.
+        env_files:
+          type: object
+          additionalProperties:
+            type: string
+          description: |
+            By path, the text of env_files the app's `env_files` lists, written before the
+            deployment; accepted while no deployment has succeeded.
 
     GitTag:
       required:

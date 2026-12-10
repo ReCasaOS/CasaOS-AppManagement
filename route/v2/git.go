@@ -96,6 +96,13 @@ func (a *AppManagement) DeployGitApp(ctx echo.Context, app codegen.GitAppName) e
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 	}
 
+	// before the deployment, which runs `docker compose up` with them
+	if body.EnvFiles != nil {
+		if err := service.WriteGitEnvFiles(ctx.Request().Context(), app, *body.EnvFiles); err != nil {
+			return gitAppAnswer(ctx, http.StatusAccepted, nil, err)
+		}
+	}
+
 	var view *service.GitAppView
 	var err error
 	switch {
