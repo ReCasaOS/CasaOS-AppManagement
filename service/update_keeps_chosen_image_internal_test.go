@@ -172,3 +172,26 @@ func TestTheOfferNamesTheVersionTheUpdateInstalls(t *testing.T) {
 	assert.Assert(t, strings.Contains(string(out), "image: acme/app:1.2.4"), string(out))
 	assert.Equal(t, tag, "1.2.4")
 }
+
+// CasaOS#292, his third report: the Big Bear entry pins Home Assistant by tag and digest,
+// `2026.11.0@sha256:…`, and the digest hid the tag from the check that refuses a
+// catalogue behind the running version. An owner on the catalogue's own repository and a
+// newer release was offered the older one.
+func TestACatalogueBehindIsRefusedWhenADigestPinsIt(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	ownImageMoved(t, false)
+
+	local := bigBearApp(t, "ghcr.io/home-assistant/home-assistant:2026.12.0")
+	store := bigBearStore(t, "ghcr.io/home-assistant/home-assistant:2026.11.0@sha256:c6c1ca9931036bf3a2c4cc088d8db25dfea3b33935a5ecc83c40349462e2f69e")
+
+	offered, reason, err := NewAppStoreManagement().IsUpdateAvailableWith(local, store)
+	assert.NilError(t, err)
+	assert.Assert(t, !offered, "an older Home Assistant was offered")
+	assert.Assert(t, strings.Contains(reason, "service app") && strings.Contains(reason, "behind"), reason)
+
+	// and a pinned catalogue ahead of it is still offered
+	ahead := bigBearStore(t, "ghcr.io/home-assistant/home-assistant:2026.12.1@sha256:aaaa")
+	offered, reason, err = NewAppStoreManagement().IsUpdateAvailableWith(local, ahead)
+	assert.NilError(t, err)
+	assert.Assert(t, offered, reason)
+}

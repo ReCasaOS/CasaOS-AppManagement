@@ -81,6 +81,18 @@ func TestBackwardsReasonRefusesWhatItCannotShowIsForward(t *testing.T) {
 		{"acme/app@sha256:aaaa", "acme/app:2.0", false},
 		{"acme/app:2.0", "acme/app@sha256:aaaa", false},
 
+		// a tag pinned by a digest is still a tag (CasaOS#292: Big Bear pins Home
+		// Assistant as tag@digest, and a catalogue behind the running one was offered)
+		{"ghcr.io/home-assistant/home-assistant:2026.12.0", "ghcr.io/home-assistant/home-assistant:2026.11.0@sha256:c6c1ca9931036bf3a2c4cc088d8db25dfea3b33935a5ecc83c40349462e2f69e", true},
+		{"ghcr.io/home-assistant/home-assistant:2026.11.0", "ghcr.io/home-assistant/home-assistant:2026.12.0@sha256:aaaa", false},
+		{"acme/app:2.0@sha256:aaaa", "acme/app:1.8@sha256:bbbb", true},
+		{"acme/app:1.8@sha256:aaaa", "acme/app:2.0", false},
+		{"acme/app:2.0@sha256:aaaa", "acme/app:2.0@sha256:bbbb", false},
+		{"registry.local:5000/acme/app:2.0", "registry.local:5000/acme/app:1.8@sha256:bbbb", true},
+		// a pin nothing can order is offered, as it was before
+		{"acme/app:latest@sha256:aaaa", "acme/app:2.0@sha256:bbbb", false},
+		{"acme/app:stable", "acme/app:nightly@sha256:bbbb", false},
+
 		// the same tag on another repository is a move, not a rollback
 		{"acme/app:2.0", "ghcr.io/acme/app:2.0", false},
 	} {
