@@ -101,10 +101,8 @@ func (a *AppManagement) DeployGitApp(ctx echo.Context, app codegen.GitAppName) e
 	switch {
 	case body.Tag != nil && body.Commit != nil:
 		err = service.GitRequestError("give a tag or a commit, not both")
-	case body.Tag != nil:
-		view, err = service.DeployGitAppTag(ctx.Request().Context(), app, *body.Tag, body.Env)
 	default:
-		view, err = service.DeployGitApp(ctx.Request().Context(), app, lo.FromPtr(body.Commit), body.Env)
+		view, err = service.DeployGitAppWithEnvFiles(ctx.Request().Context(), app, lo.FromPtr(body.Commit), lo.FromPtr(body.Tag), body.Env, lo.FromPtr(body.EnvFiles))
 	}
 
 	return gitAppAnswer(ctx, http.StatusAccepted, view, err)

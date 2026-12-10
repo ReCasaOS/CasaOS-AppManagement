@@ -155,7 +155,7 @@ func TestTheViewOfAGitAppIsTheContract(t *testing.T) {
 	sort.Strings(keys)
 	assert.DeepEqual(t, keys, []string{
 		"access", "app", "auto_deploy", "auto_paused", "blocked", "branch", "build_log", "check", "cloned", "compose",
-		"compose_example", "deployed", "dir", "env_template", "env_tracked", "follow", "head", "history", "new_commits",
+		"compose_example", "deployed", "dir", "env_files", "env_template", "env_tracked", "follow", "head", "history", "new_commits",
 		"operation", "origin", "prereleases", "remote", "state", "tag_pattern", "token_set", "webhook",
 	})
 	// an older state, without the fields, follows a branch

@@ -42,10 +42,12 @@ type GitAppView struct {
 	History    []GitHistoryView `json:"history"`
 	Compose    *GitComposeView  `json:"compose"`
 	// ComposeExample is set when the last check found no compose file in the repository.
-	ComposeExample *string        `json:"compose_example"`
-	EnvTemplate    *string        `json:"env_template"`
-	BuildLog       string         `json:"build_log"`
-	Webhook        GitWebhookView `json:"webhook"`
+	ComposeExample *string `json:"compose_example"`
+	EnvTemplate    *string `json:"env_template"`
+	// EnvFiles are the env_files git does not track, offered while no deployment succeeded.
+	EnvFiles []GitEnvFileView `json:"env_files"`
+	BuildLog string           `json:"build_log"`
+	Webhook  GitWebhookView   `json:"webhook"`
 	// Follow is `branch` or `tags`. TagPattern and Prereleases choose the tags an app that
 	// follows them may deploy, and are kept while it follows a branch.
 	Follow      string `json:"follow"`
@@ -208,7 +210,7 @@ func newGitAppView(ctx context.Context, st *gitApp) *GitAppView {
 		App: st.App, Origin: st.Origin, Dir: st.Dir, Remote: redactGitURL(st.Remote), Branch: st.Branch, Access: st.Access,
 		TokenSet:   pathExists(gitAppFile(st.App, ".token")),
 		AutoDeploy: st.AutoDeploy, AutoPaused: st.AutoPaused, Blocked: st.Blocked,
-		EnvTracked: st.EnvTracked, Cloned: st.Cloned,
+		EnvTracked: st.EnvTracked, Cloned: st.Cloned, EnvFiles: []GitEnvFileView{},
 		NewCommits: gitNewCommits(st), State: gitAppStateOf(st),
 		History:     []GitHistoryView{},
 		BuildLog:    readGitBuildLogTail(st.App),
@@ -264,6 +266,10 @@ func newGitAppView(ctx context.Context, st *gitApp) *GitAppView {
 	}
 	view.Compose, _ = gitComposeSummary(st.Dir)
 	view.EnvTemplate = gitEnvTemplate(st.Dir)
+	// offered for the first deployment only, which is when they can be written
+	if files := gitEnvFiles(ctx, st.Dir); files != nil && st.Deployed == nil {
+		view.EnvFiles = files
+	}
 
 	return view
 }
@@ -301,10 +307,15 @@ func readGitBuildLogTail(app string) string {
 }
 
 func gitEnvTemplate(root string) *string {
+	repo, err := os.OpenRoot(root)
+	if err != nil {
+		return nil
+	}
+	defer repo.Close()
+
 	for _, name := range []string{".env.example", ".env.sample"} {
-		if buf, err := os.ReadFile(filepath.Join(root, name)); err == nil {
-			text := string(buf)
-			return &text
+		if text := gitReadTemplate(repo, name); text != nil {
+			return text
 		}
 	}
 
