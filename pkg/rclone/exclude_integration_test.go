@@ -83,6 +83,16 @@ func TestExcludedFoldersWithRealRclone(t *testing.T) {
 		}
 	}
 
+	// a protected folder whose parent the copy does not hold at all
+	parentless := live()
+	write(parentless, map[string]string{"fresh/keep/x": "live", "fresh/other": "added since"})
+	if err := client.RestoreDirectory(backupfilter.With(ctx, []string{"fresh/keep"}), "local", remote, parentless); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(parentless, "fresh/keep/x"); got != "live" {
+		t.Fatalf("a protected folder under a parent the copy lacks must stay, got %q", got)
+	}
+
 	taken := live()
 	if err := client.CopyBack(backupfilter.With(ctx, []string{"data/backups"}), "local", remote, "data", filepath.Join(taken, "data")); err != nil {
 		t.Fatal(err)
