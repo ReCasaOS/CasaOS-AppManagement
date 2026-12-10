@@ -71,10 +71,10 @@ func PlanUpdateAll(ctx context.Context, apps map[string]*ComposeApp, available f
 				entry.Title = title
 			}
 			entry.Icon = info.Icon
-			if info.StoreAppID != nil && *info.StoreAppID != "" {
-				if s, err := storeCompose(string(*info.StoreAppID)); err == nil {
-					store = s
-				}
+		}
+		if id, err := app.catalogueAppID(); err == nil && id != "" {
+			if s, err := storeCompose(id); err == nil {
+				store = s
 			}
 		}
 

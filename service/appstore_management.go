@@ -546,17 +546,17 @@ func (a *AppStoreManagement) isUpdateAvailable(composeApp *ComposeApp) (bool, st
 	// Giving up here instead was how an app could wear the update badge and be told
 	// `is up to date` by the button in the same breath: the badge comes from the image
 	// check, and this never reached it.
-	storeInfo, err := composeApp.StoreInfo(false)
-	if err != nil && !errors.Is(err, ErrComposeExtensionNameXCasaOSNotFound) {
+	storeAppID, err := composeApp.catalogueAppID()
+	if err != nil {
 		logger.Error("failed to get store info of compose app, thus no update available", zap.Error(err))
 		return false, "", nil
 	}
 
-	if storeInfo == nil || storeInfo.StoreAppID == nil || *storeInfo.StoreAppID == "" {
+	if storeAppID == "" {
 		return imageUpdatable(composeApp.Name), "", nil
 	}
 
-	storeComposeApp, err := a.ComposeApp(*storeInfo.StoreAppID)
+	storeComposeApp, err := a.ComposeApp(storeAppID)
 	if err != nil {
 		logger.Error("failed to get store compose app, thus no update available", zap.Error(err))
 		return false, "", err
