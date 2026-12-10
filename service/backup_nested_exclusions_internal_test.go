@@ -337,3 +337,49 @@ func TestAMountMarkedEmptyIsRestoredLeavingTheExcludedFoldersAlone(t *testing.T)
 		t.Fatalf("the repository is told to leave the folder alone: %q", restorer.kept)
 	}
 }
+
+// CodeRabbit on #135: a mount whose files all sat in excluded folders holds no data, and
+// an anonymous volume is data left out; an empty mount with nothing excluded is still data.
+func TestAMountEmptiedByItsExclusionsHoldsNoData(t *testing.T) {
+	compose := BackupOperation{Kind: BackupKindCompose, Source: "/a/docker-compose.yml"}
+	emptied := BackupOperation{Kind: BackupKindBind, Source: "/x", Directory: true, Empty: true, Exclude: []string{"cache"}}
+	empty := BackupOperation{Kind: BackupKindBind, Source: "/y", Directory: true, Empty: true}
+	anonymous := BackupEntry{Kind: BackupKindVolume, Target: "/data", Skip: volumeAnonymous}
+
+	for name, m := range map[string]BackupManifest{
+		"emptied by its exclusions": {Operations: []BackupOperation{compose, emptied}},
+		"only an anonymous volume":  {Operations: []BackupOperation{compose}, Skipped: []BackupEntry{anonymous}},
+	} {
+		if m.hollow() == "" {
+			t.Fatalf("%s: want a warning", name)
+		}
+	}
+	for name, m := range map[string]BackupManifest{
+		"an empty mount":      {Operations: []BackupOperation{compose, empty}},
+		"emptied beside data": {Operations: []BackupOperation{compose, emptied, {Kind: BackupKindVolume, Source: "/v"}}},
+	} {
+		if why := m.hollow(); why != "" {
+			t.Fatalf("%s: want no warning, got %q", name, why)
+		}
+	}
+}
+
+// A backup that holds no data is not one of the kept, whoever ran it, and is not deleted.
+func TestRetentionDoesNotCountABackupThatHoldsNoData(t *testing.T) {
+	schedulerInTempDir(t)
+	BackupLogPath = filepath.Join(t.TempDir(), "runs.json")
+	for _, r := range []BackupRunRecord{
+		{App: "jellyfin", Destination: "offsite", Stamp: "s3", Warning: "none of the app's data"},
+		{App: "jellyfin", Destination: "elsewhere", Stamp: "s2", Warning: "another destination"},
+	} {
+		if err := RecordBackupRun(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runner := &fakeRunner{present: []string{"s1", "s2", "s3"}}
+	ApplyRetention(context.Background(), "offsite", "jellyfin", 1, runner)
+	if !slices.Equal(runner.purged, []string{"jellyfin/s1"}) {
+		t.Fatalf("s2 is kept, s3 neither counted nor deleted: %q", runner.purged)
+	}
+}

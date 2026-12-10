@@ -551,7 +551,7 @@ func (e *Engine) RestoreDirectory(ctx context.Context, destinationName, remotePa
 }
 
 // absentAncestors is each folder to leave alone, or the topmost folder above it that the
-// snapshot does not hold: --delete removes such a folder whole, with what it holds, since
+// snapshot does not hold as a folder: --delete removes such a folder whole, with what it holds, since
 // only the folder under it is left out. The snapshot holds nothing there, so leaving the
 // folder above alone takes nothing of the restore.
 func (e *Engine) absentAncestors(ctx context.Context, destinationName string, snap snapshot, relative []string) ([]string, error) {
@@ -564,7 +564,8 @@ func (e *Engine) absentAncestors(ctx context.Context, destinationName string, sn
 			}
 			listed[dir] = map[string]bool{}
 			for _, node := range nodes {
-				listed[dir][node.Name] = true
+				// a file or a link where the folder is: restic replaces it whole
+				listed[dir][node.Name] = node.Type == "dir"
 			}
 		}
 

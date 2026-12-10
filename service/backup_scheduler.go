@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -316,6 +317,22 @@ func ApplyRetention(ctx context.Context, destination, app string, keep int, runn
 
 		return
 	}
+
+	// a backup that holds none of the app's data (BackupRunRecord.Warning) is not one of
+	// the `keep`: counted, it would push out the backups that hold some. Nor is it deleted.
+	// shortcut: the log keeps its last 200 runs, so an older one counts again; record it
+	// at the destination when that bites somebody.
+	records, err := BackupRuns()
+	if err != nil {
+		logger.Error("could not read the log of runs, so nothing was deleted", zap.Error(err), zap.String("app", app))
+
+		return
+	}
+	stamps = slices.DeleteFunc(stamps, func(stamp string) bool {
+		return slices.ContainsFunc(records, func(r BackupRunRecord) bool {
+			return r.App == app && r.Destination == destination && r.Stamp == stamp && !r.Restore && r.Warning != ""
+		})
+	})
 
 	for _, stamp := range RunsToPurge(stamps, keep) {
 		if err := runner.Purge(ctx, destination, path.Join(app, stamp)); err != nil {

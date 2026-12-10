@@ -84,20 +84,26 @@ func (m BackupManifest) unmarked() bool {
 }
 
 // hollow says why a backup holds none of the app's data when every folder and volume
-// it has was left out, by this box's settings or because Docker could not place it: only
+// it has was left out, by this box's settings, because Docker could not place it or
+// because it is anonymous, or held files only in the folders left out inside it: only
 // the compose file was copied, and the run must not read as a plain success. "" when it
-// holds some data, or the app has none to hold.
+// holds some data, or the app has none to hold (an empty folder is data, kept as such).
 func (m BackupManifest) hollow() string {
-	if slices.ContainsFunc(m.Operations, func(o BackupOperation) bool {
-		return o.Kind == BackupKindBind || o.Kind == BackupKindVolume
-	}) {
-		return ""
+	reasons := []string{}
+	for _, o := range m.Operations {
+		if o.Kind != BackupKindBind && o.Kind != BackupKindVolume {
+			continue
+		}
+		if !o.Empty || len(o.Exclude) == 0 {
+			return ""
+		}
+		reasons = []string{backupExclusionSkip}
 	}
 
-	reasons := []string{}
 	for _, entry := range m.Skipped {
 		data := entry.Kind == BackupKindBind || entry.Kind == BackupKindVolume
-		if data && (entry.Skip == backupExclusionSkip || entry.Skip == volumeNotPlaced) && !slices.Contains(reasons, entry.Skip) {
+		leftOut := entry.Skip == backupExclusionSkip || entry.Skip == volumeNotPlaced || entry.Skip == volumeAnonymous
+		if data && leftOut && !slices.Contains(reasons, entry.Skip) {
 			reasons = append(reasons, entry.Skip)
 		}
 	}
@@ -123,6 +129,9 @@ type BackupGit struct {
 
 // volumeNotPlaced is why a volume Docker could not place is not copied.
 const volumeNotPlaced = "Docker could not say where this volume lives"
+
+// volumeAnonymous is why an anonymous volume is not copied (backupEntryForVolume).
+const volumeAnonymous = "an anonymous volume has no name to restore it under"
 
 // BackupFormatVersion is bumped when the layout changes in a way a reader must
 // know about.

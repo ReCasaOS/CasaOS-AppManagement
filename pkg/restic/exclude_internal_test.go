@@ -165,6 +165,21 @@ func TestExcludedFoldersWithTheRealBinary(t *testing.T) {
 		t.Fatalf("a protected folder under a parent the backup lacks must stay, got %q", got)
 	}
 
+	// a protected folder where the snapshot holds a file of that name above it
+	fileSource := t.TempDir()
+	write(fileSource, map[string]string{"db/library.db": "db", "fresh": "a file"})
+	if err := e.CopyDirectory(ctx, fileSource, "local", "jellyfin/20261003/binds-1"); err != nil {
+		t.Fatal(err)
+	}
+	overFile := live()
+	write(overFile, map[string]string{"fresh/keep/x": "live"})
+	if err := e.RestoreDirectory(backupfilter.With(ctx, []string{"fresh/keep"}), "local", "jellyfin/20261003/binds-1", overFile); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(overFile, "fresh/keep/x"); got != "live" || read(overFile, "db/library.db") != "db" {
+		t.Fatalf("a file above a protected folder must not replace it: %q, db %q", got, read(overFile, "db/library.db"))
+	}
+
 	taken := live()
 	if err := e.CopyBack(backupfilter.With(ctx, []string{"data/backups"}), "local", "jellyfin/20261001/binds-1", "data", filepath.Join(taken, "data")); err != nil {
 		t.Fatal(err)

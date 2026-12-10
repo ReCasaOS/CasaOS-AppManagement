@@ -147,7 +147,7 @@ func backupEntryForVolume(volume types.ServiceVolumeConfig, serviceName, compose
 			// find it again after a restore. Saying so beats a silent omission.
 			return BackupEntry{
 				Kind: BackupKindVolume, Service: serviceName, Target: volume.Target,
-				Skip: "an anonymous volume has no name to restore it under",
+				Skip: volumeAnonymous,
 			}
 		}
 
