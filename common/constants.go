@@ -1,8 +1,11 @@
 package common
 
+// AppManagementVersion is this component's own version. The release build stamps it with the tag
+// it builds (-X, in .goreleaser.yaml); an unstamped build says 0.0.0-dev.
+var AppManagementVersion = "0.0.0-dev"
+
 const (
 	AppManagementServiceName = "app-management"
-	AppManagementVersion     = "0.4.19"
 
 	AppsDirectoryName = "Apps"
 
