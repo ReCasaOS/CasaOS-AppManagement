@@ -129,9 +129,19 @@ func TestNothingReachesAFolderWhoseDriveIsGone(t *testing.T) {
 		t.Fatal("another drive mounted at the same folder was written to")
 	}
 
-	client, _ = localDestination(t, folder, "", 50<<30)
-	if err := client.DriveReady("usb", false); err == nil || !strings.Contains(err.Error(), "save it again") {
-		t.Fatalf("a folder saved before drives were remembered: %v", err)
+	// saved before drives were remembered: used as before, said once in the log
+	told := 0
+	oldLog := logLegacy
+	t.Cleanup(func() { logLegacy = oldLog; legacyTold.Clear() })
+	logLegacy = func(string) { told++ }
+	client, _ = localDestination(t, root+"/media/gone/backups", "", 50<<30)
+	for range 3 {
+		if err := client.DriveReady("usb", true); err != nil {
+			t.Fatalf("a folder saved before drives were remembered: %v", err)
+		}
+	}
+	if told != 1 {
+		t.Fatalf("logged %d times, want once", told)
 	}
 
 	client, _ = localDestination(t, folder, "uuid:A1B2", 10<<20)

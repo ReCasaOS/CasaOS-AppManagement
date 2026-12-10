@@ -10,6 +10,10 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"go.uber.org/zap"
 )
 
 // A destination on a drive of this box (CasaOS#280) is rclone's local backend at an absolute
@@ -155,6 +159,14 @@ func withDrive(root string, parameters map[string]string) (string, map[string]st
 	return root, parameters, nil
 }
 
+// legacyTold holds the destinations logLegacy was called for: DriveReady runs every 2 s during a copy.
+var legacyTold sync.Map
+
+// logLegacy is replaced by tests: the shared logger is not initialised there.
+var logLegacy = func(name string) {
+	logger.Warn("backup destination is a folder of this box saved before drives were remembered: its drive is not checked until it is saved again", zap.String("destination", name))
+}
+
 // DriveReady says whether a destination can be used now. Any destination that is not a folder of
 // this box can. A folder of this box can when the drive it was saved on is the one mounted there,
 // and, when writing, when that drive has MinDriveFree left. Asked before every copy, as a drive can
@@ -173,7 +185,16 @@ func (c *Client) DriveReady(name string, writing bool) error {
 		folder = strings.TrimPrefix(top["remote"], remote+":")
 	}
 	want := options[driveOption]
-	if want == "" || !path.IsAbs(folder) {
+	// saved before drives were remembered, through the API only: refusing it now would stop backups that
+	// ran until the update, so it is used as before; saving it again gives it the drive check
+	if want == "" {
+		if _, told := legacyTold.LoadOrStore(name, true); !told {
+			logLegacy(name)
+		}
+
+		return nil
+	}
+	if !path.IsAbs(folder) {
 		return fmt.Errorf("destination %q does not say which drive it is on: save it again, with its drive plugged in", name)
 	}
 	got, target, err := driveOf(folder)
