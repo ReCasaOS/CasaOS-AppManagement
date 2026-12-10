@@ -1976,7 +1976,7 @@ func newComposeAppFromYAML(yaml []byte, skipInterpolation, skipValidation bool, 
 			o.Profiles = profiles
 			if keep != nil {
 				keepPathRefs(o)
-				keepRefCasts(o)
+				keepRefCasts(o, values)
 				o.Interpolate.Substitute = substituteEscaping(settingsKeep(keep))
 			}
 

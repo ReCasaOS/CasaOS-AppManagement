@@ -100,7 +100,7 @@ func NewComposeAppWithEnv(text, env []byte) (resolved, kept *ComposeApp, err err
 	}
 	// the settings parse (ComposeAppFromSettingsYAML) with every profile: what is written keeps the
 	// services behind the profiles that are off, so that turning one on in the .env later is enough
-	if kept, err = newComposeAppFromYAML(text, false, true, keep, "", nil, []string{"*"}); err != nil {
+	if kept, err = newComposeAppFromYAML(text, false, true, keep, "", values, []string{"*"}); err != nil {
 		return nil, nil, err
 	}
 

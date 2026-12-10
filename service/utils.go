@@ -39,11 +39,19 @@ func ComposeAppFromSettingsYAML(buf []byte, keep map[string]struct{}) (*ComposeA
 		keep = map[string]struct{}{}
 	}
 	// every profile: the text is written back to the file, which keeps the services behind a profile
-	return newComposeAppFromYAML(buf, false, true, keep, "", nil, []string{"*"})
+	app, err := newComposeAppFromYAML(buf, false, true, keep, "", nil, []string{"*"})
+	if err != nil {
+		return nil, err
+	}
+	if err := checkKeptTargets(app); err != nil {
+		return nil, err
+	}
+	return app, nil
 }
 
 // GenerateYAMLFromComposeApp writes an app loaded by the settings pipeline (ComposeAppFromSettingsYAML,
-// LoadComposeAppForEditing) back to compose text; its strings are already escaped for compose.
+// LoadComposeAppForEditing) back to compose text; its strings are already escaped for compose. A
+// container port the file writes as a reference goes back as written (ComposeApp.MarshalYAML).
 func GenerateYAMLFromComposeApp(compose ComposeApp) ([]byte, error) {
 	return yaml.Marshal(compose)
 }

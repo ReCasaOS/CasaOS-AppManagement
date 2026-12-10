@@ -187,10 +187,106 @@ func TestSettingsRoundTripKeepsDotEnvReferenceInPorts(t *testing.T) {
 		}
 	}
 
-	// a reference where compose needs a number has no text form: an error, never a resolved value
-	_, composeFile = installedApp(t, "name: wg-easy\nservices:\n  wg-easy:\n    image: i\n    ports:\n      - 80:${PORT}\n", "PORT=8080\n")
+	// a reference in the host IP and the published port at once still has to be a single port
+	_, composeFile = installedApp(t, "name: wg-easy\nservices:\n  wg-easy:\n    image: i\n    ports:\n      - ${PORT}-${PORT}:80-81\n", "PORT=8080\n")
 	_, err = service.LoadComposeAppForEditing(id, composeFile, keep)
-	assert.ErrorContains(t, err, "only the host side")
+	assert.ErrorContains(t, err, "cannot keep a .env reference")
+}
+
+// #285: a .env reference in the container side of a port (`${API_PORT:-8000}:${API_PORT:-8000}`,
+// valid compose) made the editing load fail, so the settings window of the app never opened. The
+// editor now shows the number the reference stands for, and every write puts the reference back
+// as the user wrote it.
+func TestSettingsRoundTripKeepsDotEnvReferenceInContainerPort(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	compose := "name: musikat\nservices:\n  musikat:\n    image: ghcr.io/musikat/musikat\n    ports:\n" +
+		"      - \"${API_PORT:-8000}:${API_PORT:-8000}\"\n      - ${A}:${B}/udp\n      - 9000:${B}\n      - ${HOSTIP}:${A}:${B}\n      - 9001:91\n" +
+		"x-casaos:\n  title:\n    en_us: musikat\n"
+	id, composeFile := installedApp(t, compose, "API_PORT=8582\nA=7000\nB=7001\nHOSTIP=10.0.0.5\n")
+	keep, err := (&service.ComposeApp{WorkingDir: filepath.Dir(composeFile)}).EnvKeys()
+	assert.NilError(t, err)
+
+	editing, err := service.LoadComposeAppForEditing(id, composeFile, keep)
+	assert.NilError(t, err)
+
+	// what the settings window gets: the number, with the reference beside it
+	get, err := service.EditorYAMLFromComposeApp(*editing)
+	assert.NilError(t, err)
+	for _, want := range []string{"target: 8582", "published: ${API_PORT:-8000}", "written: ${API_PORT:-8000}", "shown: 8582",
+		"target: 7001", "written: ${B}", "shown: 7001", "published: ${A}", "host_ip: ${HOSTIP}", "target: 91"} {
+		assert.Assert(t, strings.Contains(string(get), want), "%s missing in\n%s", want, get)
+	}
+
+	// what is written to the file: every port as the user wrote it
+	written, err := service.GenerateYAMLFromComposeApp(*editing)
+	assert.NilError(t, err)
+	for _, want := range []string{`- "${API_PORT:-8000}:${API_PORT:-8000}"`, `- "${A}:${B}/udp"`, `- "9000:${B}"`, `- "${HOSTIP}:${A}:${B}"`, "target: 91"} {
+		assert.Assert(t, strings.Contains(string(written), want), "%s missing in\n%s", want, written)
+	}
+	for _, leak := range []string{"8582", "7001", "x-casaos-target"} {
+		assert.Assert(t, !strings.Contains(string(written), leak), "%s written in\n%s", leak, written)
+	}
+
+	// saving what the window got, untouched, writes the same file
+	app, err := service.ComposeAppFromSettingsYAML(get, keep)
+	assert.NilError(t, err)
+	saved, err := service.GenerateYAMLFromComposeApp(*app)
+	assert.NilError(t, err)
+	assert.Equal(t, string(saved), string(written))
+
+	// and the file written reads back to the same window, any number of times
+	assert.NilError(t, os.WriteFile(composeFile, saved, 0o600))
+	again, err := service.LoadComposeAppForEditing(id, composeFile, keep)
+	assert.NilError(t, err)
+	getAgain, err := service.EditorYAMLFromComposeApp(*again)
+	assert.NilError(t, err)
+	assert.Equal(t, string(getAgain), string(get))
+
+	// what docker runs resolves both sides from .env
+	running, err := service.LoadComposeAppFromConfigFile(id, composeFile)
+	assert.NilError(t, err)
+	assert.Equal(t, running.Services["musikat"].Ports[0].Target, uint32(8582))
+	assert.Equal(t, running.Services["musikat"].Ports[0].Published, "8582")
+
+	// a number typed over a container port written as a reference is refused, never written
+	_, err = service.ComposeAppFromSettingsYAML([]byte(strings.Replace(string(get), "target: 8582", "target: 9999", 1)), keep)
+	assert.ErrorContains(t, err, "${API_PORT:-8000}")
+
+	// removing the reference beside it is how a number replaces it
+	lines := strings.Split(strings.Replace(string(get), "target: 8582", "target: 9999", 1), "\n")
+	for i, line := range lines {
+		if strings.HasSuffix(line, "written: ${API_PORT:-8000}") { // x-casaos-target:, shown:, written:
+			assert.Assert(t, strings.HasSuffix(lines[i-2], "x-casaos-target:"), string(get))
+			lines = append(lines[:i-2], lines[i+1:]...)
+			break
+		}
+	}
+	app, err = service.ComposeAppFromSettingsYAML([]byte(strings.Join(lines, "\n")), keep)
+	assert.NilError(t, err)
+	saved, err = service.GenerateYAMLFromComposeApp(*app)
+	assert.NilError(t, err)
+	assert.Assert(t, strings.Contains(string(saved), "target: 9999"), string(saved))
+	assert.Assert(t, strings.Contains(string(saved), "published: ${API_PORT:-8000}"), string(saved))
+
+	// the short syntax a user types in the Compose tab
+	app, err = service.ComposeAppFromSettingsYAML([]byte("name: musikat\nservices:\n  musikat:\n    image: i\n    ports:\n      - ${API_PORT:-8000}:${API_PORT:-8000}\n"), keep)
+	assert.NilError(t, err)
+	saved, err = service.GenerateYAMLFromComposeApp(*app)
+	assert.NilError(t, err)
+	assert.Assert(t, strings.Contains(string(saved), `- "${API_PORT:-8000}:${API_PORT:-8000}"`), string(saved))
+
+	// an install with its .env (a Git deploy, the dashboard's compose import) writes it as written too
+	resolved, kept, err := service.NewComposeAppWithEnv([]byte(compose), []byte("API_PORT=8582\nA=7000\nB=7001\nHOSTIP=10.0.0.5\n"))
+	assert.NilError(t, err)
+	assert.Equal(t, resolved.Services["musikat"].Ports[0].Target, uint32(8582))
+	installed, err := service.GenerateYAMLFromComposeApp(*kept)
+	assert.NilError(t, err)
+	assert.Assert(t, strings.Contains(string(installed), `- "${API_PORT:-8000}:${API_PORT:-8000}"`), string(installed))
+
+	// a reference with no value and no default: an error that says what to do
+	_, composeFile = installedApp(t, "name: musikat\nservices:\n  musikat:\n    image: i\n    ports:\n      - 80:${MISSING}\n", "MISSING=\n")
+	_, err = service.LoadComposeAppForEditing(id, composeFile, map[string]struct{}{"MISSING": {}})
+	assert.ErrorContains(t, err, "MISSING")
 }
 
 // the user's spelling of a kept reference survives the round trip: interpolation would collapse
@@ -307,7 +403,7 @@ func TestEditingLoadNamesTheFieldThatCannotKeepDotEnv(t *testing.T) {
 		id, composeFile := installedApp(t, "name: wg-easy\nservices:\n  wg-easy:\n    image: i\n    "+field+"\n", "CPUS=1.5\n")
 		_, err := service.LoadComposeAppForEditing(id, composeFile, keep)
 		assert.ErrorContains(t, err, strings.SplitN(field, ":", 2)[0], field)
-		assert.ErrorContains(t, err, "kept in every free-text field and the host side of ports and volumes, not in a typed field", field)
+		assert.ErrorContains(t, err, "kept in every free-text field, ports in the short syntax and the host side of volumes, not in a typed field", field)
 		assert.ErrorContains(t, err, "edit the file on disk for that field", field)
 		assert.ErrorContains(t, err, composeFile, field)
 		assert.Assert(t, !strings.Contains(err.Error(), "1.5"), err.Error())

@@ -148,10 +148,19 @@ func settingsKeep(keep map[string]struct{}) map[string]struct{} {
 
 // LoadComposeAppForEditing loads an installed app for the settings editor: a reference to a key
 // of keep or to a key the runtime defines (settingsKeep) comes out as written, a bare `KEY` entry
-// for one of them as `${KEY}`, and `.env` itself is never read. LoadComposeAppFromConfigFile (what
-// docker runs) keeps resolving everything.
+// for one of them as `${KEY}`, and `.env` is read for one thing only: the number a container port
+// written as a reference stands for (keptPortSyntax). LoadComposeAppFromConfigFile (what docker
+// runs) keeps resolving everything.
 func LoadComposeAppForEditing(appID, configFile string, keep map[string]struct{}) (*ComposeApp, error) {
 	keep = settingsKeep(keep)
+	envText, err := os.ReadFile(filepath.Join(filepath.Dir(configFile), ".env"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	dotEnv, err := parseEnv(envText)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Join(filepath.Dir(configFile), ".env"), err)
+	}
 	env := []string{}
 	for k, v := range keepRefs(keep) {
 		env = append(env, fmt.Sprintf("%s=%s", k, v))
@@ -175,7 +184,7 @@ func LoadComposeAppForEditing(appID, configFile string, keep map[string]struct{}
 			}
 			o.SkipValidation = true
 			keepPathRefs(o)
-			keepRefCasts(o)
+			keepRefCasts(o, dotEnv)
 			o.Interpolate.Substitute = substituteEscaping(keep)
 		}),
 	)
@@ -195,11 +204,11 @@ func LoadComposeAppForEditing(appID, configFile string, keep map[string]struct{}
 
 // keptFields is where a `.env` reference survives the settings round trip: every free-text field
 // (environment, env_file, image, command, labels, x-casaos...) and, through the two casts below,
-// the host side of ports and volumes. Where compose needs a typed value (a number, a boolean, a
-// size, a duration: cpus, cpu_count, mem_limit, shm_size, privileged, stop_grace_period,
-// deploy.resources...) the reference cannot be kept and the editing load fails instead of serving
-// the resolved value.
-const keptFields = "every free-text field and the host side of ports and volumes, not in a typed field (a number, a boolean, a size, a duration)"
+// ports written in the short syntax and the host side of volumes. Where compose needs a typed
+// value (a number, a boolean, a size, a duration: cpus, cpu_count, mem_limit, shm_size, privileged,
+// stop_grace_period, deploy.resources...) the reference cannot be kept and the editing load fails
+// instead of serving the resolved value.
+const keptFields = "every free-text field, ports in the short syntax and the host side of volumes, not in a typed field (a number, a boolean, a size, a duration)"
 
 // keptToken splits compose text into what the settings pipeline copies verbatim: `$$` (an escaped
 // dollar, so the name after it is not a reference), `${NAME...}` with any modifier, `$NAME`.
@@ -273,24 +282,34 @@ func keepPathRefs(o *loader.Options) {
 }
 
 // keepRefCasts registers keptPortSyntax on `services.*.ports.*` and keptVolumeSyntax on
-// `services.*.volumes.*`.
-func keepRefCasts(o *loader.Options) {
+// `services.*.volumes.*`. dotEnv is the app's `.env`, nil when the text has none yet: a container
+// port written as a reference is shown as the number it stands for.
+func keepRefCasts(o *loader.Options, dotEnv map[string]string) {
 	casts := map[tree.Path]interpolation.Cast{}
 	for path, cast := range o.Interpolate.TypeCastMapping { // the default mapping is shared, copy it
 		casts[path] = cast
 	}
-	casts[tree.NewPath("services", tree.PathMatchAll, "ports", tree.PathMatchList)] = keptPortSyntax
+	casts[tree.NewPath("services", tree.PathMatchAll, "ports", tree.PathMatchList)] = func(value string) (any, error) {
+		return keptPortSyntax(value, dotEnv)
+	}
 	casts[tree.NewPath("services", tree.PathMatchAll, "volumes", tree.PathMatchList)] = keptVolumeSyntax
 	o.Interpolate.TypeCastMapping = casts
 }
+
+// keptTargetKey, on a port of the long syntax, carries a container port the file writes as a
+// reference (`${API_PORT:-8000}`, #285): compose holds a container port as a number only, so the
+// port shows the number and this key keeps `written`, the reference, and `shown`, the number the
+// editor was given. ComposeApp.MarshalYAML writes the port back in the short syntax as written.
+const keptTargetKey = "x-casaos-target"
 
 // keptPortSyntax runs on each port right after interpolation, where compose parses the short
 // syntax and refuses `${PORT}:80` ("invalid hostPort"). A kept reference is moved to the long
 // syntax, where `published` is free text docker resolves from `.env` at run time: the reference
 // is swapped for a port number to parse, then put back; a reference in the host IP of
-// `ip:host:container` is swapped for an IP the same way.
-// ponytail: a reference in the container port (`80:${TARGET}`) has no text form, it is an error.
-func keptPortSyntax(value string) (any, error) {
+// `ip:host:container` is swapped for an IP the same way. A reference that is the whole container
+// port is resolved from dotEnv (or its default) for the number compose needs, and kept beside it
+// under keptTargetKey.
+func keptPortSyntax(value string, dotEnv map[string]string) (any, error) {
 	if !strings.Contains(value, "$") {
 		return value, nil
 	}
@@ -318,6 +337,7 @@ func keptPortSyntax(value string) (any, error) {
 	if hostIP != "" {
 		port.HostIP = hostIP
 	}
+	var written string
 	restored := 0
 	for i, ref := range refs {
 		placeholder := strconv.Itoa(65001 + i)
@@ -325,12 +345,25 @@ func keptPortSyntax(value string) (any, error) {
 			port.Published = strings.ReplaceAll(port.Published, placeholder, ref)
 			restored++
 		}
+		if port.Target == uint32(65001+i) {
+			written = ref
+			restored++
+		}
 	}
 	if restored != len(refs) {
-		return nil, fmt.Errorf("%s: only the host side of a port can reference .env", value)
+		// `80${X}`: a reference inside a number, which the short syntax cannot keep either
+		return nil, fmt.Errorf("%s: a container port can reference .env only as a whole (80:${PORT})", value)
 	}
 
 	long := map[string]any{"target": port.Target, "published": port.Published, "protocol": port.Protocol, "mode": port.Mode}
+	if written != "" {
+		shown, err := containerPortValue(written, dotEnv)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", value, err)
+		}
+		long["target"] = shown
+		long[keptTargetKey] = map[string]any{"written": written, "shown": shown}
+	}
 	if port.HostIP != "" {
 		long["host_ip"] = port.HostIP
 	}
