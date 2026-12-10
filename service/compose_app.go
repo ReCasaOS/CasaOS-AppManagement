@@ -657,21 +657,25 @@ func (a *ComposeApp) MainService() (*App, error) {
 
 // UpdateTargetTag is the tag an update gives the main service: the catalogue's when the
 // update writes its image, else the one the app runs. Naming the catalogue's there
-// offered an older version that the update would never install (CasaOS#292).
+// offered an older version that the update would never install (CasaOS#292). It reads
+// the file as written, `.env` references kept, as the write and the night run do.
 func (a *ComposeApp) UpdateTargetTag(store *ComposeApp) (string, error) {
-	local, err := a.MainService()
-	if err != nil {
-		return "", err
-	}
-	if local == nil {
-		return "", ErrMainServiceNotSpecified
+	var written *ComposeApp
+	if len(a.ComposeFiles) > 0 {
+		keys, err := a.EnvKeys()
+		if err != nil {
+			return "", err
+		}
+		if written, err = LoadComposeAppForEditing(a.Name, a.ComposeFiles[0], keys); err != nil {
+			return "", err
+		}
 	}
 
-	target := local.Image
-	if storeService, ok := store.Services[local.Name]; ok && updateWritesStoreImage(local.Image, storeService.Image) {
-		target = storeService.Image
+	image, ok := targetImages(a, written, store)[a.MainServiceName()]
+	if !ok {
+		return "", ErrMainServiceNotSpecified
 	}
-	_, tag := docker.ExtractImageAndTag(target)
+	_, tag := docker.ExtractImageAndTag(image)
 
 	return tag, nil
 }

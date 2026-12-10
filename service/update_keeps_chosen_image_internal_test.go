@@ -150,4 +150,21 @@ func TestTheOfferNamesTheVersionTheUpdateInstalls(t *testing.T) {
 		assert.NilError(t, err)
 		assert.Equal(t, tag, c.want, "%s -> %s", c.local, c.store)
 	}
+
+	// a registry from the .env: the write reads it as written and puts the catalogue's
+	// image there, so that is the version the list names
+	dir := t.TempDir()
+	composeFile := filepath.Join(dir, common.ComposeYAMLFileName)
+	assert.NilError(t, os.WriteFile(composeFile, []byte(strings.Replace(bigBearHomeAssistant, "%s", "${REGISTRY}/acme/app:1.2.3", 1)), 0o600))
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, ".env"), []byte("REGISTRY=ghcr.io/custom\n"), 0o600))
+	app, err := LoadComposeAppFromConfigFile("big-bear-home-assistant", composeFile)
+	assert.NilError(t, err)
+	store := bigBearStore(t, "acme/app:1.2.4")
+
+	tag, err := app.UpdateTargetTag(store)
+	assert.NilError(t, err)
+	out, err := app.updatedComposeYAML(store)
+	assert.NilError(t, err)
+	assert.Assert(t, strings.Contains(string(out), "image: acme/app:1.2.4"), string(out))
+	assert.Equal(t, tag, "1.2.4")
 }
