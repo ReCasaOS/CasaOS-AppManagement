@@ -570,8 +570,39 @@ func servicesUpdateCannotCreate(local, store types.Services) []string {
 // This used to read the STORE image alone, so the answer depended on the tag the
 // catalogue happened to carry: a local `develop` survived a catalogue on `latest`
 // and was overwritten by a catalogue on `1.2.3`. Not a rule -- an accident.
+//
+// An image from another repository than the catalogue's is the owner's choice -- their
+// own build, or another project's image of the app -- and the catalogue cannot say
+// which version of it to run. Writing over it replaced the image a Big Bear Home
+// Assistant's owner had chosen with the store's (CasaOS#292), so it stays as written.
+// Only the path counts, not the registry: a catalogue that moves an image from Docker
+// Hub to lscr.io or ghcr.io keeps updating the apps it installed.
 func updateWritesStoreImage(localImage, storeImage string) bool {
-	return !referenceFloats(localImage) && !referenceFloats(storeImage)
+	return !referenceFloats(localImage) && !referenceFloats(storeImage) && sameRepository(localImage, storeImage)
+}
+
+// sameRepository compares two references by repository path, whatever their registry:
+// `linuxserver/x` and `lscr.io/linuxserver/x` are the same, and Docker Hub names are
+// read in full, so `nginx` is `library/nginx`. A reference no parser can read -- a
+// registry taken from the .env -- counts as the same, which is what every update did
+// before.
+// The cost, accepted: the same path on another registry, such as a private mirror of the
+// store's image, is again replaced by the store's image.
+// shortcut: the decision reads the image with the .env applied and the write reads it as
+// written, so a registry from the .env is kept by one and replaced by the other once the
+// app is offered for another reason; read both resolved if a report shows it.
+func sameRepository(a, b string) bool {
+	pathA, pathB := repositoryPath(a), repositoryPath(b)
+
+	return pathA == "" || pathB == "" || pathA == pathB
+}
+
+// repositoryPath is the repository without its registry, or nothing when the name cannot
+// be read. A normalized name always starts with its registry.
+func repositoryPath(image string) string {
+	_, path, _ := strings.Cut(repositoryOf(image), "/")
+
+	return path
 }
 
 // referenceFloats reports whether a pull can move this reference: a tag republished
@@ -636,6 +667,31 @@ func (a *ComposeApp) MainService() (*App, error) {
 	}
 
 	return a.App(name), nil
+}
+
+// UpdateTargetTag is the tag an update gives the main service: the catalogue's when the
+// update writes its image, else the one the app runs. Naming the catalogue's there
+// offered an older version that the update would never install (CasaOS#292). It reads
+// the file as written, `.env` references kept, as the write and the night run do.
+func (a *ComposeApp) UpdateTargetTag(store *ComposeApp) (string, error) {
+	var written *ComposeApp
+	if len(a.ComposeFiles) > 0 {
+		keys, err := a.EnvKeys()
+		if err != nil {
+			return "", err
+		}
+		if written, err = LoadComposeAppForEditing(a.Name, a.ComposeFiles[0], keys); err != nil {
+			return "", err
+		}
+	}
+
+	image, ok := targetImages(a, written, store)[a.MainServiceName()]
+	if !ok {
+		return "", ErrMainServiceNotSpecified
+	}
+	_, tag := docker.ExtractImageAndTag(image)
+
+	return tag, nil
 }
 
 func (a *ComposeApp) MainTag() (string, error) {

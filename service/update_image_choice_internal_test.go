@@ -1,6 +1,9 @@
 package service
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The reported case: an app tracking a stream had its tag replaced by whatever
 // fixed version the catalogue named. `develop` is not an omission somebody forgot
@@ -67,6 +70,39 @@ func TestWhichImageAnUpdateWrites(t *testing.T) {
 		{
 			"a registry port with real versions", "registry:5000/app:1.2.3", "registry:5000/app:1.2.4", true,
 		},
+		{
+			// CasaOS#292: the owner's own build is not the catalogue's to replace
+			"an image from another repository", "local/home-assistant:2026.12.0-pyelftools033", "ghcr.io/home-assistant/home-assistant:2026.12.1", false,
+		},
+		{
+			// Docker Hub's image is under another path than the project's own on ghcr
+			"another project's image of the app", "homeassistant/home-assistant:2026.12.1", "ghcr.io/home-assistant/home-assistant:2026.12.1", false,
+		},
+		{
+			// the registry is not the repository: a catalogue that moves one keeps updating
+			"a catalogue that moves registry", "linuxserver/x:1.2.3", "lscr.io/linuxserver/x:1.2.4", true,
+		},
+		{
+			"Docker Hub's library path", "nginx:1.25", "ghcr.io/library/nginx:1.26", true,
+		},
+		{
+			// the accepted cost: a private mirror of the store's image is replaced by it
+			"a private mirror of the store's image", "registry.local:5000/linuxserver/x:1.2.3", "linuxserver/x:1.2.4", true,
+		},
+		{
+			"Docker Hub written short and long", "acme/app:1.2.3", "docker.io/acme/app:1.2.4", true,
+		},
+		{
+			"a digest in the same repository", "acme/app:1.2.3@sha256:" + strings.Repeat("a", 64), "acme/app:1.2.4", true,
+		},
+		{
+			// the file as written, before its .env is read: the repository is plain
+			"a tag from the .env", "acme/app:${TAG}", "acme/app:1.2.4", true,
+		},
+		{
+			// nothing can say which repository this is, so it is updated as before
+			"a registry from the .env", "${REGISTRY}/acme/app:1.2.3", "acme/app:1.2.4", true,
+		},
 	}
 
 	for _, c := range cases {
@@ -94,6 +130,7 @@ func TestTheRuleReadsTheSameWhicheverWayRound(t *testing.T) {
 		{"app:latest", "app:1.2.3"},
 		{"app@sha256:abc123", "app:1.2.3"},
 		{"app@sha256:abc123", "app:latest"},
+		{"local/home-assistant:2026.12.0-pyelftools033", "ghcr.io/home-assistant/home-assistant:2026.12.1"},
 	}
 
 	for _, p := range pairs {
