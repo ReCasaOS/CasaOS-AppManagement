@@ -699,12 +699,12 @@ func (a *AppStoreManagement) IsUpdateAvailableWith(composeApp *ComposeApp, store
 // recoverable (the tag can be edited, or the update forced); a rollback that starts
 // and migrates in place is not.
 func backwardsReason(localImage, storeImage string) string {
-	_, localTag := docker.ExtractImageAndTag(localImage)
-	_, storeTag := docker.ExtractImageAndTag(storeImage)
+	localTag, localPinned := tagOf(localImage)
+	storeTag, storePinned := tagOf(storeImage)
 
-	// A reference pinned by digest has no tag to order, and the same tag is no move.
-	// Neither is a version going backwards. (Another repository never gets here: an
-	// update keeps it, see updateWritesStoreImage.)
+	// A reference pinned by digest alone has no tag to order, and the same tag is no
+	// move. Neither is a version going backwards. (Another repository never gets here:
+	// an update keeps it, see updateWritesStoreImage.)
 	if localTag == "" || storeTag == "" || localTag == storeTag {
 		return ""
 	}
@@ -712,6 +712,10 @@ func backwardsReason(localImage, storeImage string) string {
 	order, ordered := compareTags(storeTag, localTag)
 
 	switch {
+	case !ordered && (localPinned || storePinned):
+		// A digest pin was never ordered before CasaOS#292: only a tag that shows the
+		// catalogue behind refuses it, so pins nothing can order are offered as before.
+		return ""
 	case !ordered:
 		return fmt.Sprintf("the app store names %s where this app runs %s, and nothing orders those two tags, so an update cannot tell an upgrade from a rollback", storeImage, localImage)
 	case order < 0:
@@ -719,6 +723,26 @@ func backwardsReason(localImage, storeImage string) string {
 	default:
 		return ""
 	}
+}
+
+// tagOf is a reference's tag, read before the digest that pins it, and whether a digest
+// pins it. Big Bear pins Home Assistant as `…:2026.11.0@sha256:…`, which
+// docker.ExtractImageAndTag answers with no tag at all, so a catalogue behind the
+// running version was offered and written over it (CasaOS#292). A reference pinned by
+// digest alone has no tag: "".
+func tagOf(ref string) (string, bool) {
+	name, _, pinned := strings.Cut(ref, "@")
+	if !pinned {
+		_, tag := docker.ExtractImageAndTag(ref)
+		return tag, false
+	}
+
+	// a colon after the last slash starts a tag; before it, it is the port of a registry
+	if colon := strings.LastIndex(name, ":"); colon > strings.LastIndex(name, "/") {
+		return name[colon+1:], true
+	}
+
+	return "", true
 }
 
 // compareTags orders two tags, and says whether it could at all.
