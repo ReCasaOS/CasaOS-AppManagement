@@ -81,7 +81,7 @@ func (a *AppManagement) MyComposeApp(ctx echo.Context, id codegen.ComposeAppID) 
 		}
 
 		// generate yaml should to replace all yaml.Marshal. But for now, we just use it Setting Page API
-		yaml, err := service.GenerateYAMLFromComposeApp(service.ComposeApp(*redactProject(isOwner(ctx), (*types.Project)(editing))))
+		yaml, err := service.EditorYAMLFromComposeApp(service.ComposeApp(*redactProject(isOwner(ctx), (*types.Project)(editing))))
 		if err != nil {
 			message := err.Error()
 			return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{
@@ -200,7 +200,13 @@ func (a *AppManagement) ApplyComposeAppSettings(ctx echo.Context, id codegen.Com
 		return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
 	}
 
-	newComposeApp, err := service.ComposeAppFromSettingsYAML(buf, keep)
+	dotEnv, err := composeApp.DotEnv()
+	if err != nil {
+		message := err.Error()
+		return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
+	}
+
+	newComposeApp, err := service.ComposeAppFromSettingsYAML(buf, keep, dotEnv)
 	if err != nil {
 		message := err.Error()
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{

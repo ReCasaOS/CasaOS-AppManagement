@@ -144,7 +144,7 @@ services:
 	assert.NilError(t, err)
 	assert.DeepEqual(t, sortedServiceNames(editing.Services), []string{"proxy", "web"})
 
-	saved, err := ComposeAppFromSettingsYAML([]byte(stack), nil)
+	saved, err := ComposeAppFromSettingsYAML([]byte(stack), nil, nil)
 	assert.NilError(t, err)
 	assert.DeepEqual(t, sortedServiceNames(saved.Services), []string{"proxy", "web"})
 	text, err := GenerateYAMLFromComposeApp(*saved)
@@ -170,7 +170,7 @@ services:
     profiles: ["tls"]
     ports:
       - "`+busy+`:80"
-`), nil)
+`), nil, nil)
 	assert.NilError(t, err)
 
 	off, err := app.GetPortsInUseFor(nil)
