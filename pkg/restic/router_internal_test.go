@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 )
@@ -377,5 +379,34 @@ func TestNoCopyAndNoResticCallReachesADestinationWhoseDriveIsGone(t *testing.T) 
 	}
 	if len(s.calls) != 0 || len(f.calls) != 0 || asked[true] != 2 || asked[false] != 1 {
 		t.Fatalf("rclone %v, restic %v, asked %v", s.calls, f.calls, asked)
+	}
+}
+
+// blocking is the rclone side of a copy that runs until it is stopped.
+type blocking struct{ stamped }
+
+func (b *blocking) CopyDirectory(ctx context.Context, _, _, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestACopyStopsWhenItsDriveGoesWhileItRuns(t *testing.T) {
+	was := driveWatch
+	driveWatch = 10 * time.Millisecond
+	t.Cleanup(func() { driveWatch = was })
+
+	r := routerWith(t, &fake{replies: listing()}, &stamped{}, false)
+	r.legacy = &blocking{}
+	looks := 0
+	r.ready = func(string, bool) error {
+		if looks++; looks > 3 {
+			return errors.New("the drive of destination \"usb\" is not mounted")
+		}
+		return nil
+	}
+
+	err := r.CopyDirectory(context.Background(), "/DATA/AppData/blog", "usb", "blog/x")
+	if err == nil || !strings.Contains(err.Error(), "is not mounted") || !strings.Contains(err.Error(), "system disk") {
+		t.Fatalf("a copy went on after its drive went: %v", err)
 	}
 }
