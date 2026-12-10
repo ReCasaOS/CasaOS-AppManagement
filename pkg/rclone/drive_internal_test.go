@@ -143,6 +143,47 @@ func TestNothingReachesAFolderWhoseDriveIsGone(t *testing.T) {
 	}
 }
 
+// An alias saved through the API straight to a folder, as the installer's check does, has no raw
+// remote under it: asking for one failed every check, copy and purge of it (installer v0.5.305).
+func TestAnAliasWithNoRawRemoteIsUsableAsBefore(t *testing.T) {
+	driveBox(t)
+	client, seen := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path + " " + r.FormValue("name") {
+		case "/config/get casaos-backup-smoke":
+			_ = json.NewEncoder(w).Encode(map[string]string{"type": "alias", "remote": "/var/tmp/casaos-backup-smoke"})
+		default:
+			t.Errorf("unexpected call %s %v", r.URL.Path, r.Form)
+		}
+	})
+	for _, writing := range []bool{false, true} {
+		if err := client.DriveReady("smoke", writing); err != nil {
+			t.Fatalf("writing %v: %v", writing, err)
+		}
+	}
+	if backend, encrypted, err := client.DestinationBackend("smoke"); err != nil || backend != "alias" || encrypted {
+		t.Fatalf("its backend: %q %v %v", backend, encrypted, err)
+	}
+	if len(*seen) != 3 {
+		t.Fatalf("%d calls, want one config/get each", len(*seen))
+	}
+}
+
+// A raw remote that cannot be read is an error, never a destination taken as ready.
+func TestAnUnreadableRawRemoteIsNotReady(t *testing.T) {
+	driveBox(t)
+	client, _ := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path + " " + r.FormValue("name") {
+		case "/config/get casaos-backup-usb":
+			_ = json.NewEncoder(w).Encode(map[string]string{"type": "alias", "remote": "casaos-backup-usb-raw:/media/usb/b"})
+		default:
+			http.Error(w, `{"error":"broken"}`, http.StatusInternalServerError)
+		}
+	})
+	if err := client.DriveReady("usb", false); err == nil {
+		t.Fatal("a raw remote rclone could not read was taken as ready")
+	}
+}
+
 func TestADestinationElsewhereIsNotAskedAboutDrives(t *testing.T) {
 	driveBox(t)
 	findMount = func(string) (mount, error) { t.Fatal("findmnt was run for S3"); return mount{}, nil }
