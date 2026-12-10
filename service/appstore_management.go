@@ -622,6 +622,8 @@ func (a *AppStoreManagement) IsUpdateAvailableWith(composeApp *ComposeApp, store
 	}
 
 	changed := false
+	// why nothing is offered when a service is kept on an image of the owner's own
+	kept := ""
 
 	// sorted, so an app with two reasons to refuse always gives the same one
 	for _, name := range sortedServiceNames(composeApp.Services) {
@@ -651,6 +653,10 @@ func (a *AppStoreManagement) IsUpdateAvailableWith(composeApp *ComposeApp, store
 		// updateWritesStoreImage). Counting it as a change badged an app whose file
 		// the update then left exactly as it was, so the badge came back for ever.
 		if !updateWritesStoreImage(service.Image, storeService.Image) {
+			if kept == "" && !sameRepository(service.Image, storeService.Image) {
+				kept = fmt.Sprintf("service %s runs %s, from another repository than the app store's %s, and an update keeps the image the owner chose",
+					name, service.Image, storeService.Image)
+			}
 			continue
 		}
 
@@ -675,7 +681,11 @@ func (a *AppStoreManagement) IsUpdateAvailableWith(composeApp *ComposeApp, store
 	// containers this app is RUNNING, which no comparison against the file on disk can
 	// see. It is also the whole answer for a tag like `latest`, republished under the
 	// same name where comparing tags sees nothing move.
-	return imageUpdatable(composeApp.Name), "", nil
+	if imageUpdatable(composeApp.Name) {
+		return true, "", nil
+	}
+
+	return false, kept, nil
 }
 
 // backwardsReason says why writing storeImage over localImage must not be offered as
@@ -692,9 +702,9 @@ func backwardsReason(localImage, storeImage string) string {
 	_, localTag := docker.ExtractImageAndTag(localImage)
 	_, storeTag := docker.ExtractImageAndTag(storeImage)
 
-	// A reference pinned by digest has no tag to order, and the same tag on another
-	// reference is a move between repositories. Neither is a version going backwards;
-	// both are the catalogue's statement about what this app should run.
+	// A reference pinned by digest has no tag to order, and the same tag is no move.
+	// Neither is a version going backwards. (Another repository never gets here: an
+	// update keeps it, see updateWritesStoreImage.)
 	if localTag == "" || storeTag == "" || localTag == storeTag {
 		return ""
 	}

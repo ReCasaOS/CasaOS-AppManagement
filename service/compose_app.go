@@ -570,8 +570,22 @@ func servicesUpdateCannotCreate(local, store types.Services) []string {
 // This used to read the STORE image alone, so the answer depended on the tag the
 // catalogue happened to carry: a local `develop` survived a catalogue on `latest`
 // and was overwritten by a catalogue on `1.2.3`. Not a rule -- an accident.
+//
+// An image from another repository than the catalogue's is the owner's choice -- their
+// own build, or the same app from another registry -- and the catalogue cannot say
+// which version of it to run. Writing over it replaced a running Home Assistant with
+// an older one from the store's repository (CasaOS#292), so it stays as written.
 func updateWritesStoreImage(localImage, storeImage string) bool {
-	return !referenceFloats(localImage) && !referenceFloats(storeImage)
+	return !referenceFloats(localImage) && !referenceFloats(storeImage) && sameRepository(localImage, storeImage)
+}
+
+// sameRepository compares two references by repository, Docker Hub names written short
+// or long alike. A reference no parser can read -- a registry taken from the .env --
+// counts as the same, which is what every update did before.
+func sameRepository(a, b string) bool {
+	repositoryA, repositoryB := repositoryOf(a), repositoryOf(b)
+
+	return repositoryA == "" || repositoryB == "" || repositoryA == repositoryB
 }
 
 // referenceFloats reports whether a pull can move this reference: a tag republished
