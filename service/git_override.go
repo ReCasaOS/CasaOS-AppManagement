@@ -193,7 +193,10 @@ func SetGitOverride(ctx context.Context, name, content string, dryRun bool) (*Gi
 		}
 		view.Content = &content
 	} else {
-		named, _ := gitComposeFileEnvAllowing(st.Dir, filepath.Join(st.Dir, ".env"), filepath.Join(st.Dir, view.Path))
+		named, err := gitComposeFileEnvAllowing(st.Dir, filepath.Join(st.Dir, ".env"), filepath.Join(st.Dir, view.Path))
+		if err != nil {
+			return nil, GitRequestError(err.Error())
+		}
 		if slices.Contains(named, filepath.Join(st.Dir, view.Path)) {
 			return nil, GitRequestError(fmt.Sprintf("COMPOSE_FILE in the .env names %s: take it out there before deleting the file", view.Path))
 		}

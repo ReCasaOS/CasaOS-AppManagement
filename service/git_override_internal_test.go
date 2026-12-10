@@ -72,6 +72,11 @@ func TestTheOverrideOfAnAppNotDeployedYet(t *testing.T) {
 	// and not deleted while COMPOSE_FILE names it, which compose would refuse
 	_, err = SetGitOverride(ctx, "jarvis", "", true)
 	assertBadRequest(t, err, "take it out there before deleting the file")
+	// nor when COMPOSE_FILE cannot be read, a file it names being gone
+	assert.NilError(t, os.WriteFile(filepath.Join(st.Dir, ".env"), []byte("COMPOSE_FILE=compose.yaml:missing.yaml:compose.override.yaml\n"), 0o600))
+	_, err = SetGitOverride(ctx, "jarvis", "", true)
+	assertBadRequest(t, err, "missing.yaml")
+	assert.NilError(t, os.WriteFile(filepath.Join(st.Dir, ".env"), []byte("COMPOSE_FILE=compose.yaml:compose.override.yaml\n"), 0o600))
 
 	// a build's checkout of the commit gets it, the commit having none
 	worktree := t.TempDir()
