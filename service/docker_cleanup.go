@@ -247,11 +247,13 @@ type containerHolds struct {
 	images map[string]struct{}
 	// volume names
 	volumes map[string]struct{}
-	// each folder bound into a container, as pathForms writes it
+	// each folder a container sees, as pathForms writes it: what it binds, and where the
+	// data of each volume it mounts is
 	folders [][]string
 }
 
-// readContainerHolds lists every container. An error is passed on: it is not "none".
+// readContainerHolds lists every container, and the volumes they mount. An error is passed
+// on: it is not "none".
 func readContainerHolds(ctx context.Context, cli cleanupDaemon) (containerHolds, error) {
 	list, err := cli.ContainerList(ctx, container.ListOptions{All: true})
 	if err != nil {
@@ -269,8 +271,40 @@ func readContainerHolds(ctx context.Context, cli cleanupDaemon) (containerHolds,
 			}
 		}
 	}
+	if len(holds.volumes) == 0 {
+		return holds, nil
+	}
+	// a volume made to bind a folder (o=bind) shows that folder, which can be another
+	// volume's data or the folder of an app, to whoever mounts it by its name
+	mounted, err := cli.VolumeList(ctx, volume.ListOptions{})
+	if err != nil {
+		return containerHolds{}, err
+	}
+	for _, v := range mounted.Volumes {
+		if v == nil {
+			continue
+		}
+		if _, held := holds.volumes[v.Name]; held {
+			for _, folder := range volumeFolders(v) {
+				holds.folders = append(holds.folders, pathForms(folder))
+			}
+		}
+	}
 
 	return holds, nil
+}
+
+// volumeFolders is where a volume's data is: its mount point, and for a volume made to bind
+// a folder (driver_opts o=bind), that folder.
+func volumeFolders(v *volume.Volume) []string {
+	folders := []string{v.Mountpoint}
+	for _, option := range strings.Split(v.Options["o"], ",") {
+		if option == "bind" || option == "rbind" {
+			folders = append(folders, v.Options["device"])
+		}
+	}
+
+	return folders
 }
 
 // pathForms is a path as written and, when it differs, with its links followed: a folder
@@ -287,7 +321,7 @@ func pathForms(path string) []string {
 	return forms
 }
 
-// bindsFolder is true when a container binds the folder, a folder inside it, or a folder
+// bindsFolder is true when a container sees the folder, a folder inside it, or a folder
 // that holds it: deleting it would take data a container sees. Name by name (within):
 // /x/app2 is not inside /x/app.
 func (h containerHolds) bindsFolder(folder string) bool {
@@ -311,8 +345,7 @@ func (h containerHolds) holdsImage(id string) bool {
 	return held
 }
 
-// holdsVolume is true when a container mounts the volume, or binds where its data is: its
-// mount point, and for a volume made to bind a folder (driver_opts o=bind), that folder.
+// holdsVolume is true when a container mounts the volume, or sees where its data is.
 func (h containerHolds) holdsVolume(v *volume.Volume) bool {
 	if v == nil {
 		// not measured, so where its data is cannot be told
@@ -321,14 +354,8 @@ func (h containerHolds) holdsVolume(v *volume.Volume) bool {
 	if _, mounted := h.volumes[v.Name]; mounted {
 		return true
 	}
-	folders := []string{v.Mountpoint}
-	for _, option := range strings.Split(v.Options["o"], ",") {
-		if option == "bind" || option == "rbind" {
-			folders = append(folders, v.Options["device"])
-		}
-	}
 
-	return slices.ContainsFunc(folders, h.bindsFolder)
+	return slices.ContainsFunc(volumeFolders(v), h.bindsFolder)
 }
 
 // heldNow reads the containers again right before a deletion: the list it deletes from can
@@ -464,6 +491,7 @@ type cleanupDaemon interface {
 	VolumeRemove(ctx context.Context, volumeID string, force bool) error
 	BuildCachePrune(ctx context.Context, opts build.CachePruneOptions) (*build.CachePruneReport, error)
 	ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error)
+	VolumeList(ctx context.Context, options volume.ListOptions) (volume.ListResponse, error)
 }
 
 func newCleanupDaemon() (*client.Client, error) {
@@ -534,7 +562,12 @@ func dockerCleanup(ctx context.Context, cli cleanupDaemon) (*codegen.DockerClean
 	// usual reason, and removing it is the way out. Not while something runs: an install
 	// has its folder before it has a container.
 	if held.Reason != CleanupHeldBusy {
-		if orphans, err := orphanFolders(ctx, cli); err == nil {
+		// containers that cannot be read leave no list that can be told empty from unknown
+		holds, err := readContainerHolds(ctx, cli)
+		if err != nil {
+			return nil, err
+		}
+		if orphans, err := orphanFolders(ctx, holds); err == nil {
 			report.Orphans = orphans
 		} else {
 			logger.Error("cleanup: the folders of the apps cannot be listed", zap.Error(err))
@@ -717,12 +750,8 @@ func removeLeftoverVolumes(ctx context.Context, cli cleanupDaemon, names []strin
 // knows no stack of that name, and it is not an app built from a repository. An install
 // that failed leaves one, and so does an app whose containers were removed by hand. The
 // app is not on the dashboard, and its folder still claims its images and its volumes. A
-// folder a container binds, or that holds or sits in one it binds, is not one.
-func orphanFolders(ctx context.Context, cli cleanupDaemon) ([]string, error) {
-	holds, err := readContainerHolds(ctx, cli)
-	if err != nil {
-		return nil, err
-	}
+// folder a container sees, or that holds or sits in one it sees, is not one.
+func orphanFolders(ctx context.Context, holds containerHolds) ([]string, error) {
 	stacks, err := ListComposeStacks(ctx)
 	if err != nil {
 		return nil, err
@@ -780,7 +809,11 @@ func removeOrphanFolders(ctx context.Context, cli cleanupDaemon, names []string)
 	}
 	defer end()
 
-	orphans, err := orphanFolders(ctx, cli)
+	holds, err := readContainerHolds(ctx, cli)
+	if err != nil {
+		return nil, err
+	}
+	orphans, err := orphanFolders(ctx, holds)
 	if err != nil {
 		return nil, err
 	}
@@ -794,11 +827,16 @@ func removeOrphanFolders(ctx context.Context, cli cleanupDaemon, names []string)
 			result.Refused[name] = "not a folder without a container any more"
 			continue
 		}
+		folder := filepath.Join(config.AppInfo.AppsPath, name)
+		if why := heldNow(ctx, cli, func(h containerHolds) bool { return h.bindsFolder(folder) }); why != "" {
+			result.Refused[name] = why
+			continue
+		}
 		if err := os.MkdirAll(removedAppsPath(), 0o755); err != nil {
 			result.Refused[name] = err.Error()
 			continue
 		}
-		if err := os.Rename(filepath.Join(config.AppInfo.AppsPath, name), filepath.Join(removedAppsPath(), name+"-"+stamp)); err != nil {
+		if err := os.Rename(folder, filepath.Join(removedAppsPath(), name+"-"+stamp)); err != nil {
 			result.Refused[name] = err.Error()
 			continue
 		}

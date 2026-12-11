@@ -215,6 +215,16 @@ type fakeCleanupDaemon struct {
 	listErr    error
 	reads      int
 	allListed  bool
+	// what VolumeList answers: the measured volumes, or this error
+	volumeListErr error
+}
+
+func (d *fakeCleanupDaemon) VolumeList(_ context.Context, _ volume.ListOptions) (volume.ListResponse, error) {
+	if d.volumeListErr != nil {
+		return volume.ListResponse{}, d.volumeListErr
+	}
+
+	return volume.ListResponse{Volumes: d.usage.Volumes}, nil
 }
 
 func (d *fakeCleanupDaemon) ContainerList(_ context.Context, options container.ListOptions) ([]container.Summary, error) {
@@ -798,12 +808,63 @@ func TestAFolderAContainerBindsIsNoOrphan(t *testing.T) {
 	_, err = os.Stat(filepath.Join(root, "byhand", "docker-compose.yml"))
 	assert.NilError(t, err)
 
-	// what the containers hold cannot be told: no folder is listed or moved
+	// what the containers hold cannot be told: the report says so rather than an empty
+	// list, and no folder is moved
 	daemon.listErr = errors.New("the daemon went away")
-	_, err = orphanFolders(context.Background(), daemon)
+	_, err = dockerCleanup(context.Background(), daemon)
 	assert.ErrorContains(t, err, "went away")
 	_, err = removeOrphanFolders(context.Background(), daemon, []string{"gone"})
 	assert.ErrorContains(t, err, "went away")
+	_, err = os.Stat(filepath.Join(root, "gone", "docker-compose.yml"))
+	assert.NilError(t, err)
+}
+
+// A volume made to bind a folder (o=bind) shows that folder to a container that mounts it
+// by its name: when the folder is another volume's data, or the folder of an app, that is
+// held too, though Docker counts nothing for it.
+func TestWhatAVolumeMountedByNameBindsIsHeld(t *testing.T) {
+	root := appFolders(t)
+	writeCompose(t, root, "config-of", "name: config-of\nservices:\n  web:\n    image: nginx\n")
+
+	daemon := aBox(t)
+	data := filepath.Join(t.TempDir(), "volumes", "w", "_data")
+	assert.NilError(t, os.MkdirAll(data, 0o755))
+	w := aVolume("w", 0, nil)
+	w.Mountpoint = data
+	v := aVolume("v", 1, nil)
+	v.Options = map[string]string{"type": "none", "o": "bind", "device": data}
+	app := aVolume("app-config", 1, nil)
+	app.Options = map[string]string{"type": "none", "o": "rbind", "device": filepath.Join(root, "config-of")}
+	daemon.usage.Volumes = []*volume.Volume{w, v, app}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any",
+		container.MountPoint{Type: mount.TypeVolume, Name: "v"}, container.MountPoint{Type: mount.TypeVolume, Name: "app-config"})}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
+	assert.Equal(t, len(report.Orphans), 0, "%v", report.Orphans)
+
+	_, err = removeLeftoverVolumes(context.Background(), daemon, []string{"w"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(daemon.volumes), 0)
+
+	// the volumes they mount cannot be read: nothing is offered
+	daemon.volumeListErr = errors.New("no volume list")
+	_, err = dockerCleanup(context.Background(), daemon)
+	assert.ErrorContains(t, err, "no volume list")
+}
+
+// A folder is checked again right before it is moved: a container that binds it since the
+// list was drawn keeps it where it is.
+func TestAFolderAContainerBindsSinceTheListStays(t *testing.T) {
+	root := appFolders(t)
+	writeCompose(t, root, "gone", "name: gone\nservices:\n  web:\n    image: nginx\n")
+	daemon := &fakeCleanupDaemon{later: []container.Summary{stoppedContainer("sha256:any", aBind(filepath.Join(root, "gone", "data")))}}
+
+	result, err := removeOrphanFolders(context.Background(), daemon, []string{"gone"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(result.Removed), 0)
+	assert.Assert(t, strings.Contains(result.Refused["gone"], "container"), result.Refused["gone"])
 	_, err = os.Stat(filepath.Join(root, "gone", "docker-compose.yml"))
 	assert.NilError(t, err)
 }
