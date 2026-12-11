@@ -36,10 +36,18 @@ func oldVersions(ctx context.Context, cli cleanupDaemon) ([]image.Summary, error
 	if err != nil {
 		return nil, ErrCleanupHeld{Reason: CleanupHeldUnreadable, Detail: err.Error()}
 	}
+	holds, err := readContainerHolds(ctx, cli)
+	if err != nil {
+		return nil, err
+	}
 
 	old := []image.Summary{}
 	for _, img := range list {
-		// a container uses it (Containers > 0); -1 is a daemon that did not count, left to the removal
+		// a container uses it (Containers > 0, or its id on a container whatever the count);
+		// -1 is a daemon that did not count, left to the removal
+		if holds.holdsImage(img.ID) {
+			continue
+		}
 		if img.Containers <= 0 && !imageClaimed(img.RepoDigests, protection) {
 			old = append(old, img)
 		}

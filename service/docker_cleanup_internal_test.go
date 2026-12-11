@@ -93,7 +93,7 @@ func TestLeftoverImagesAreWhatNoContainerHoldsAndNoAppNames(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c.img.ID = "sha256:one"
-			got := leftoverImages([]*image.Summary{&c.img, nil}, protection)
+			got := leftoverImages([]*image.Summary{&c.img, nil}, protection, containerHolds{})
 			assert.Equal(t, len(got) == 1, c.left, "%v", got)
 		})
 	}
@@ -103,7 +103,7 @@ func TestLeftoverImagesCountWhatTheyDoNotShareBiggestFirst(t *testing.T) {
 	got := leftoverImages([]*image.Summary{
 		{ID: "small", RepoTags: []string{"b:1", "a:1"}, Size: 900, SharedSize: 850},
 		{ID: "big", RepoTags: []string{"c:1"}, Size: 300, SharedSize: -1},
-	}, emptyProtection())
+	}, emptyProtection(), containerHolds{})
 
 	assert.DeepEqual(t, ids(got), []string{"big", "small"})
 	assert.Equal(t, got[0].Size, int64(300))
@@ -136,13 +136,13 @@ func TestLeftoverVolumesAreWhatNoContainerHoldsAndNoAppOwns(t *testing.T) {
 		"nothing":                           {nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := leftoverVolumes(dockertypes.DiskUsage{Volumes: []*volume.Volume{c.volume}}, protection)
+			got := leftoverVolumes(dockertypes.DiskUsage{Volumes: []*volume.Volume{c.volume}}, protection, containerHolds{})
 			assert.Equal(t, len(got) == 1, c.left, "%v", got)
 		})
 	}
 
 	// the app that made it is said, so the owner knows whose data this was
-	got := leftoverVolumes(dockertypes.DiskUsage{Volumes: []*volume.Volume{aVolume("immich_pgdata", 0, of("immich"))}}, protection)
+	got := leftoverVolumes(dockertypes.DiskUsage{Volumes: []*volume.Volume{aVolume("immich_pgdata", 0, of("immich"))}}, protection, containerHolds{})
 	assert.Equal(t, *got[0].App, "immich")
 	assert.Equal(t, got[0].Created.Year(), 2026)
 }
@@ -163,7 +163,7 @@ func TestAnImageReferenceThatCannotBeReadKeepsItsRepositoryAndHoldsNothing(t *te
 		{ID: "kept", RepoTags: []string{"ghcr.io/mckaywrigley/chatbot-ui:main"}},
 		{ID: "kept-too", RepoTags: []string{"registry.local:5000/team/side:1"}},
 		{ID: "left", RepoTags: []string{"alpine:3.20"}},
-	}, protection)
+	}, protection, containerHolds{})
 	assert.DeepEqual(t, ids(left), []string{"left"})
 
 	// and its volumes are the app's all the same
@@ -625,7 +625,7 @@ func TestNoFolderIsListedWhileAnOperationRuns(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, len(report.Orphans), 0)
 
-	_, err = RemoveOrphanFolders(context.Background(), []string{"installing"})
+	_, err = removeOrphanFolders(context.Background(), &fakeCleanupDaemon{}, []string{"installing"})
 	assert.ErrorIs(t, err, ErrCleanupHeld{Reason: CleanupHeldBusy})
 }
 
@@ -639,7 +639,7 @@ func TestAnOrphanFolderIsMovedAsideAndNothingElseIs(t *testing.T) {
 		return []api.Stack{{ID: "jellyfin", ConfigFiles: filepath.Join(root, "jellyfin", "docker-compose.yml")}}, nil
 	}
 
-	result, err := RemoveOrphanFolders(context.Background(), []string{"gone", "jellyfin", "../gone", "nothing"})
+	result, err := removeOrphanFolders(context.Background(), &fakeCleanupDaemon{}, []string{"gone", "jellyfin", "../gone", "nothing"})
 	assert.NilError(t, err)
 	assert.DeepEqual(t, result.Removed, []string{"gone"})
 	assert.Equal(t, len(result.Refused), 3)
@@ -778,4 +778,29 @@ func TestAContainerMadeSinceTheListKeepsWhatItHolds(t *testing.T) {
 	assert.Equal(t, len(volumes.Removed), 0)
 	assert.Assert(t, strings.Contains(volumes.Refused["scratch"], "container"), volumes.Refused["scratch"])
 	assert.Equal(t, len(daemon.volumes), 0)
+}
+
+// A folder of the apps that a container binds, by hand or under another stack's name, is
+// not left behind: it is neither listed nor moved.
+func TestAFolderAContainerBindsIsNoOrphan(t *testing.T) {
+	root := appFolders(t)
+	writeCompose(t, root, "gone", "name: gone\nservices:\n  web:\n    image: nginx\n")
+	writeCompose(t, root, "byhand", "name: byhand\nservices:\n  web:\n    image: nginx\n")
+	daemon := &fakeCleanupDaemon{containers: []container.Summary{stoppedContainer("sha256:any", aBind(filepath.Join(root, "byhand", "config")))}}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, report.Orphans, []string{"gone"})
+
+	result, err := removeOrphanFolders(context.Background(), daemon, []string{"byhand"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(result.Removed), 0)
+	_, err = os.Stat(filepath.Join(root, "byhand", "docker-compose.yml"))
+	assert.NilError(t, err)
+
+	// what the containers hold cannot be told: no folder is listed
+	daemon.listErr = errors.New("the daemon went away")
+	report, err = dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Orphans), 0)
 }
