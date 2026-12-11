@@ -128,6 +128,25 @@ func TestAWeeklyRunThatFailsIsWrittenOnce(t *testing.T) {
 	assert.Assert(t, state.LastSlot.Equal(nextSunday))
 }
 
+// A run that stops halfway, the containers no longer readable, writes what it freed
+// before with its error, and goes no further: not the build cache either.
+func TestAWeeklyRunThatStopsKeepsWhatItFreed(t *testing.T) {
+	daemon := weeklyBox(t)
+	daemon.laterErr, daemon.laterErrFrom = errors.New("the daemon went away"), 3
+
+	runWeeklyCleanup(context.Background(), daemon, nextSunday, nextSunday.Add(time.Minute))
+
+	assert.DeepEqual(t, daemon.images, []string{"left"})
+	assert.Assert(t, daemon.pruned == nil)
+	schedule, err := CleanupSchedule(nextSunday.Add(time.Hour))
+	assert.NilError(t, err)
+	assert.Equal(t, len(schedule.Runs), 1)
+	run := schedule.Runs[0]
+	assert.Assert(t, run.Error != nil)
+	assert.Equal(t, run.Count, 1)
+	assert.Equal(t, run.Size, int64(300))
+}
+
 func TestNothingRunsByItselfWhileTheSwitchIsOffOrTheSlotHasNotCome(t *testing.T) {
 	weeklyBox(t)
 

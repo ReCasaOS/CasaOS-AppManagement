@@ -175,6 +175,21 @@ func TestAnOldVersionAContainerTakesSinceTheListStays(t *testing.T) {
 	assert.Equal(t, len(daemon.images), 0)
 }
 
+// What went before the containers stopped being readable is gone all the same: it is
+// counted, though the run stops there and says why.
+func TestWhatAnOldVersionRunFreedBeforeItStoppedIsCounted(t *testing.T) {
+	daemon := aBoxWithOldVersions(t)
+	daemon.dangling = append(daemon.dangling, image.Summary{ID: "left2", Size: 100})
+	// the list, the check before "left", then nothing more
+	daemon.laterErr, daemon.laterErrFrom = errors.New("the daemon went away"), 3
+
+	freed, err := pruneDanglingImages(context.Background(), daemon)
+	assert.ErrorContains(t, err, "went away")
+	assert.Equal(t, freed.Count, 1)
+	assert.Equal(t, freed.Size, int64(300))
+	assert.DeepEqual(t, daemon.images, []string{"left"})
+}
+
 func TestNoOldVersionIsOfferedOrFreedWhenTheContainersCannotBeRead(t *testing.T) {
 	daemon := aBoxWithOldVersions(t)
 	daemon.listErr = errors.New("the daemon went away")

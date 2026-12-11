@@ -220,8 +220,10 @@ type fakeCleanupDaemon struct {
 	allListed  bool
 	// what VolumeList answers: the measured volumes, or this error
 	volumeListErr error
-	// what the containers answer from the second reading on, when they cannot be read then
-	laterErr error
+	// what the containers answer from the reading laterErrFrom on (the second when 0), when
+	// they cannot be read then
+	laterErr     error
+	laterErrFrom int
 	// the image ids ImageInspect finds by name; any other name is no image, unless
 	// inspectErr says the daemon cannot be asked
 	refs       map[string]string
@@ -253,7 +255,7 @@ func (d *fakeCleanupDaemon) ContainerList(_ context.Context, options container.L
 	if d.listErr != nil {
 		return nil, d.listErr
 	}
-	if d.laterErr != nil && d.reads > 1 {
+	if d.laterErr != nil && d.reads >= max(d.laterErrFrom, 2) {
 		return nil, d.laterErr
 	}
 	if d.later != nil && d.reads > 1 {
@@ -813,6 +815,29 @@ func TestOnlyAVolumeInDataHasAFolderOfItsOwn(t *testing.T) {
 	report, err := dockerCleanup(context.Background(), daemon)
 	assert.NilError(t, err)
 	assert.Equal(t, len(report.Volumes), 1, "%v", report.Volumes)
+}
+
+// A path is followed as the kernel follows it: a link first, then `..` from where the link
+// leads. Docker hands an o=bind volume's device to the mount as written, so `alias/../w`
+// with alias leading to real/child is real/w, not the w beside alias.
+func TestAVolumeReachedThroughALinkThenDotDotIsHeld(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "real", "w", "_data")
+	assert.NilError(t, os.MkdirAll(data, 0o755))
+	assert.NilError(t, os.MkdirAll(filepath.Join(root, "real", "child"), 0o755))
+	assert.NilError(t, os.Symlink(filepath.Join(root, "real", "child"), filepath.Join(root, "alias")))
+
+	daemon := aBox(t)
+	w := aVolume("w", 0, nil)
+	w.Mountpoint = data
+	v := aVolume("v", 1, nil)
+	v.Options = map[string]string{"type": "none", "o": "bind", "device": root + "/alias/../w/_data"}
+	daemon.usage.Volumes = []*volume.Volume{w, v}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any", container.MountPoint{Type: mount.TypeVolume, Name: "v"})}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
 }
 
 // A volume made to bind a folder (driver_opts o=bind) keeps its data in that folder.
