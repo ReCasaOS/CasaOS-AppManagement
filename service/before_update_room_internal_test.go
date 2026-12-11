@@ -42,18 +42,39 @@ func TestACopyThatLeavesLessThanTenPercentDoesNot(t *testing.T) {
 	}
 }
 
-// ReCasaOS/CasaOS#307: 36 GB free on a 1 TB disk, a 51.58 MB copy. The copy is tiny, the disk is what is
-// short: it has less than its tenth free. The room says so, so the owner is not told the
-// copy is too big.
-func TestABigDiskWithLessThanATenthFreeRefusesASmallCopy(t *testing.T) {
+// ReCasaOS/CasaOS#307: 36 GB free on a 1 TB disk, a 51.58 MB copy. A tenth of the disk (100 GB) refused it;
+// what must stay free is 5 GiB at most, so it fits.
+func TestABigDiskKeepsFiveGiBFreeNotATenth(t *testing.T) {
 	const free, need, total = 36_000_000_000, 51_580_000, 1_000_000_000_000
 	disk := func(string) (string, int64, int64, error) { return "/DATA", free, total, nil }
 	room, err := checkBeforeUpdateRoom([]BackupEntry{{Path: "/a"}}, 0, func(string) (int64, error) { return need, nil }, disk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if room.Fits || room.Need != need || room.Free != free || room.Keep != total/10 || room.Disk != "/DATA" {
-		t.Errorf("room = %+v, want no room: %d free, %d kept", room, int64(free), int64(total/10))
+	if !room.Fits || room.Keep != 5<<30 || room.Free != free || room.Disk != "/DATA" {
+		t.Errorf("room = %+v, want it to fit, 5 GiB kept", room)
+	}
+
+	// the same disk with less than 5 GiB left after the copy: no room, the 5 GiB named
+	room, err = checkBeforeUpdateRoom([]BackupEntry{{Path: "/a"}}, 0, func(string) (int64, error) { return need, nil },
+		func(string) (string, int64, int64, error) { return "/DATA", 5 << 30, total, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.Fits || room.Keep != 5<<30 {
+		t.Errorf("room = %+v, want no room, 5 GiB kept", room)
+	}
+}
+
+// A disk of 50 GiB or less still keeps its tenth: the cap only lowers what a big disk keeps.
+func TestASmallDiskStillKeepsATenth(t *testing.T) {
+	disk := func(string) (string, int64, int64, error) { return "/DATA", 3 << 30, 32 << 30, nil }
+	room, err := checkBeforeUpdateRoom([]BackupEntry{{Path: "/a"}}, 0, func(string) (int64, error) { return 1, nil }, disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.Fits || room.Keep != (32<<30)/10 {
+		t.Errorf("room = %+v, want no room, a tenth of 32 GiB kept", room)
 	}
 }
 

@@ -187,7 +187,7 @@ func TestUpdateAllPlanSaysWhichAppsHaveNoRoom(t *testing.T) {
 	assert.Assert(t, short.Room != nil && short.Room.Error == nil, "%+v", short.Room)
 	assert.Equal(t, *short.Room.Disk, "/DATA")
 	assert.Equal(t, *short.Room.Free, int64(5<<30))
-	assert.Equal(t, *short.Room.Keep, int64(10<<30))
+	assert.Equal(t, *short.Room.Keep, int64(5<<30))
 
 	// a room that cannot be told asks too, and says why: never a lack of room
 	diskOf = func(string) (string, int64, int64, error) { return "", 0, 0, os.ErrPermission }
