@@ -347,8 +347,8 @@ func (h containerHolds) holdsImage(id string) bool {
 }
 
 // holdsVolume is true when a container mounts the volume, or binds where its data is or the
-// volume's own folder around `_data` (the local driver's layout). The folder of all volumes
-// holds none.
+// volume's own folder around `_data` (the local driver's layout, which deletes that whole
+// folder with the volume). The folder of all volumes holds none.
 func (h containerHolds) holdsVolume(v *volume.Volume) bool {
 	if v == nil {
 		// not measured, so where its data is cannot be told

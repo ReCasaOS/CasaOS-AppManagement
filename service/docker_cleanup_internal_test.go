@@ -705,9 +705,12 @@ func TestAVolumeWhoseFolderAContainerBindsIsNeverOffered(t *testing.T) {
 	assert.NilError(t, os.MkdirAll(filepath.Join(data, "uploads"), 0o755))
 	link := filepath.Join(root, "link")
 	assert.NilError(t, os.Symlink(data, link))
-	// a name that starts like it is another folder
-	sibling := data + "-old"
+	// a name that starts like its own folder is another folder
+	sibling := own + "-old"
 	assert.NilError(t, os.MkdirAll(sibling, 0o755))
+	// removing a local volume deletes its whole own folder, not just `_data`
+	beside := filepath.Join(own, "_data-old")
+	assert.NilError(t, os.MkdirAll(beside, 0o755))
 
 	for name, c := range map[string]struct {
 		mount container.MountPoint
@@ -717,6 +720,7 @@ func TestAVolumeWhoseFolderAContainerBindsIsNeverOffered(t *testing.T) {
 		"its folder, with a trailing slash": {aBind(data + "/"), false},
 		"a folder inside it":                {aBind(filepath.Join(data, "uploads")), false},
 		"the volume's own folder":           {aBind(own), false},
+		"a folder beside its data":          {aBind(beside), false},
 		"its folder through a link":         {aBind(link), false},
 		"the folder of all volumes":         {aBind(filepath.Join(root, "volumes")), true},
 		"the root":                          {aBind("/"), true},
