@@ -62,7 +62,8 @@ func PlanUpdateAll(ctx context.Context, apps map[string]*ComposeApp, available f
 			CopyRoom: true,
 		}
 		if measureCopy {
-			entry.CopyRoom, entry.CopyBytes = planCopyRoom(ctx, app)
+			room := planCopyRoom(ctx, app)
+			entry.CopyRoom, entry.CopyBytes, entry.Room = room.Fits, room.Bytes, &room
 		}
 
 		var store *ComposeApp
@@ -109,7 +110,7 @@ func PlanUpdateAll(ctx context.Context, apps map[string]*ComposeApp, available f
 	return plan
 }
 
-// planCopyRoom is whether the copy before the app's update fits, and its size. A variable
+// planCopyRoom is whether the copy before the app's update fits, its size and its disk's room. A variable
 // so a test measures no disk.
 var planCopyRoom = beforeUpdateRoomFor
 

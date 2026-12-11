@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/distribution/reference"
 	"github.com/docker/compose/v5/pkg/api"
@@ -407,8 +408,9 @@ func BeforeUpdateCopy(app string) (*BeforeUpdateManifest, error) {
 	return readBeforeUpdateCopy(app)
 }
 
-// BeforeUpdateRoomFor says whether the copy the app's next update takes fits, and its size.
-func BeforeUpdateRoomFor(ctx context.Context, app *ComposeApp) (fits bool, bytes int64) {
+// BeforeUpdateRoomFor says whether the copy the app's next update takes fits, its size, and
+// the room of its disk, or why that cannot be told.
+func BeforeUpdateRoomFor(ctx context.Context, app *ComposeApp) codegen.BeforeUpdateRoom {
 	return beforeUpdateRoomFor(ctx, app)
 }
 

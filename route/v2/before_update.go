@@ -52,11 +52,8 @@ func (a *AppManagement) GetBeforeUpdate(ctx echo.Context, app codegen.Visibility
 	}
 	// a walk of the app's data: only when asked, just before an update
 	if params.Room != nil && *params.Room {
-		fits, bytes := service.BeforeUpdateRoomFor(ctx.Request().Context(), composeApp)
-		view.Room = &struct {
-			Bytes int64 `json:"bytes"`
-			Fits  bool  `json:"fits"`
-		}{Bytes: bytes, Fits: fits}
+		room := service.BeforeUpdateRoomFor(ctx.Request().Context(), composeApp)
+		view.Room = &room
 	}
 
 	return ctx.JSON(http.StatusOK, codegen.BeforeUpdateOK{Data: &view})

@@ -17,8 +17,10 @@ type beforeUpdateRoom struct {
 	Need int64
 	// DropOldFirst is true when the copy only fits once the app's old copy is removed
 	DropOldFirst bool
-	// Short names (by mount point) the filesystems that would be left with less than 10 % free
-	Short []string
+	// Disk is the mount point of the filesystem the copy is written to, Free its free bytes,
+	// and Keep the bytes the copy must leave free on it
+	Disk       string
+	Free, Keep int64
 }
 
 // checkBeforeUpdateRoom tells whether the entries can be copied while leaving at
@@ -26,7 +28,7 @@ type beforeUpdateRoom struct {
 // need is summed on that one filesystem. The app's existing copy (oldCopy bytes)
 // is replaced only after the new one is complete, so it is dropped first only
 // when the copy does not fit beside it (DropOldFirst). An unreadable
-// size is an error: the caller must treat it as no room.
+// size is an error, never a lack of room: the caller says it cannot be told.
 func checkBeforeUpdateRoom(
 	entries []BackupEntry,
 	oldCopy int64,
@@ -47,14 +49,12 @@ func checkBeforeUpdateRoom(
 		return beforeUpdateRoom{}, err
 	}
 
-	room := beforeUpdateRoom{Need: need}
+	room := beforeUpdateRoom{Need: need, Disk: key, Free: free, Keep: total / 10}
 	switch {
-	case free-need >= total/10:
+	case free-need >= room.Keep:
 		room.Fits = true
-	case free+oldCopy-need >= total/10:
+	case free+oldCopy-need >= room.Keep:
 		room.Fits, room.DropOldFirst = true, true
-	default:
-		room.Short = []string{key}
 	}
 
 	return room, nil

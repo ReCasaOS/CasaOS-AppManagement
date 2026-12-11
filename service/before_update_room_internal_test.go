@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -31,15 +30,37 @@ func roomFor(t *testing.T, free, need, oldCopy int64) beforeUpdateRoom {
 }
 
 func TestACopyThatLeavesTenPercentFits(t *testing.T) {
-	if room := roomFor(t, 300, 190, 0); !room.Fits || len(room.Short) != 0 {
+	if room := roomFor(t, 300, 190, 0); !room.Fits {
 		t.Errorf("room = %+v, want it to fit", room)
 	}
 }
 
 func TestACopyThatLeavesLessThanTenPercentDoesNot(t *testing.T) {
 	room := roomFor(t, 300, 210, 0)
-	if room.Fits || !reflect.DeepEqual(room.Short, []string{"/DATA"}) {
-		t.Errorf("room = %+v, want no room, short on dev1", room)
+	if room.Fits || room.Disk != "/DATA" || room.Free != 300 || room.Keep != 100 {
+		t.Errorf("room = %+v, want no room on /DATA, 300 free, 100 kept", room)
+	}
+}
+
+// ReCasaOS/CasaOS#307: 36 GB free on a 1 TB disk, a 51.58 MB copy. The copy is tiny, the disk is what is
+// short: it has less than its tenth free. The room says so, so the owner is not told the
+// copy is too big.
+func TestABigDiskWithLessThanATenthFreeRefusesASmallCopy(t *testing.T) {
+	const free, need, total = 36_000_000_000, 51_580_000, 1_000_000_000_000
+	disk := func(string) (string, int64, int64, error) { return "/DATA", free, total, nil }
+	room, err := checkBeforeUpdateRoom([]BackupEntry{{Path: "/a"}}, 0, func(string) (int64, error) { return need, nil }, disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.Fits || room.Need != need || room.Free != free || room.Keep != total/10 || room.Disk != "/DATA" {
+		t.Errorf("room = %+v, want no room: %d free, %d kept", room, int64(free), int64(total/10))
+	}
+}
+
+func TestADiskThatCannotBeReadIsAnError(t *testing.T) {
+	disk := func(string) (string, int64, int64, error) { return "", 0, 0, os.ErrPermission }
+	if _, err := checkBeforeUpdateRoom([]BackupEntry{{Path: "/a"}}, 0, func(string) (int64, error) { return 1, nil }, disk); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("err = %v, want the disk's", err)
 	}
 }
 
