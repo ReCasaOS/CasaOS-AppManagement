@@ -363,10 +363,12 @@ func (ds *dockerService) CreateContainerShellSession(containerID string, rows, c
 	ctx := context.Background()
 	// No COLUMNS/LINES in the environment: ncurses (nano, htop) prefers them to the
 	// terminal's real size, so a program would draw for the first size after a resize.
+	// An entry without "=" makes Docker drop one the container's own environment sets.
 	ir, err := cli.ContainerExecCreate(ctx, containerID, container.ExecOptions{
 		AttachStdin:  true,
 		AttachStdout: true,
 		AttachStderr: true,
+		Env:          []string{"COLUMNS", "LINES"},
 		Cmd:          []string{"/bin/sh"},
 		Tty:          true,
 	})
@@ -379,7 +381,10 @@ func (ds *dockerService) CreateContainerShellSession(containerID string, rows, c
 		return types.HijackedResponse{}, nil, err
 	}
 	resize := func(rows, cols uint) error {
-		return cli.ContainerExecResize(ctx, ir.ID, container.ResizeOptions{Height: rows, Width: cols})
+		// a daemon that does not answer must not hold the terminal's input, nor its cleanup
+		resizeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return cli.ContainerExecResize(resizeCtx, ir.ID, container.ResizeOptions{Height: rows, Width: cols})
 	}
 	// The terminal of an exec has no size until one is set (Docker waits for the
 	// shell to start): a full screen program would draw for a size the browser
