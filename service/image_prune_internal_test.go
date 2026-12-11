@@ -156,6 +156,25 @@ func TestAnOldVersionAContainerRunsIsNotOneWhateverTheCount(t *testing.T) {
 	assert.Equal(t, len(daemon.images), 0)
 }
 
+// Free up deletes from a list read once, and a container made since holds what it names:
+// each old version is checked again right before it is removed, and once the containers
+// cannot be read, nothing more is removed.
+func TestAnOldVersionAContainerTakesSinceTheListStays(t *testing.T) {
+	daemon := aBoxWithOldVersions(t)
+	daemon.later = []container.Summary{stoppedContainer("left")}
+
+	freed, err := pruneDanglingImages(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, freed.Count, 0)
+	assert.Equal(t, len(daemon.images), 0)
+
+	daemon = aBoxWithOldVersions(t)
+	daemon.laterErr = errors.New("the daemon went away")
+	_, err = pruneDanglingImages(context.Background(), daemon)
+	assert.ErrorContains(t, err, "went away")
+	assert.Equal(t, len(daemon.images), 0)
+}
+
 func TestNoOldVersionIsOfferedOrFreedWhenTheContainersCannotBeRead(t *testing.T) {
 	daemon := aBoxWithOldVersions(t)
 	daemon.listErr = errors.New("the daemon went away")

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/compose-spec/compose-go/v2/types"
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/compose/v5/pkg/api"
 	dockertypes "github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/build"
@@ -20,6 +22,7 @@ import (
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/volume"
+	"github.com/docker/docker/client"
 	"gotest.tools/v3/assert"
 )
 
@@ -217,6 +220,23 @@ type fakeCleanupDaemon struct {
 	allListed  bool
 	// what VolumeList answers: the measured volumes, or this error
 	volumeListErr error
+	// what the containers answer from the second reading on, when they cannot be read then
+	laterErr error
+	// the image ids ImageInspect finds by name; any other name is no image, unless
+	// inspectErr says the daemon cannot be asked
+	refs       map[string]string
+	inspectErr error
+}
+
+func (d *fakeCleanupDaemon) ImageInspect(_ context.Context, ref string, _ ...client.ImageInspectOption) (image.InspectResponse, error) {
+	if d.inspectErr != nil {
+		return image.InspectResponse{}, d.inspectErr
+	}
+	if id, ok := d.refs[ref]; ok {
+		return image.InspectResponse{ID: id}, nil
+	}
+
+	return image.InspectResponse{}, fmt.Errorf("no such image: %s: %w", ref, cerrdefs.ErrNotFound)
 }
 
 func (d *fakeCleanupDaemon) VolumeList(_ context.Context, _ volume.ListOptions) (volume.ListResponse, error) {
@@ -232,6 +252,9 @@ func (d *fakeCleanupDaemon) ContainerList(_ context.Context, options container.L
 	d.allListed = options.All
 	if d.listErr != nil {
 		return nil, d.listErr
+	}
+	if d.laterErr != nil && d.reads > 1 {
+		return nil, d.laterErr
 	}
 	if d.later != nil && d.reads > 1 {
 		return d.later, nil
@@ -692,6 +715,34 @@ func TestAnImageAContainerRunsIsNeverOffered(t *testing.T) {
 	assert.Equal(t, len(daemon.images), 0)
 }
 
+// A container can mount another image's files (`--mount type=image`): that image is held
+// too, though the container runs another one. The mount names it as it was written, so it
+// is looked up by that name; a name no image goes by any more holds nothing.
+func TestAnImageAContainerMountsIsNeverOffered(t *testing.T) {
+	daemon := aBox(t)
+	daemon.usage.Images = append(daemon.usage.Images,
+		&image.Summary{ID: "sha256:assets", RepoTags: []string{"assets:1", "assets:latest"}, Size: 100})
+	daemon.refs = map[string]string{"assets:1": "sha256:assets"}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any",
+		container.MountPoint{Type: mount.TypeImage, Name: "assets:1", Destination: "/assets"},
+		container.MountPoint{Type: mount.TypeImage, Name: "gone:1", Destination: "/gone"})}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, ids(report.Images), []string{"old"})
+
+	result, err := removeLeftoverImages(context.Background(), daemon, []string{"sha256:assets"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(result.Removed), 0)
+	// none of its names was taken off
+	assert.Equal(t, len(daemon.images), 0)
+
+	// what a mounted name is cannot be told: nothing is offered
+	daemon.inspectErr = errors.New("the daemon went away")
+	_, err = dockerCleanup(context.Background(), daemon)
+	assert.ErrorContains(t, err, "went away")
+}
+
 // CasaOS#306: a folder bound into a container is no volume to Docker, so a volume whose
 // data a container reaches by its path counts no container, and `docker volume rm`, not
 // forced, deletes that data under the running container (seen on Docker 29). A volume is
@@ -722,6 +773,7 @@ func TestAVolumeWhoseFolderAContainerBindsIsNeverOffered(t *testing.T) {
 		"the volume's own folder":           {aBind(own), false},
 		"a folder beside its data":          {aBind(beside), false},
 		"its folder through a link":         {aBind(link), false},
+		"a gone folder in it, via a link":   {aBind(filepath.Join(link, "gone")), false},
 		"the folder of all volumes":         {aBind(filepath.Join(root, "volumes")), true},
 		"the root":                          {aBind("/"), true},
 		"the volume by its name":            {container.MountPoint{Type: mount.TypeVolume, Name: "open-webui"}, false},
