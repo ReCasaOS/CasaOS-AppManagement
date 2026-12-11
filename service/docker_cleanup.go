@@ -344,9 +344,9 @@ func pathForms(path string) []string {
 // never cleaned away first. A name that does not exist is kept as written, so a folder
 // removed since a stopped container bound it is still where the link pointed.
 func resolved(path string) string {
-	if !filepath.IsAbs(path) {
-		return filepath.Clean(path)
-	}
+	// a relative o=bind device is mounted from the daemon's folder, `/` under systemd and
+	// on Docker Desktop (seen on 29.10.1)
+	// shortcut: a daemon started from another folder mounts it elsewhere; read dockerd's /proc/<pid>/cwd if one ever is
 	done, todo := "/", path
 	for links := 0; todo != ""; {
 		var name string
