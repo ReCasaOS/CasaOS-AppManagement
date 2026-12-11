@@ -217,9 +217,11 @@ func runWeeklyCleanup(ctx context.Context, cli cleanupDaemon, slot, now time.Tim
 	if errors.As(err, &held) && held.Reason == CleanupHeldBusy {
 		return
 	}
-	if err == nil {
+	if old != nil {
+		// what went before a failure is gone all the same
 		run.Count, run.Size = old.Count, old.Size
-
+	}
+	if err == nil {
 		var cache int64
 		if cache, err = pruneBuildCache(ctx, cli); err == nil {
 			run.Size += cache

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,12 +13,16 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/compose-spec/compose-go/v2/types"
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/compose/v5/pkg/api"
 	dockertypes "github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/build"
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/volume"
+	"github.com/docker/docker/client"
 	"gotest.tools/v3/assert"
 )
 
@@ -91,7 +96,7 @@ func TestLeftoverImagesAreWhatNoContainerHoldsAndNoAppNames(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c.img.ID = "sha256:one"
-			got := leftoverImages([]*image.Summary{&c.img, nil}, protection)
+			got := leftoverImages([]*image.Summary{&c.img, nil}, protection, containerHolds{})
 			assert.Equal(t, len(got) == 1, c.left, "%v", got)
 		})
 	}
@@ -101,7 +106,7 @@ func TestLeftoverImagesCountWhatTheyDoNotShareBiggestFirst(t *testing.T) {
 	got := leftoverImages([]*image.Summary{
 		{ID: "small", RepoTags: []string{"b:1", "a:1"}, Size: 900, SharedSize: 850},
 		{ID: "big", RepoTags: []string{"c:1"}, Size: 300, SharedSize: -1},
-	}, emptyProtection())
+	}, emptyProtection(), containerHolds{})
 
 	assert.DeepEqual(t, ids(got), []string{"big", "small"})
 	assert.Equal(t, got[0].Size, int64(300))
@@ -134,13 +139,13 @@ func TestLeftoverVolumesAreWhatNoContainerHoldsAndNoAppOwns(t *testing.T) {
 		"nothing":                           {nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := leftoverVolumes(dockertypes.DiskUsage{Volumes: []*volume.Volume{c.volume}}, protection)
+			got := leftoverVolumes(dockertypes.DiskUsage{Volumes: []*volume.Volume{c.volume}}, protection, containerHolds{})
 			assert.Equal(t, len(got) == 1, c.left, "%v", got)
 		})
 	}
 
 	// the app that made it is said, so the owner knows whose data this was
-	got := leftoverVolumes(dockertypes.DiskUsage{Volumes: []*volume.Volume{aVolume("immich_pgdata", 0, of("immich"))}}, protection)
+	got := leftoverVolumes(dockertypes.DiskUsage{Volumes: []*volume.Volume{aVolume("immich_pgdata", 0, of("immich"))}}, protection, containerHolds{})
 	assert.Equal(t, *got[0].App, "immich")
 	assert.Equal(t, got[0].Created.Year(), 2026)
 }
@@ -161,7 +166,7 @@ func TestAnImageReferenceThatCannotBeReadKeepsItsRepositoryAndHoldsNothing(t *te
 		{ID: "kept", RepoTags: []string{"ghcr.io/mckaywrigley/chatbot-ui:main"}},
 		{ID: "kept-too", RepoTags: []string{"registry.local:5000/team/side:1"}},
 		{ID: "left", RepoTags: []string{"alpine:3.20"}},
-	}, protection)
+	}, protection, containerHolds{})
 	assert.DeepEqual(t, ids(left), []string{"left"})
 
 	// and its volumes are the app's all the same
@@ -206,6 +211,67 @@ type fakeCleanupDaemon struct {
 	volumes []string
 	pruned  *build.CachePruneOptions
 	refuse  map[string]error
+	// the containers there are, those there are from the second reading on when later is
+	// set, and whether stopped ones were asked for
+	containers []container.Summary
+	later      []container.Summary
+	listErr    error
+	reads      int
+	allListed  bool
+	// what VolumeList answers: the measured volumes, or this error
+	volumeListErr error
+	// what the containers answer from the reading laterErrFrom on (the second when 0), when
+	// they cannot be read then
+	laterErr     error
+	laterErrFrom int
+	// the image ids ImageInspect finds by name; any other name is no image, unless
+	// inspectErr says the daemon cannot be asked
+	refs       map[string]string
+	inspectErr error
+}
+
+func (d *fakeCleanupDaemon) ImageInspect(_ context.Context, ref string, _ ...client.ImageInspectOption) (image.InspectResponse, error) {
+	if d.inspectErr != nil {
+		return image.InspectResponse{}, d.inspectErr
+	}
+	if id, ok := d.refs[ref]; ok {
+		return image.InspectResponse{ID: id}, nil
+	}
+
+	return image.InspectResponse{}, fmt.Errorf("no such image: %s: %w", ref, cerrdefs.ErrNotFound)
+}
+
+func (d *fakeCleanupDaemon) VolumeList(_ context.Context, _ volume.ListOptions) (volume.ListResponse, error) {
+	if d.volumeListErr != nil {
+		return volume.ListResponse{}, d.volumeListErr
+	}
+
+	return volume.ListResponse{Volumes: d.usage.Volumes}, nil
+}
+
+func (d *fakeCleanupDaemon) ContainerList(_ context.Context, options container.ListOptions) ([]container.Summary, error) {
+	d.reads++
+	d.allListed = options.All
+	if d.listErr != nil {
+		return nil, d.listErr
+	}
+	if d.laterErr != nil && d.reads >= max(d.laterErrFrom, 2) {
+		return nil, d.laterErr
+	}
+	if d.later != nil && d.reads > 1 {
+		return d.later, nil
+	}
+
+	return d.containers, nil
+}
+
+// stoppedContainer is a stopped container of no app, as the list of containers gives it.
+func stoppedContainer(imageID string, mounts ...container.MountPoint) container.Summary {
+	return container.Summary{ID: "c-" + imageID, ImageID: imageID, State: container.StateExited, Mounts: mounts}
+}
+
+func aBind(source string) container.MountPoint {
+	return container.MountPoint{Type: mount.TypeBind, Source: source, Destination: "/data"}
 }
 
 func (d *fakeCleanupDaemon) DiskUsage(_ context.Context, options dockertypes.DiskUsageOptions) (dockertypes.DiskUsage, error) {
@@ -594,7 +660,7 @@ func TestNoFolderIsListedWhileAnOperationRuns(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Equal(t, len(report.Orphans), 0)
 
-	_, err = RemoveOrphanFolders(context.Background(), []string{"installing"})
+	_, err = removeOrphanFolders(context.Background(), &fakeCleanupDaemon{}, []string{"installing"})
 	assert.ErrorIs(t, err, ErrCleanupHeld{Reason: CleanupHeldBusy})
 }
 
@@ -608,7 +674,7 @@ func TestAnOrphanFolderIsMovedAsideAndNothingElseIs(t *testing.T) {
 		return []api.Stack{{ID: "jellyfin", ConfigFiles: filepath.Join(root, "jellyfin", "docker-compose.yml")}}, nil
 	}
 
-	result, err := RemoveOrphanFolders(context.Background(), []string{"gone", "jellyfin", "../gone", "nothing"})
+	result, err := removeOrphanFolders(context.Background(), &fakeCleanupDaemon{}, []string{"gone", "jellyfin", "../gone", "nothing"})
 	assert.NilError(t, err)
 	assert.DeepEqual(t, result.Removed, []string{"gone"})
 	assert.Equal(t, len(result.Refused), 3)
@@ -626,4 +692,323 @@ func TestAnOrphanFolderIsMovedAsideAndNothingElseIs(t *testing.T) {
 	assert.NilError(t, err)
 	_, claimed := protection.Projects["gone"]
 	assert.Assert(t, !claimed)
+}
+
+// CasaOS#305: the image of a container started outside the apps, by hand or by compose,
+// was offered as no app's while the container ran it. The daemon's count of an image's
+// containers does not decide: the containers are read, and the image any of them runs,
+// stopped or not, is never offered and never reaches the daemon.
+func TestAnImageAContainerRunsIsNeverOffered(t *testing.T) {
+	daemon := aBox(t)
+	// no installed app names it, and the daemon counts no container for it
+	daemon.usage.Images = append(daemon.usage.Images,
+		&image.Summary{ID: "sha256:webui", RepoTags: []string{"open-webui-rollback:2026-11-08"}, Size: 5_830_000_000})
+	daemon.containers = []container.Summary{stoppedContainer("sha256:webui")}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, ids(report.Images), []string{"old"})
+	assert.Assert(t, daemon.allListed, "a stopped container holds its image too")
+
+	images, err := removeLeftoverImages(context.Background(), daemon, []string{"sha256:webui"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(images.Removed), 0)
+	assert.Equal(t, images.Refused["sha256:webui"], "not a leftover any more")
+	assert.Equal(t, len(daemon.images), 0)
+}
+
+// A container can mount another image's files (`--mount type=image`): that image is held
+// too, though the container runs another one. The mount names it as it was written, so it
+// is looked up by that name; a name no image goes by any more holds nothing.
+func TestAnImageAContainerMountsIsNeverOffered(t *testing.T) {
+	daemon := aBox(t)
+	daemon.usage.Images = append(daemon.usage.Images,
+		&image.Summary{ID: "sha256:assets", RepoTags: []string{"assets:1", "assets:latest"}, Size: 100})
+	daemon.refs = map[string]string{"assets:1": "sha256:assets"}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any",
+		container.MountPoint{Type: mount.TypeImage, Name: "assets:1", Destination: "/assets"},
+		container.MountPoint{Type: mount.TypeImage, Name: "gone:1", Destination: "/gone"})}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, ids(report.Images), []string{"old"})
+
+	result, err := removeLeftoverImages(context.Background(), daemon, []string{"sha256:assets"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(result.Removed), 0)
+	// none of its names was taken off
+	assert.Equal(t, len(daemon.images), 0)
+
+	// what a mounted name is cannot be told: nothing is offered
+	daemon.inspectErr = errors.New("the daemon went away")
+	_, err = dockerCleanup(context.Background(), daemon)
+	assert.ErrorContains(t, err, "went away")
+}
+
+// CasaOS#306: a folder bound into a container is no volume to Docker, so a volume whose
+// data a container reaches by its path counts no container, and `docker volume rm`, not
+// forced, deletes that data under the running container (seen on Docker 29). A volume is
+// offered only when no container binds its folder, a folder inside it, or the volume's own
+// folder around `_data`, the paths compared once their links are followed. A wider bind (the
+// folder of all volumes, `/`), as a backup or monitoring app has, holds none of them.
+func TestAVolumeWhoseFolderAContainerBindsIsNeverOffered(t *testing.T) {
+	root := t.TempDir()
+	own := filepath.Join(root, "volumes", "open-webui")
+	data := filepath.Join(own, "_data")
+	assert.NilError(t, os.MkdirAll(filepath.Join(data, "uploads"), 0o755))
+	link := filepath.Join(root, "link")
+	assert.NilError(t, os.Symlink(data, link))
+	// a name that starts like its own folder is another folder
+	sibling := own + "-old"
+	assert.NilError(t, os.MkdirAll(sibling, 0o755))
+	// removing a local volume deletes its whole own folder, not just `_data`
+	beside := filepath.Join(own, "_data-old")
+	assert.NilError(t, os.MkdirAll(beside, 0o755))
+
+	for name, c := range map[string]struct {
+		mount container.MountPoint
+		left  bool
+	}{
+		"its folder":                        {aBind(data), false},
+		"its folder, with a trailing slash": {aBind(data + "/"), false},
+		"a folder inside it":                {aBind(filepath.Join(data, "uploads")), false},
+		"the volume's own folder":           {aBind(own), false},
+		"a folder beside its data":          {aBind(beside), false},
+		"its folder through a link":         {aBind(link), false},
+		"a gone folder in it, via a link":   {aBind(filepath.Join(link, "gone")), false},
+		"the folder of all volumes":         {aBind(filepath.Join(root, "volumes")), true},
+		"the root":                          {aBind("/"), true},
+		"the volume by its name":            {container.MountPoint{Type: mount.TypeVolume, Name: "open-webui"}, false},
+		"a folder whose name starts alike":  {aBind(sibling), true},
+		"a folder elsewhere":                {aBind(t.TempDir()), true},
+		"another volume by its name":        {container.MountPoint{Type: mount.TypeVolume, Name: "open-webui2"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			daemon := aBox(t)
+			webui := aVolume("open-webui", 0, nil)
+			webui.Mountpoint = data
+			daemon.usage.Volumes = []*volume.Volume{webui}
+			daemon.containers = []container.Summary{stoppedContainer("sha256:any", c.mount)}
+
+			report, err := dockerCleanup(context.Background(), daemon)
+			assert.NilError(t, err)
+			assert.Equal(t, len(report.Volumes) == 1, c.left, "%v", report.Volumes)
+
+			result, err := removeLeftoverVolumes(context.Background(), daemon, []string{"open-webui"})
+			assert.NilError(t, err)
+			assert.Equal(t, len(daemon.volumes) == 1, c.left, "%v", result.Refused)
+		})
+	}
+}
+
+// The folder around a volume's data is the volume's own only when the data sits in `_data`,
+// as the local driver lays it out: a mount point elsewhere has no such folder, and a bind
+// of what holds it holds nothing.
+func TestOnlyAVolumeInDataHasAFolderOfItsOwn(t *testing.T) {
+	daemon := aBox(t)
+	parent := t.TempDir()
+	elsewhere := aVolume("plugin-made", 0, nil)
+	elsewhere.Mountpoint = filepath.Join(parent, "plugin-made")
+	daemon.usage.Volumes = []*volume.Volume{elsewhere}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any", aBind(parent))}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 1, "%v", report.Volumes)
+}
+
+// A path is followed as the kernel follows it: a link first, then `..` from where the link
+// leads. Docker hands an o=bind volume's device to the mount as written, so `alias/../w`
+// with alias leading to real/child is real/w, not the w beside alias.
+func TestAVolumeReachedThroughALinkThenDotDotIsHeld(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "real", "w", "_data")
+	assert.NilError(t, os.MkdirAll(data, 0o755))
+	assert.NilError(t, os.MkdirAll(filepath.Join(root, "real", "child"), 0o755))
+	assert.NilError(t, os.Symlink(filepath.Join(root, "real", "child"), filepath.Join(root, "alias")))
+
+	daemon := aBox(t)
+	w := aVolume("w", 0, nil)
+	w.Mountpoint = data
+	v := aVolume("v", 1, nil)
+	v.Options = map[string]string{"type": "none", "o": "bind", "device": root + "/alias/../w/_data"}
+	daemon.usage.Volumes = []*volume.Volume{w, v}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any", container.MountPoint{Type: mount.TypeVolume, Name: "v"})}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
+
+	// the folder the link leads to removed since: the link is still followed, and `..`
+	// still taken from where it leads
+	assert.NilError(t, os.Remove(filepath.Join(root, "real", "child")))
+	report, err = dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
+}
+
+// Docker takes a relative device as written and mounts it from the daemon's folder, `/`
+// (seen on Docker 29.10.1): `tmp/x/_data` is `/tmp/x/_data`.
+func TestAVolumeReachedThroughARelativeDeviceIsHeld(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "w", "_data")
+	assert.NilError(t, os.MkdirAll(data, 0o755))
+
+	daemon := aBox(t)
+	w := aVolume("w", 0, nil)
+	w.Mountpoint = data
+	v := aVolume("v", 1, nil)
+	v.Options = map[string]string{"type": "none", "o": "bind", "device": strings.TrimPrefix(data, "/")}
+	daemon.usage.Volumes = []*volume.Volume{w, v}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any", container.MountPoint{Type: mount.TypeVolume, Name: "v"})}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
+}
+
+// A volume made to bind a folder (driver_opts o=bind) keeps its data in that folder.
+func TestAVolumeBoundToAFolderAContainerBindsIsNeverOffered(t *testing.T) {
+	daemon := aBox(t)
+	device := t.TempDir()
+	bound := aVolume("webui-data", 0, nil)
+	bound.Mountpoint = filepath.Join(t.TempDir(), "_data")
+	bound.Options = map[string]string{"type": "none", "o": "bind", "device": device}
+	daemon.usage.Volumes = []*volume.Volume{bound}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any", aBind(device))}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
+}
+
+// What the containers hold cannot be told: nothing is offered and nothing is deleted.
+func TestNothingIsOfferedOrDeletedWhenTheContainersCannotBeRead(t *testing.T) {
+	daemon := aBox(t)
+	daemon.listErr = errors.New("the daemon went away")
+
+	_, err := dockerCleanup(context.Background(), daemon)
+	assert.ErrorContains(t, err, "went away")
+	_, err = removeLeftoverImages(context.Background(), daemon, []string{"old"})
+	assert.ErrorContains(t, err, "went away")
+	_, err = removeLeftoverVolumes(context.Background(), daemon, []string{"scratch"})
+	assert.ErrorContains(t, err, "went away")
+	assert.Equal(t, len(daemon.images)+len(daemon.volumes), 0)
+}
+
+// The list a deletion is handed can be minutes old, and a container made since holds what
+// it named: each deletion reads the containers again right before it asks the daemon.
+func TestAContainerMadeSinceTheListKeepsWhatItHolds(t *testing.T) {
+	daemon := aBox(t)
+	daemon.later = []container.Summary{stoppedContainer("old")}
+
+	images, err := removeLeftoverImages(context.Background(), daemon, []string{"old"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(images.Removed), 0)
+	assert.Assert(t, strings.Contains(images.Refused["old"], "container"), images.Refused["old"])
+	assert.Equal(t, len(daemon.images), 0)
+
+	daemon = aBox(t)
+	daemon.later = []container.Summary{stoppedContainer("sha256:any", container.MountPoint{Type: mount.TypeVolume, Name: "scratch"})}
+
+	volumes, err := removeLeftoverVolumes(context.Background(), daemon, []string{"scratch"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(volumes.Removed), 0)
+	assert.Assert(t, strings.Contains(volumes.Refused["scratch"], "container"), volumes.Refused["scratch"])
+	assert.Equal(t, len(daemon.volumes), 0)
+}
+
+// A folder of the apps that a container binds, by hand or under another stack's name, is
+// not left behind: it is neither listed nor moved.
+func TestAFolderAContainerBindsIsNoOrphan(t *testing.T) {
+	root := appFolders(t)
+	writeCompose(t, root, "gone", "name: gone\nservices:\n  web:\n    image: nginx\n")
+	writeCompose(t, root, "byhand", "name: byhand\nservices:\n  web:\n    image: nginx\n")
+	daemon := &fakeCleanupDaemon{containers: []container.Summary{stoppedContainer("sha256:any", aBind(filepath.Join(root, "byhand", "config")))}}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, report.Orphans, []string{"gone"})
+
+	result, err := removeOrphanFolders(context.Background(), daemon, []string{"byhand"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(result.Removed), 0)
+	_, err = os.Stat(filepath.Join(root, "byhand", "docker-compose.yml"))
+	assert.NilError(t, err)
+
+	// what the containers hold cannot be told: the report says so rather than an empty
+	// list, and no folder is moved
+	daemon.listErr = errors.New("the daemon went away")
+	_, err = dockerCleanup(context.Background(), daemon)
+	assert.ErrorContains(t, err, "went away")
+	_, err = removeOrphanFolders(context.Background(), daemon, []string{"gone"})
+	assert.ErrorContains(t, err, "went away")
+	_, err = os.Stat(filepath.Join(root, "gone", "docker-compose.yml"))
+	assert.NilError(t, err)
+}
+
+// A backup or monitoring app that binds the folder of all the apps, or `/`, sees every app
+// folder but holds none of them: the folders no container goes with are still listed and
+// moved aside.
+func TestABindAroundTheAppsFoldersHoldsNoneOfThem(t *testing.T) {
+	root := appFolders(t)
+	writeCompose(t, root, "gone", "name: gone\nservices:\n  web:\n    image: nginx\n")
+	daemon := &fakeCleanupDaemon{containers: []container.Summary{stoppedContainer("sha256:any", aBind(root), aBind("/"))}}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, report.Orphans, []string{"gone"})
+
+	result, err := removeOrphanFolders(context.Background(), daemon, []string{"gone"})
+	assert.NilError(t, err)
+	assert.DeepEqual(t, result.Removed, []string{"gone"})
+}
+
+// A volume made to bind a folder (o=bind) shows that folder to a container that mounts it
+// by its name: when the folder is another volume's data, or the folder of an app, that is
+// held too, though Docker counts nothing for it.
+func TestWhatAVolumeMountedByNameBindsIsHeld(t *testing.T) {
+	root := appFolders(t)
+	writeCompose(t, root, "config-of", "name: config-of\nservices:\n  web:\n    image: nginx\n")
+
+	daemon := aBox(t)
+	data := filepath.Join(t.TempDir(), "volumes", "w", "_data")
+	assert.NilError(t, os.MkdirAll(data, 0o755))
+	w := aVolume("w", 0, nil)
+	w.Mountpoint = data
+	v := aVolume("v", 1, nil)
+	v.Options = map[string]string{"type": "none", "o": "bind", "device": data}
+	app := aVolume("app-config", 1, nil)
+	app.Options = map[string]string{"type": "none", "o": "rbind", "device": filepath.Join(root, "config-of")}
+	daemon.usage.Volumes = []*volume.Volume{w, v, app}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any",
+		container.MountPoint{Type: mount.TypeVolume, Name: "v"}, container.MountPoint{Type: mount.TypeVolume, Name: "app-config"})}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
+	assert.Equal(t, len(report.Orphans), 0, "%v", report.Orphans)
+
+	_, err = removeLeftoverVolumes(context.Background(), daemon, []string{"w"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(daemon.volumes), 0)
+
+	// the volumes they mount cannot be read: nothing is offered
+	daemon.volumeListErr = errors.New("no volume list")
+	_, err = dockerCleanup(context.Background(), daemon)
+	assert.ErrorContains(t, err, "no volume list")
+}
+
+// A folder is checked again right before it is moved: a container that binds it since the
+// list was drawn keeps it where it is.
+func TestAFolderAContainerBindsSinceTheListStays(t *testing.T) {
+	root := appFolders(t)
+	writeCompose(t, root, "gone", "name: gone\nservices:\n  web:\n    image: nginx\n")
+	daemon := &fakeCleanupDaemon{later: []container.Summary{stoppedContainer("sha256:any", aBind(filepath.Join(root, "gone", "data")))}}
+
+	result, err := removeOrphanFolders(context.Background(), daemon, []string{"gone"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(result.Removed), 0)
+	assert.Assert(t, strings.Contains(result.Refused["gone"], "container"), result.Refused["gone"])
+	_, err = os.Stat(filepath.Join(root, "gone", "docker-compose.yml"))
+	assert.NilError(t, err)
 }
