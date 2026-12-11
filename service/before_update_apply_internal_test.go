@@ -140,7 +140,8 @@ func TestNoRoomStopsAnUpdateThatNeedsACopy(t *testing.T) {
 
 	err := r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
 	assert.Assert(t, errors.Is(err, ErrNoRoomForCopy), "%v", err)
-	assert.ErrorContains(t, err, "/DATA")
+	assert.ErrorContains(t, err, "free on /DATA")
+	assert.ErrorContains(t, err, "must stay free")
 
 	assert.Equal(t, len(r.compose.created), 0)
 	assert.Equal(t, r.compose.started, 0)
@@ -188,6 +189,20 @@ func TestACopyThatCannotKeepTheOldComposeKeepsThePreviousOne(t *testing.T) {
 func TestNoRoomGoesOnWhenTheOwnerSaidSo(t *testing.T) {
 	r := newCopyRig(t)
 	diskOf = func(string) (string, int64, int64, error) { return "/DATA", 5 << 30, 100 << 30, nil }
+
+	assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyIfRoom))
+
+	assert.Assert(t, r.compose.createdNext())
+	assert.Equal(t, r.read(t, r.composeFile), r.newCompose)
+	assert.Equal(t, r.compose.stops, 0)
+	_, statErr := os.Stat(beforeUpdateDir("web"))
+	assert.Assert(t, os.IsNotExist(statErr), "a copy was made")
+}
+
+// The owner was told the room could not be measured, and said to go on without a copy.
+func TestARoomNotToldGoesOnWhenTheOwnerSaidSo(t *testing.T) {
+	r := newCopyRig(t)
+	diskOf = func(string) (string, int64, int64, error) { return "", 0, 0, os.ErrPermission }
 
 	assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyIfRoom))
 

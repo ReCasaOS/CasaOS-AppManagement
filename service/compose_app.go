@@ -1189,7 +1189,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 		}
 	}()
 	var blocked *UpdateBlockedError
-	noRoom := false // stopped before anything was touched, like a blocked update
+	noRoom := false // no room for the copy, or none told: stopped before anything was touched, like a blocked update
 
 	// the images the app runs now, by service (the copy's manifest and tags) and by tag: a
 	// pull that keeps a tag moves it
@@ -1292,7 +1292,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	// after the gate, before anything is recreated; an error here brings the old app back up
 	copied, err = a.takeCopyBeforeUpdate(ctx, service, dockerClient, newComposeApp, policy, heldByService, backupComposeFile, before)
 	if err != nil {
-		noRoom = errors.Is(err, ErrNoRoomForCopy)
+		noRoom = errors.Is(err, ErrNoRoomForCopy) || errors.Is(err, ErrCopyRoomUnknown)
 		return copied, err
 	}
 

@@ -17,16 +17,22 @@ type beforeUpdateRoom struct {
 	Need int64
 	// DropOldFirst is true when the copy only fits once the app's old copy is removed
 	DropOldFirst bool
-	// Short names (by mount point) the filesystems that would be left with less than 10 % free
-	Short []string
+	// Disk is the mount point of the filesystem the copy is written to, Free its free bytes,
+	// and Keep the bytes the copy must leave free on it
+	Disk       string
+	Free, Keep int64
 }
 
+// beforeUpdateKeepAtMost caps the room a copy must leave free: a tenth of a big disk is far
+// more than its apps need to go on (ReCasaOS/CasaOS#307: a 51 MB copy refused with 36 GB free on 1 TB).
+const beforeUpdateKeepAtMost = 5 << 30
+
 // checkBeforeUpdateRoom tells whether the entries can be copied while leaving at
-// least 10 % of the disk free. Every entry is written under BeforeUpdateRoot, so the
+// least 10 % of the disk free, 5 GiB at most. Every entry is written under BeforeUpdateRoot, so the
 // need is summed on that one filesystem. The app's existing copy (oldCopy bytes)
 // is replaced only after the new one is complete, so it is dropped first only
 // when the copy does not fit beside it (DropOldFirst). An unreadable
-// size is an error: the caller must treat it as no room.
+// size is an error, never a lack of room: the caller says it cannot be told.
 func checkBeforeUpdateRoom(
 	entries []BackupEntry,
 	oldCopy int64,
@@ -47,14 +53,12 @@ func checkBeforeUpdateRoom(
 		return beforeUpdateRoom{}, err
 	}
 
-	room := beforeUpdateRoom{Need: need}
+	room := beforeUpdateRoom{Need: need, Disk: key, Free: free, Keep: min(total/10, beforeUpdateKeepAtMost)}
 	switch {
-	case free-need >= total/10:
+	case free-need >= room.Keep:
 		room.Fits = true
-	case free+oldCopy-need >= total/10:
+	case free+oldCopy-need >= room.Keep:
 		room.Fits, room.DropOldFirst = true, true
-	default:
-		room.Short = []string{key}
 	}
 
 	return room, nil

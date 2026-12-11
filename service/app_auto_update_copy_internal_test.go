@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,39 @@ func noRoomTonight(t *testing.T) *int {
 		return updateOutcome(nil, fmt.Errorf("%w: 3GB needed", ErrNoRoomForCopy))
 	}
 	return &asked
+}
+
+// A room that cannot be measured at night is a failure with its reason, never the "no room"
+// alert (ReCasaOS/CasaOS#307); it counts towards the nights an app may fail in a row.
+func TestANightThatCannotMeasureTheRoomFailsNotNoRoom(t *testing.T) {
+	nightBox(t, nil)
+	_, err := SetAppAutoUpdate("jellyfin", true, afternoon)
+	assert.NilError(t, err)
+	autoUpdateOne = func(context.Context, string) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
+		return updateOutcome(nil, fmt.Errorf("%w: %w", ErrCopyRoomUnknown, os.ErrPermission))
+	}
+	got := hear(t)
+
+	RunDueAutoUpdates(context.Background(), nightOne)
+
+	state, err := readAutoUpdate()
+	assert.NilError(t, err)
+	entry := state.Runs[0].Apps[0]
+	assert.Equal(t, entry.State, codegen.ComposeAppUpdateRunAppStateFailed)
+	assert.Assert(t, strings.HasPrefix(*entry.Message, "the room for the copy before the update cannot be told"), *entry.Message)
+	assert.Assert(t, strings.HasSuffix(*entry.Message, "permission denied"), *entry.Message)
+	assert.Assert(t, !state.NoRoom["jellyfin"])
+	assert.Equal(t, state.Failures["jellyfin"], 1)
+
+	told := 0
+	for _, event := range *got {
+		if event.name == common.EventTypeAutoUpdateNightEnd.Name {
+			told++
+			assert.Equal(t, event.properties[common.PropertyTypeAutoUpdateFailed.Name], "jellyfin")
+			assert.Equal(t, event.properties[common.PropertyTypeAutoUpdateNoRoom.Name], "")
+		}
+	}
+	assert.Equal(t, told, 1)
 }
 
 func TestANightWithoutRoomLeavesTheAppAndSaysWhy(t *testing.T) {
@@ -148,10 +182,21 @@ func TestUpdateAllPlanSaysWhichAppsHaveNoRoom(t *testing.T) {
 	assert.Equal(t, roomy.CopyBytes, int64(2)) // data/db reads "v1"
 
 	diskOf = func(string) (string, int64, int64, error) { return "/DATA", 5 << 30, 100 << 30, nil }
-	assert.Assert(t, !plan().CopyRoom)
+	short := plan()
+	assert.Assert(t, !short.CopyRoom)
+	assert.Assert(t, short.Room != nil && short.Room.Error == nil, "%+v", short.Room)
+	assert.Equal(t, *short.Room.Disk, "/DATA")
+	assert.Equal(t, *short.Room.Free, int64(5<<30))
+	assert.Equal(t, *short.Room.Keep, int64(5<<30))
 
+	// a room that cannot be told asks too, and says why: never a lack of room
 	diskOf = func(string) (string, int64, int64, error) { return "", 0, 0, os.ErrPermission }
-	assert.Assert(t, !plan().CopyRoom, "a size that cannot be told asks")
+	unknown := plan()
+	assert.Assert(t, !unknown.CopyRoom)
+	assert.Equal(t, unknown.CopyBytes, int64(0))
+	assert.Assert(t, unknown.Room != nil && unknown.Room.Error != nil, "%+v", unknown.Room)
+	assert.Assert(t, strings.Contains(*unknown.Room.Error, "permission denied"), *unknown.Room.Error)
+	assert.Assert(t, unknown.Room.Free == nil)
 
 	// an app the owner updates without a copy needs no room
 	wasList := UpdateWithoutCopyPath
@@ -192,6 +237,24 @@ func awaitUpdateAll(t *testing.T) *codegen.ComposeAppUpdateRun {
 	}
 	t.Fatal("the run never finished")
 	return nil
+}
+
+// A room that cannot be told is a failed update, with its reason: never "no room" in the run
+// or the night's alert, and the app is never stopped for it.
+func TestARoomThatCannotBeToldIsAFailureNotNoRoom(t *testing.T) {
+	r := newCopyRig(t)
+	diskOf = func(string) (string, int64, int64, error) { return "", 0, 0, os.ErrPermission }
+
+	copied, err := r.app.pullAndApplyCopy(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	assert.Assert(t, errors.Is(err, ErrCopyRoomUnknown), "%v", err)
+	assert.Assert(t, !errors.Is(err, ErrNoRoomForCopy), "%v", err)
+	assert.Assert(t, errors.Is(err, os.ErrPermission), "%v", err)
+	assert.Equal(t, r.compose.stops, 0)
+	assert.Equal(t, r.read(t, r.composeFile), r.oldCompose)
+
+	state, message, _ := updateOutcome(copied, err)
+	assert.Equal(t, state, codegen.ComposeAppUpdateRunAppStateFailed)
+	assert.Assert(t, strings.HasPrefix(message, "the room for the copy before the update cannot be told"), message)
 }
 
 // The night and the update of every app tell no room in their run: no app:update-error,
@@ -268,7 +331,10 @@ func TestTurningTheSwitchOffForgetsTheRollBack(t *testing.T) {
 func TestAPlanNotMeasuredMeasuresNothing(t *testing.T) {
 	measured := 0
 	was := planCopyRoom
-	planCopyRoom = func(context.Context, *ComposeApp) (bool, int64) { measured++; return false, 9 }
+	planCopyRoom = func(context.Context, *ComposeApp) codegen.BeforeUpdateRoom {
+		measured++
+		return codegen.BeforeUpdateRoom{Bytes: 9}
+	}
 	t.Cleanup(func() { planCopyRoom = was })
 	apps := map[string]*ComposeApp{"beta": composeFor(t, "name: beta\nservices:\n  app:\n    image: beta:1\n")}
 	available := func(*ComposeApp) bool { return true }
@@ -278,6 +344,7 @@ func TestAPlanNotMeasuredMeasuresNothing(t *testing.T) {
 	assert.Equal(t, measured, 0)
 	assert.Assert(t, plan[0].CopyRoom)
 	assert.Equal(t, plan[0].CopyBytes, int64(0))
+	assert.Assert(t, plan[0].Room == nil)
 
 	plan = PlanUpdateAll(context.Background(), apps, available, noStore, true)
 	assert.Equal(t, measured, 1)

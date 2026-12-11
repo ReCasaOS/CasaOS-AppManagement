@@ -5224,16 +5224,35 @@ components:
         copy:
           $ref: "#/components/schemas/BeforeUpdateCopy"
         room:
-          type: object
-          required: [fits, bytes]
-          properties:
-            fits:
-              type: boolean
-              description: Whether the copy the next update takes fits, 10 % of every disk it writes to left free.
-            bytes:
-              type: integer
-              format: int64
-              description: The size of that copy.
+          $ref: "#/components/schemas/BeforeUpdateRoom"
+
+    BeforeUpdateRoom:
+      description: Whether the copy the next update takes fits on the disk it is written to.
+      type: object
+      required: [fits, bytes]
+      properties:
+        fits:
+          type: boolean
+          description: Whether the copy fits, `keep` bytes of its disk left free. False when the room cannot be told (`error`).
+        bytes:
+          type: integer
+          format: int64
+          description: The size of that copy; 0 when it cannot be told.
+        disk:
+          type: string
+          description: The mount point of the disk the copy is written to, once measured.
+          example: /DATA
+        free:
+          type: integer
+          format: int64
+          description: The bytes free on that disk now, once measured.
+        keep:
+          type: integer
+          format: int64
+          description: The bytes the copy must leave free on that disk, once measured.
+        error:
+          type: string
+          description: Why the room cannot be told; absent when it was measured. Not a lack of room.
 
     BeforeUpdateCopy:
       type: object
@@ -7128,12 +7147,15 @@ components:
         copy_room:
           description: |
             Whether the copy of the app's data taken before its update fits on the disk.
-            False when it cannot be told. An app updated without a copy says true.
+            False when it cannot be told. An app updated without a copy says true. `room`
+            is the measure behind it, absent when the plan measured nothing.
           type: boolean
         copy_bytes:
           description: The size of that copy, in bytes; 0 for an app updated without a copy.
           type: integer
           format: int64
+        room:
+          $ref: "#/components/schemas/BeforeUpdateRoom"
 
     ComposeAppUpdatePlanService:
       required:

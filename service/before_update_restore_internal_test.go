@@ -271,7 +271,8 @@ func TestAnUpdateOnTheOwnersListDropsThePreviousCopy(t *testing.T) {
 
 func TestAnUpdateWithNoRoomThatGoesOnDropsThePreviousCopy(t *testing.T) {
 	updateWithoutCopy(t, func(copyRig) beforeUpdatePolicy {
-		diskOf = func(string) (string, int64, int64, error) { return "/DATA", 5 << 30, 100 << 30, nil }
+		// under the 5 GiB that must stay free, even once the old copy is dropped
+		diskOf = func(string) (string, int64, int64, error) { return "/DATA", 4 << 30, 100 << 30, nil }
 		return copyIfRoom
 	})
 }
