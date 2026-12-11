@@ -695,11 +695,13 @@ func TestAnImageAContainerRunsIsNeverOffered(t *testing.T) {
 // CasaOS#306: a folder bound into a container is no volume to Docker, so a volume whose
 // data a container reaches by its path counts no container, and `docker volume rm`, not
 // forced, deletes that data under the running container (seen on Docker 29). A volume is
-// offered only when no container binds its folder, a folder inside it, or one that holds
-// it, the paths compared once their links are followed.
+// offered only when no container binds its folder, a folder inside it, or the volume's own
+// folder around `_data`, the paths compared once their links are followed. A wider bind (the
+// folder of all volumes, `/`), as a backup or monitoring app has, holds none of them.
 func TestAVolumeWhoseFolderAContainerBindsIsNeverOffered(t *testing.T) {
 	root := t.TempDir()
-	data := filepath.Join(root, "volumes", "open-webui", "_data")
+	own := filepath.Join(root, "volumes", "open-webui")
+	data := filepath.Join(own, "_data")
 	assert.NilError(t, os.MkdirAll(filepath.Join(data, "uploads"), 0o755))
 	link := filepath.Join(root, "link")
 	assert.NilError(t, os.Symlink(data, link))
@@ -714,8 +716,10 @@ func TestAVolumeWhoseFolderAContainerBindsIsNeverOffered(t *testing.T) {
 		"its folder":                        {aBind(data), false},
 		"its folder, with a trailing slash": {aBind(data + "/"), false},
 		"a folder inside it":                {aBind(filepath.Join(data, "uploads")), false},
-		"a folder that holds it":            {aBind(filepath.Join(root, "volumes")), false},
+		"the volume's own folder":           {aBind(own), false},
 		"its folder through a link":         {aBind(link), false},
+		"the folder of all volumes":         {aBind(filepath.Join(root, "volumes")), true},
+		"the root":                          {aBind("/"), true},
 		"the volume by its name":            {container.MountPoint{Type: mount.TypeVolume, Name: "open-webui"}, false},
 		"a folder whose name starts alike":  {aBind(sibling), true},
 		"a folder elsewhere":                {aBind(t.TempDir()), true},
@@ -737,6 +741,22 @@ func TestAVolumeWhoseFolderAContainerBindsIsNeverOffered(t *testing.T) {
 			assert.Equal(t, len(daemon.volumes) == 1, c.left, "%v", result.Refused)
 		})
 	}
+}
+
+// The folder around a volume's data is the volume's own only when the data sits in `_data`,
+// as the local driver lays it out: a mount point elsewhere has no such folder, and a bind
+// of what holds it holds nothing.
+func TestOnlyAVolumeInDataHasAFolderOfItsOwn(t *testing.T) {
+	daemon := aBox(t)
+	parent := t.TempDir()
+	elsewhere := aVolume("plugin-made", 0, nil)
+	elsewhere.Mountpoint = filepath.Join(parent, "plugin-made")
+	daemon.usage.Volumes = []*volume.Volume{elsewhere}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any", aBind(parent))}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 1, "%v", report.Volumes)
 }
 
 // A volume made to bind a folder (driver_opts o=bind) keeps its data in that folder.
@@ -817,6 +837,23 @@ func TestAFolderAContainerBindsIsNoOrphan(t *testing.T) {
 	assert.ErrorContains(t, err, "went away")
 	_, err = os.Stat(filepath.Join(root, "gone", "docker-compose.yml"))
 	assert.NilError(t, err)
+}
+
+// A backup or monitoring app that binds the folder of all the apps, or `/`, sees every app
+// folder but holds none of them: the folders no container goes with are still listed and
+// moved aside.
+func TestABindAroundTheAppsFoldersHoldsNoneOfThem(t *testing.T) {
+	root := appFolders(t)
+	writeCompose(t, root, "gone", "name: gone\nservices:\n  web:\n    image: nginx\n")
+	daemon := &fakeCleanupDaemon{containers: []container.Summary{stoppedContainer("sha256:any", aBind(root), aBind("/"))}}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, report.Orphans, []string{"gone"})
+
+	result, err := removeOrphanFolders(context.Background(), daemon, []string{"gone"})
+	assert.NilError(t, err)
+	assert.DeepEqual(t, result.Removed, []string{"gone"})
 }
 
 // A volume made to bind a folder (o=bind) shows that folder to a container that mounts it
