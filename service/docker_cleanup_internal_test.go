@@ -847,6 +847,25 @@ func TestAVolumeReachedThroughALinkThenDotDotIsHeld(t *testing.T) {
 	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
 }
 
+// Docker takes a relative device as written and mounts it from the daemon's folder, `/`
+// (seen on Docker 29.10.1): `tmp/x/_data` is `/tmp/x/_data`.
+func TestAVolumeReachedThroughARelativeDeviceIsHeld(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "w", "_data")
+	assert.NilError(t, os.MkdirAll(data, 0o755))
+
+	daemon := aBox(t)
+	w := aVolume("w", 0, nil)
+	w.Mountpoint = data
+	v := aVolume("v", 1, nil)
+	v.Options = map[string]string{"type": "none", "o": "bind", "device": strings.TrimPrefix(data, "/")}
+	daemon.usage.Volumes = []*volume.Volume{w, v}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any", container.MountPoint{Type: mount.TypeVolume, Name: "v"})}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
+}
+
 // A volume made to bind a folder (driver_opts o=bind) keeps its data in that folder.
 func TestAVolumeBoundToAFolderAContainerBindsIsNeverOffered(t *testing.T) {
 	daemon := aBox(t)
