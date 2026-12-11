@@ -339,24 +339,43 @@ func pathForms(path string) []string {
 	return forms
 }
 
-// resolved is path as the kernel follows it, as far as it exists: the links of its deepest
-// existing folder followed, `..` after a link taken from where the link leads (never cleaned
-// away first), and the missing rest kept, so a folder removed since a stopped container bound
-// it is still where the link points.
+// resolved is path followed as the kernel follows it, one name at a time: each link is
+// followed, even one whose target is gone, and `..` is taken from where the path has got to,
+// never cleaned away first. A name that does not exist is kept as written, so a folder
+// removed since a stopped container bound it is still where the link pointed.
 func resolved(path string) string {
-	rest := ""
-	for p := path; ; {
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			return filepath.Join(real, rest)
+	if !filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	done, todo := "/", path
+	for links := 0; todo != ""; {
+		var name string
+		name, todo, _ = strings.Cut(strings.TrimLeft(todo, "/"), "/")
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			done = filepath.Dir(done)
+			continue
 		}
-		p = strings.TrimRight(p, "/")
-		i := strings.LastIndexByte(p, '/')
-		if i < 0 {
+		next := filepath.Join(done, name)
+		target, err := os.Readlink(next)
+		if err != nil {
+			// not a link, or not there
+			done = next
+			continue
+		}
+		if links++; links > 40 {
+			// a loop, as the kernel counts one
 			return filepath.Clean(path)
 		}
-		rest = filepath.Join(p[i+1:], rest)
-		p = p[:i+1]
+		if filepath.IsAbs(target) {
+			done = "/"
+		}
+		todo = target + "/" + todo
 	}
+
+	return done
 }
 
 // bindsFolder is true when a container binds the folder or a folder inside it. A bind of a
