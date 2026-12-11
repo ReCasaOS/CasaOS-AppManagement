@@ -164,6 +164,16 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 	}
 	sort.Strings(result.Updatable)
 
+	// An app whose registry could not answer may still have changed under its badge, moved
+	// to an image of the owner's own for one: ask the button again, over the registry answer
+	// remember kept, so an unreachable registry alone changes nothing (CasaOS#297).
+	for name := range result.Unchecked {
+		if ImageUpdateAvailable(name) != nil {
+			MyService.AppStoreManagement().ForgetUpgradable(name)
+			offered[name] = MyService.AppStoreManagement().IsUpdateAvailable(composeApps[name])
+		}
+	}
+
 	// turned off while this pass ran: its badge stays gone
 	for _, name := range UpdateChecksOff.List() {
 		delete(offered, name)
@@ -244,21 +254,27 @@ func CheckImageUpdatesForApp(ctx context.Context, composeApp *ComposeApp) error 
 }
 
 // remember replaces the cache with this pass's answers, keeping the previous answer
-// for an app this pass could not check, and dropping apps that are gone -- from BOTH
-// maps. An `offered` entry that outlives its app badges the next install under the
-// same name, while the button, asking the catalogue afresh, refuses to act: exactly
-// the mismatch the registry/offered split exists to prevent. A restart used to clear
-// it, and persisting the cache closed that last escape hatch.
+// for an app this pass could not check, and dropping apps that are gone, or now built
+// here (publishesNothing, CasaOS#297) -- from BOTH maps. An `offered` entry that outlives
+// what it was about badges an app, or the next install under its name, while the button,
+// asking the catalogue afresh, refuses to act: exactly the mismatch the registry/offered
+// split exists to prevent. A restart used to clear it, and persisting the cache closed
+// that last escape hatch.
 func remember(fresh map[string]bool, installed map[string]*ComposeApp) {
 	imageUpdates.Lock()
 	defer imageUpdates.Unlock()
+
+	answerable := func(name string) bool {
+		composeApp, stillInstalled := installed[name]
+		return stillInstalled && !publishesNothing(composeApp)
+	}
 
 	next := make(map[string]bool, len(fresh))
 	for name, updatable := range fresh {
 		next[name] = updatable
 	}
 	for name, updatable := range imageUpdates.registry {
-		if _, stillInstalled := installed[name]; !stillInstalled {
+		if !answerable(name) {
 			continue
 		}
 		if _, answered := next[name]; !answered {
@@ -269,7 +285,7 @@ func remember(fresh map[string]bool, installed map[string]*ComposeApp) {
 	imageUpdates.registry = next
 
 	for name := range imageUpdates.offered {
-		if _, stillInstalled := installed[name]; !stillInstalled {
+		if !answerable(name) {
 			delete(imageUpdates.offered, name)
 		}
 	}
