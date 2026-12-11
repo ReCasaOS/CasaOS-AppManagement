@@ -32,6 +32,10 @@ func (a *AppManagement) PruneDanglingImages(ctx echo.Context) error {
 		return held
 	}
 	if err != nil {
+		if result != nil {
+			// what went before the failure is gone all the same
+			service.RecordManualCleanup(service.CleanupRunOldVersions, result.Count, result.Size)
+		}
 		message := err.Error()
 		logger.Error("failed to prune dangling images", zap.Error(err))
 		return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})

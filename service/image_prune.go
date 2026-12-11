@@ -108,10 +108,11 @@ func pruneDanglingImages(ctx context.Context, cli cleanupDaemon) (*codegen.Dangl
 
 	freed := []image.Summary{}
 	for _, img := range old {
-		// a container made since the list holds it; once that cannot be told, nothing more goes
+		// a container made since the list holds it; once that cannot be told, nothing more
+		// goes, and what went before is said with the error
 		holds, err := readContainerHolds(ctx, cli)
 		if err != nil {
-			return nil, err
+			return &codegen.DanglingImages{Count: len(freed), Size: reclaimableSize(freed)}, err
 		}
 		if holds.holdsImage(img.ID) {
 			logger.Info("cleanup: an old app version stays, a container uses it now", zap.String("image", img.ID))

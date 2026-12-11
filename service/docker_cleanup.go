@@ -332,25 +332,30 @@ func pathForms(path string) []string {
 		return nil
 	}
 	forms := []string{filepath.Clean(path)}
-	if real := resolved(forms[0]); real != forms[0] {
+	if real := resolved(path); real != forms[0] {
 		forms = append(forms, real)
 	}
 
 	return forms
 }
 
-// resolved is path with the links of its deepest existing folder followed: a folder removed
-// since a stopped container bound it is still where the link points.
+// resolved is path as the kernel follows it, as far as it exists: the links of its deepest
+// existing folder followed, `..` after a link taken from where the link leads (never cleaned
+// away first), and the missing rest kept, so a folder removed since a stopped container bound
+// it is still where the link points.
 func resolved(path string) string {
 	rest := ""
-	for p := path; ; p = filepath.Dir(p) {
+	for p := path; ; {
 		if real, err := filepath.EvalSymlinks(p); err == nil {
 			return filepath.Join(real, rest)
 		}
-		if p == filepath.Dir(p) {
-			return path
+		p = strings.TrimRight(p, "/")
+		i := strings.LastIndexByte(p, '/')
+		if i < 0 {
+			return filepath.Clean(path)
 		}
-		rest = filepath.Join(filepath.Base(p), rest)
+		rest = filepath.Join(p[i+1:], rest)
+		p = p[:i+1]
 	}
 }
 
