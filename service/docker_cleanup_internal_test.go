@@ -838,6 +838,13 @@ func TestAVolumeReachedThroughALinkThenDotDotIsHeld(t *testing.T) {
 	report, err := dockerCleanup(context.Background(), daemon)
 	assert.NilError(t, err)
 	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
+
+	// the folder the link leads to removed since: the link is still followed, and `..`
+	// still taken from where it leads
+	assert.NilError(t, os.Remove(filepath.Join(root, "real", "child")))
+	report, err = dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
 }
 
 // A volume made to bind a folder (driver_opts o=bind) keeps its data in that folder.
