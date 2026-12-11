@@ -55,7 +55,8 @@ type DockerService interface {
 	// container
 	CheckContainerHealth(id string) (bool, error)
 	CreateContainer(m model.CustomizationPostData, id string) (containerID string, err error)
-	CreateContainerShellSession(container, row, col string) (hr types.HijackedResponse, err error)
+	// CreateContainerShellSession opens a shell in the container, its terminal rows by cols; resize sets a new size (#299).
+	CreateContainerShellSession(container string, rows, cols uint) (hr types.HijackedResponse, resize func(rows, cols uint) error, err error)
 	DescribeContainer(ctx context.Context, name string) (*types.ContainerJSON, error)
 	GetContainer(id string) (types.Container, error)
 	GetContainerAppList(name, image, state *string) (*[]model.MyAppList, *[]model.MyAppList)
@@ -353,26 +354,40 @@ func (ds *dockerService) GetContainerAppList(name, image, state *string) (*[]mod
 	return &casaOSApps, &localApps
 }
 
-func (ds *dockerService) CreateContainerShellSession(containerID, row, col string) (types.HijackedResponse, error) {
+func (ds *dockerService) CreateContainerShellSession(containerID string, rows, cols uint) (types.HijackedResponse, func(rows, cols uint) error, error) {
 	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
 	if err != nil {
-		return types.HijackedResponse{}, err
+		return types.HijackedResponse{}, nil, err
 	}
 
 	ctx := context.Background()
+	// No COLUMNS/LINES in the environment: ncurses (nano, htop) prefers them to the
+	// terminal's real size, so a program would draw for the first size after a resize.
 	ir, err := cli.ContainerExecCreate(ctx, containerID, container.ExecOptions{
 		AttachStdin:  true,
 		AttachStdout: true,
 		AttachStderr: true,
-		Env:          []string{"COLUMNS=" + col, "LINES=" + row},
 		Cmd:          []string{"/bin/sh"},
 		Tty:          true,
 	})
 	if err != nil {
-		return types.HijackedResponse{}, err
+		return types.HijackedResponse{}, nil, err
 	}
 
-	return cli.ContainerExecAttach(ctx, ir.ID, container.ExecAttachOptions{Detach: false, Tty: true})
+	hr, err := cli.ContainerExecAttach(ctx, ir.ID, container.ExecAttachOptions{Detach: false, Tty: true})
+	if err != nil {
+		return types.HijackedResponse{}, nil, err
+	}
+	resize := func(rows, cols uint) error {
+		return cli.ContainerExecResize(ctx, ir.ID, container.ResizeOptions{Height: rows, Width: cols})
+	}
+	// The terminal of an exec has no size until one is set (Docker waits for the
+	// shell to start): a full screen program would draw for a size the browser
+	// does not show, and a line it shows is not the line it edits (#299).
+	if err := resize(rows, cols); err != nil {
+		logger.Error("failed to size the shell's terminal", zap.Error(err), zap.String("container", containerID))
+	}
+	return hr, resize, nil
 }
 
 // 正式内容

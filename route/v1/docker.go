@@ -35,8 +35,8 @@ var upgrader = websocket.Upgrader{
 
 // 打开docker的terminal
 func DockerTerminal(ctx echo.Context) error {
-	col := v2.DefaultQuery(ctx, "cols", "100")
-	row := v2.DefaultQuery(ctx, "rows", "30")
+	cols := terminalSide(ctx.QueryParam("cols"), 100)
+	rows := terminalSide(ctx.QueryParam("rows"), 30)
 	conn, err := upgrader.Upgrade(ctx.Response().Writer, ctx.Request(), nil)
 	if err != nil {
 		// Upgrade has already written an HTTP error response for a failed handshake,
@@ -46,7 +46,7 @@ func DockerTerminal(ctx echo.Context) error {
 	}
 	defer conn.Close()
 	container := ctx.Param("id")
-	hr, err := service.MyService.Docker().CreateContainerShellSession(container, row, col)
+	hr, resize, err := service.MyService.Docker().CreateContainerShellSession(container, rows, cols)
 	if err != nil {
 		// The connection was hijacked by the upgrade above, so a JSON response here
 		// is written into something nobody reads: the browser saw a socket open and
@@ -72,7 +72,7 @@ func DockerTerminal(ctx echo.Context) error {
 	go func() {
 		ssh.WsWriterCopy(hr.Conn, conn)
 	}()
-	ssh.WsReaderCopy(conn, hr.Conn)
+	copyTerminalInput(conn, hr.Conn, resize)
 	return nil
 }
 
