@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"gotest.tools/v3/assert"
 )
@@ -136,5 +137,32 @@ func TestOldVersionsAreHeldLikeTheRest(t *testing.T) {
 	var held ErrCleanupHeld
 	assert.Assert(t, errors.As(err, &held))
 	assert.Equal(t, held.Reason, CleanupHeldUnreadable)
+	assert.Equal(t, len(daemon.images), 0)
+}
+
+// CasaOS#305, for the old versions: an image a container runs is not one, whatever count
+// of its containers the daemon gives.
+func TestAnOldVersionAContainerRunsIsNotOneWhateverTheCount(t *testing.T) {
+	daemon := aBoxWithOldVersions(t)
+	daemon.containers = []container.Summary{stoppedContainer("left")}
+
+	report, err := danglingImages(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, report.Count, 0)
+
+	freed, err := pruneDanglingImages(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, freed.Count, 0)
+	assert.Equal(t, len(daemon.images), 0)
+}
+
+func TestNoOldVersionIsOfferedOrFreedWhenTheContainersCannotBeRead(t *testing.T) {
+	daemon := aBoxWithOldVersions(t)
+	daemon.listErr = errors.New("the daemon went away")
+
+	_, err := danglingImages(context.Background(), daemon)
+	assert.ErrorContains(t, err, "went away")
+	_, err = pruneDanglingImages(context.Background(), daemon)
+	assert.ErrorContains(t, err, "went away")
 	assert.Equal(t, len(daemon.images), 0)
 }

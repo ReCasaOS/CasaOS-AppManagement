@@ -15,8 +15,10 @@ import (
 	"github.com/docker/compose/v5/pkg/api"
 	dockertypes "github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/build"
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/volume"
 	"gotest.tools/v3/assert"
 )
@@ -206,6 +208,35 @@ type fakeCleanupDaemon struct {
 	volumes []string
 	pruned  *build.CachePruneOptions
 	refuse  map[string]error
+	// the containers there are, those there are from the second reading on when later is
+	// set, and whether stopped ones were asked for
+	containers []container.Summary
+	later      []container.Summary
+	listErr    error
+	reads      int
+	allListed  bool
+}
+
+func (d *fakeCleanupDaemon) ContainerList(_ context.Context, options container.ListOptions) ([]container.Summary, error) {
+	d.reads++
+	d.allListed = options.All
+	if d.listErr != nil {
+		return nil, d.listErr
+	}
+	if d.later != nil && d.reads > 1 {
+		return d.later, nil
+	}
+
+	return d.containers, nil
+}
+
+// stoppedContainer is a stopped container of no app, as the list of containers gives it.
+func stoppedContainer(imageID string, mounts ...container.MountPoint) container.Summary {
+	return container.Summary{ID: "c-" + imageID, ImageID: imageID, State: container.StateExited, Mounts: mounts}
+}
+
+func aBind(source string) container.MountPoint {
+	return container.MountPoint{Type: mount.TypeBind, Source: source, Destination: "/data"}
 }
 
 func (d *fakeCleanupDaemon) DiskUsage(_ context.Context, options dockertypes.DiskUsageOptions) (dockertypes.DiskUsage, error) {
@@ -626,4 +657,125 @@ func TestAnOrphanFolderIsMovedAsideAndNothingElseIs(t *testing.T) {
 	assert.NilError(t, err)
 	_, claimed := protection.Projects["gone"]
 	assert.Assert(t, !claimed)
+}
+
+// CasaOS#305: the image of a container started outside the apps, by hand or by compose,
+// was offered as no app's while the container ran it. The daemon's count of an image's
+// containers does not decide: the containers are read, and the image any of them runs,
+// stopped or not, is never offered and never reaches the daemon.
+func TestAnImageAContainerRunsIsNeverOffered(t *testing.T) {
+	daemon := aBox(t)
+	// no installed app names it, and the daemon counts no container for it
+	daemon.usage.Images = append(daemon.usage.Images,
+		&image.Summary{ID: "sha256:webui", RepoTags: []string{"open-webui-rollback:2026-11-08"}, Size: 5_830_000_000})
+	daemon.containers = []container.Summary{stoppedContainer("sha256:webui")}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.DeepEqual(t, ids(report.Images), []string{"old"})
+	assert.Assert(t, daemon.allListed, "a stopped container holds its image too")
+
+	images, err := removeLeftoverImages(context.Background(), daemon, []string{"sha256:webui"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(images.Removed), 0)
+	assert.Equal(t, images.Refused["sha256:webui"], "not a leftover any more")
+	assert.Equal(t, len(daemon.images), 0)
+}
+
+// CasaOS#306: a folder bound into a container is no volume to Docker, so a volume whose
+// data a container reaches by its path counts no container, and `docker volume rm`, not
+// forced, deletes that data under the running container (seen on Docker 29). A volume is
+// offered only when no container binds its folder, a folder inside it, or one that holds
+// it, the paths compared once their links are followed.
+func TestAVolumeWhoseFolderAContainerBindsIsNeverOffered(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "volumes", "open-webui", "_data")
+	assert.NilError(t, os.MkdirAll(filepath.Join(data, "uploads"), 0o755))
+	link := filepath.Join(root, "link")
+	assert.NilError(t, os.Symlink(data, link))
+	// a name that starts like it is another folder
+	sibling := data + "-old"
+	assert.NilError(t, os.MkdirAll(sibling, 0o755))
+
+	for name, c := range map[string]struct {
+		mount container.MountPoint
+		left  bool
+	}{
+		"its folder":                        {aBind(data), false},
+		"its folder, with a trailing slash": {aBind(data + "/"), false},
+		"a folder inside it":                {aBind(filepath.Join(data, "uploads")), false},
+		"a folder that holds it":            {aBind(filepath.Join(root, "volumes")), false},
+		"its folder through a link":         {aBind(link), false},
+		"the volume by its name":            {container.MountPoint{Type: mount.TypeVolume, Name: "open-webui"}, false},
+		"a folder whose name starts alike":  {aBind(sibling), true},
+		"a folder elsewhere":                {aBind(t.TempDir()), true},
+		"another volume by its name":        {container.MountPoint{Type: mount.TypeVolume, Name: "open-webui2"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			daemon := aBox(t)
+			webui := aVolume("open-webui", 0, nil)
+			webui.Mountpoint = data
+			daemon.usage.Volumes = []*volume.Volume{webui}
+			daemon.containers = []container.Summary{stoppedContainer("sha256:any", c.mount)}
+
+			report, err := dockerCleanup(context.Background(), daemon)
+			assert.NilError(t, err)
+			assert.Equal(t, len(report.Volumes) == 1, c.left, "%v", report.Volumes)
+
+			result, err := removeLeftoverVolumes(context.Background(), daemon, []string{"open-webui"})
+			assert.NilError(t, err)
+			assert.Equal(t, len(daemon.volumes) == 1, c.left, "%v", result.Refused)
+		})
+	}
+}
+
+// A volume made to bind a folder (driver_opts o=bind) keeps its data in that folder.
+func TestAVolumeBoundToAFolderAContainerBindsIsNeverOffered(t *testing.T) {
+	daemon := aBox(t)
+	device := t.TempDir()
+	bound := aVolume("webui-data", 0, nil)
+	bound.Mountpoint = filepath.Join(t.TempDir(), "_data")
+	bound.Options = map[string]string{"type": "none", "o": "bind", "device": device}
+	daemon.usage.Volumes = []*volume.Volume{bound}
+	daemon.containers = []container.Summary{stoppedContainer("sha256:any", aBind(device))}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+	assert.Equal(t, len(report.Volumes), 0, "%v", report.Volumes)
+}
+
+// What the containers hold cannot be told: nothing is offered and nothing is deleted.
+func TestNothingIsOfferedOrDeletedWhenTheContainersCannotBeRead(t *testing.T) {
+	daemon := aBox(t)
+	daemon.listErr = errors.New("the daemon went away")
+
+	_, err := dockerCleanup(context.Background(), daemon)
+	assert.ErrorContains(t, err, "went away")
+	_, err = removeLeftoverImages(context.Background(), daemon, []string{"old"})
+	assert.ErrorContains(t, err, "went away")
+	_, err = removeLeftoverVolumes(context.Background(), daemon, []string{"scratch"})
+	assert.ErrorContains(t, err, "went away")
+	assert.Equal(t, len(daemon.images)+len(daemon.volumes), 0)
+}
+
+// The list a deletion is handed can be minutes old, and a container made since holds what
+// it named: each deletion reads the containers again right before it asks the daemon.
+func TestAContainerMadeSinceTheListKeepsWhatItHolds(t *testing.T) {
+	daemon := aBox(t)
+	daemon.later = []container.Summary{stoppedContainer("old")}
+
+	images, err := removeLeftoverImages(context.Background(), daemon, []string{"old"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(images.Removed), 0)
+	assert.Assert(t, strings.Contains(images.Refused["old"], "container"), images.Refused["old"])
+	assert.Equal(t, len(daemon.images), 0)
+
+	daemon = aBox(t)
+	daemon.later = []container.Summary{stoppedContainer("sha256:any", container.MountPoint{Type: mount.TypeVolume, Name: "scratch"})}
+
+	volumes, err := removeLeftoverVolumes(context.Background(), daemon, []string{"scratch"})
+	assert.NilError(t, err)
+	assert.Equal(t, len(volumes.Removed), 0)
+	assert.Assert(t, strings.Contains(volumes.Refused["scratch"], "container"), volumes.Refused["scratch"])
+	assert.Equal(t, len(daemon.volumes), 0)
 }
