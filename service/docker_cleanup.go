@@ -321,14 +321,15 @@ func pathForms(path string) []string {
 	return forms
 }
 
-// bindsFolder is true when a container sees the folder, a folder inside it, or a folder
-// that holds it: deleting it would take data a container sees. Name by name (within):
-// /x/app2 is not inside /x/app.
+// bindsFolder is true when a container binds the folder or a folder inside it. A bind of a
+// folder that holds it (`/`, `/DATA`, Docker's data), as a backup or monitoring app has, does
+// not: it would keep everything off the lists. Name by name (within): /x/app2 is not inside
+// /x/app.
 func (h containerHolds) bindsFolder(folder string) bool {
 	for _, mine := range pathForms(folder) {
 		for _, bound := range h.folders {
 			for _, theirs := range bound {
-				if within(mine, theirs) || within(theirs, mine) {
+				if within(theirs, mine) {
 					return true
 				}
 			}
@@ -345,7 +346,9 @@ func (h containerHolds) holdsImage(id string) bool {
 	return held
 }
 
-// holdsVolume is true when a container mounts the volume, or sees where its data is.
+// holdsVolume is true when a container mounts the volume, or binds where its data is or the
+// volume's own folder around `_data` (the local driver's layout). The folder of all volumes
+// holds none.
 func (h containerHolds) holdsVolume(v *volume.Volume) bool {
 	if v == nil {
 		// not measured, so where its data is cannot be told
@@ -354,8 +357,12 @@ func (h containerHolds) holdsVolume(v *volume.Volume) bool {
 	if _, mounted := h.volumes[v.Name]; mounted {
 		return true
 	}
+	folders := volumeFolders(v)
+	if data := filepath.Clean(v.Mountpoint); filepath.Base(data) == "_data" {
+		folders = append(folders, filepath.Dir(data))
+	}
 
-	return slices.ContainsFunc(volumeFolders(v), h.bindsFolder)
+	return slices.ContainsFunc(folders, h.bindsFolder)
 }
 
 // heldNow reads the containers again right before a deletion: the list it deletes from can
@@ -750,7 +757,8 @@ func removeLeftoverVolumes(ctx context.Context, cli cleanupDaemon, names []strin
 // knows no stack of that name, and it is not an app built from a repository. An install
 // that failed leaves one, and so does an app whose containers were removed by hand. The
 // app is not on the dashboard, and its folder still claims its images and its volumes. A
-// folder a container sees, or that holds or sits in one it sees, is not one.
+// folder a container binds, itself or a folder inside it, is not one; a bind of the apps'
+// folder or above holds none.
 func orphanFolders(ctx context.Context, holds containerHolds) ([]string, error) {
 	stacks, err := ListComposeStacks(ctx)
 	if err != nil {
