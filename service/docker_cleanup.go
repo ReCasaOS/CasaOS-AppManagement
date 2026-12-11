@@ -17,6 +17,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/types"
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/distribution/reference"
 	dockertypes "github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/build"
@@ -260,6 +261,7 @@ func readContainerHolds(ctx context.Context, cli cleanupDaemon) (containerHolds,
 		return containerHolds{}, err
 	}
 	holds := containerHolds{images: map[string]struct{}{}, volumes: map[string]struct{}{}}
+	var mountedImages []string
 	for _, c := range list {
 		holds.images[c.ImageID] = struct{}{}
 		for _, m := range c.Mounts {
@@ -268,8 +270,24 @@ func readContainerHolds(ctx context.Context, cli cleanupDaemon) (containerHolds,
 				holds.volumes[m.Name] = struct{}{}
 			case mount.TypeBind:
 				holds.folders = append(holds.folders, pathForms(m.Source))
+			case mount.TypeImage:
+				// another image's files (--mount type=image), named as the mount wrote it
+				if m.Name != "" {
+					mountedImages = append(mountedImages, m.Name)
+				}
 			}
 		}
+	}
+	for _, ref := range mountedImages {
+		inspected, err := cli.ImageInspect(ctx, ref)
+		if cerrdefs.IsNotFound(err) {
+			// no image goes by that name now: one untagged since is the daemon's to refuse
+			continue
+		}
+		if err != nil {
+			return containerHolds{}, err
+		}
+		holds.images[inspected.ID] = struct{}{}
 	}
 	if len(holds.volumes) == 0 {
 		return holds, nil
@@ -314,11 +332,26 @@ func pathForms(path string) []string {
 		return nil
 	}
 	forms := []string{filepath.Clean(path)}
-	if real, err := filepath.EvalSymlinks(path); err == nil && real != forms[0] {
+	if real := resolved(forms[0]); real != forms[0] {
 		forms = append(forms, real)
 	}
 
 	return forms
+}
+
+// resolved is path with the links of its deepest existing folder followed: a folder removed
+// since a stopped container bound it is still where the link points.
+func resolved(path string) string {
+	rest := ""
+	for p := path; ; p = filepath.Dir(p) {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(real, rest)
+		}
+		if p == filepath.Dir(p) {
+			return path
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+	}
 }
 
 // bindsFolder is true when a container binds the folder or a folder inside it. A bind of a
@@ -494,6 +527,7 @@ func buildCacheSize(records []*build.CacheRecord) int64 {
 type cleanupDaemon interface {
 	DiskUsage(ctx context.Context, options dockertypes.DiskUsageOptions) (dockertypes.DiskUsage, error)
 	ImageList(ctx context.Context, options image.ListOptions) ([]image.Summary, error)
+	ImageInspect(ctx context.Context, imageID string, inspectOpts ...client.ImageInspectOption) (image.InspectResponse, error)
 	ImageRemove(ctx context.Context, imageID string, options image.RemoveOptions) ([]image.DeleteResponse, error)
 	VolumeRemove(ctx context.Context, volumeID string, force bool) error
 	BuildCachePrune(ctx context.Context, opts build.CachePruneOptions) (*build.CachePruneReport, error)
