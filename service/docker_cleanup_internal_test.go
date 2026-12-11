@@ -798,9 +798,12 @@ func TestAFolderAContainerBindsIsNoOrphan(t *testing.T) {
 	_, err = os.Stat(filepath.Join(root, "byhand", "docker-compose.yml"))
 	assert.NilError(t, err)
 
-	// what the containers hold cannot be told: no folder is listed
+	// what the containers hold cannot be told: no folder is listed or moved
 	daemon.listErr = errors.New("the daemon went away")
-	report, err = dockerCleanup(context.Background(), daemon)
+	_, err = orphanFolders(context.Background(), daemon)
+	assert.ErrorContains(t, err, "went away")
+	_, err = removeOrphanFolders(context.Background(), daemon, []string{"gone"})
+	assert.ErrorContains(t, err, "went away")
+	_, err = os.Stat(filepath.Join(root, "gone", "docker-compose.yml"))
 	assert.NilError(t, err)
-	assert.Equal(t, len(report.Orphans), 0)
 }
