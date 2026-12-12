@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"reflect"
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
@@ -110,7 +111,10 @@ func runsPulled(ctx context.Context, cli imageTagger, c container.Summary, ref s
 // service's tag holds after the pull. A copy before such an update would only stop the app and
 // start it again (CasaOS#310). Any doubt says no.
 func bringsNoNewImage(ctx context.Context, cli imageTagger, running, next *ComposeApp) bool {
-	if len(next.Services) != len(running.Services) {
+	// compose also recreates for a network or a volume defined anew
+	if len(next.Services) != len(running.Services) || !reflect.DeepEqual(next.Networks, running.Networks) ||
+		!reflect.DeepEqual(next.Volumes, running.Volumes) || !reflect.DeepEqual(next.Secrets, running.Secrets) ||
+		!reflect.DeepEqual(next.Configs, running.Configs) {
 		return false
 	}
 	listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
@@ -128,8 +132,9 @@ func bringsNoNewImage(ctx context.Context, cli imageTagger, running, next *Compo
 	}
 
 	for name, service := range next.Services {
+		// a service built on this box may be built anew as it comes up: its tag does not tell yet
 		was, ok := running.Services[name]
-		if !ok || service.Image == "" || len(containers[name]) == 0 {
+		if !ok || service.Image == "" || service.Build != nil || len(containers[name]) == 0 {
 			return false
 		}
 		// what compose compares to recreate a container, its image named alike

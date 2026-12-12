@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -209,17 +210,9 @@ func TestTheTagsOfAnotherAppsCopyStay(t *testing.T) {
 // platform only (CasaOS#310), or nothing moved at all. Its copy would only stop the app and
 // start it again, and the gate would scan what already runs.
 func TestAnUpdateThatBringsNoNewImageNeitherStopsNorCopies(t *testing.T) {
-	amd64 := ocispec.Platform{OS: "linux", Architecture: "amd64"}
 	for name, rig := range map[string]func(r copyRig){
-		"the index moved for another platform": func(r copyRig) {
-			r.daemon.containers[0].ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:amd", Platform: &amd64}
-			r.daemon.manifests = map[string][]image.ManifestSummary{"app:latest": {
-				{ID: "sha256:att", Kind: image.ManifestKindAttestation, Available: true},
-				{ID: "sha256:riscv", Kind: image.ManifestKindImage, ImageData: &image.ImageProperties{Platform: ocispec.Platform{OS: "linux", Architecture: "riscv64"}}},
-				{ID: "sha256:amd", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: amd64}},
-			}}
-		},
-		"nothing moved": func(r copyRig) { r.daemon.tags["app:latest"] = "sha256:old" },
+		"the index moved for another platform": movedForAnotherPlatform,
+		"nothing moved":                        func(r copyRig) { r.daemon.tags["app:latest"] = "sha256:old" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newCopyRig(t)
@@ -234,6 +227,67 @@ func TestAnUpdateThatBringsNoNewImageNeitherStopsNorCopies(t *testing.T) {
 			assert.DeepEqual(t, heldTags(r.daemon), []string{})
 			// brought up as every update is: a stopped app starts
 			assert.DeepEqual(t, r.compose.calls, []string{"create old", "start"})
+		})
+	}
+}
+
+// movedForAnotherPlatform is redis' index as CasaOS#310 saw it: app:latest now names another index,
+// which holds for linux/amd64 the very image the container was created from.
+func movedForAnotherPlatform(r copyRig) {
+	amd64 := ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	r.daemon.containers[0].ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:amd", Platform: &amd64}
+	r.daemon.manifests = map[string][]image.ManifestSummary{"app:latest": {
+		{ID: "sha256:att", Kind: image.ManifestKindAttestation, Available: true},
+		{ID: "sha256:riscv", Kind: image.ManifestKindImage, ImageData: &image.ImageProperties{Platform: ocispec.Platform{OS: "linux", Architecture: "riscv64"}}},
+		{ID: "sha256:amd", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: amd64}},
+	}}
+}
+
+// The update of an app nothing changed in, the way the Update button goes: its compose file
+// written again from the file on disk and loaded again. It neither stops nor copies.
+func TestUpdatingAnAppWhoseIndexMovedForAnotherPlatformOnly(t *testing.T) {
+	r := newCopyRig(t)
+	movedForAnotherPlatform(r)
+	withUpdateService(t)
+	hearUpdate(t)
+
+	copied, err := r.app.UpdateNow(common.WithProperties(context.Background(), map[string]string{}), false)
+	assert.NilError(t, err)
+	assert.Assert(t, copied == nil)
+	assert.Equal(t, r.compose.stops, 0)
+	assert.Equal(t, r.checks(), 0)
+	assert.DeepEqual(t, heldTags(r.daemon), []string{})
+}
+
+// What compose may still make anew keeps the copy: a service built on this box, a network
+// defined anew.
+func TestAnUpdateThatMayBuildOrRenetworkStillCopies(t *testing.T) {
+	for name, c := range map[string]struct{ running, next func(copyRig) string }{
+		"a service built here": {
+			func(r copyRig) string { return r.oldCompose + "    build: .\n" },
+			func(r copyRig) string { return r.oldCompose + "    build: .\n" },
+		},
+		"a network defined anew": {
+			func(r copyRig) string { return r.oldCompose },
+			func(r copyRig) string {
+				return r.oldCompose + "networks:\n  default:\n    driver_opts:\n      com.docker.network.driver.mtu: \"1400\"\n"
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCopyRig(t)
+			assert.NilError(t, os.WriteFile(r.composeFile, []byte(c.running(r)), 0o600))
+			app, err := LoadComposeAppFromConfigFile("web", r.composeFile)
+			assert.NilError(t, err)
+			r.app = app
+			movedForAnotherPlatform(r)
+
+			assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(c.next(r)), nil, true, copyRequired))
+
+			assert.Equal(t, r.compose.stops, 1)
+			m, err := readBeforeUpdateCopy("web")
+			assert.NilError(t, err)
+			assert.Assert(t, m != nil, "no copy kept")
 		})
 	}
 }

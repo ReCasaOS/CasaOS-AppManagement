@@ -94,3 +94,35 @@ func TestTheManifestOfAnIndexForAPlatform(t *testing.T) {
 	_, err = getPlatformManifest(url, "Bearer t", "sha256:3333333333333333333333333333333333333333333333333333333333333333", amd64)
 	assert.ErrorContains(t, err, "404")
 }
+
+// A platform an index lists after ones it could run is still its own: arm64 is not arm/v7,
+// amd64 is not 386.
+func TestTheManifestOfAPlatformIsItsOwnNotACompatibleOne(t *testing.T) {
+	entry := func(manifest, platform string) string {
+		return `{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "` + manifest + `", "size": 1000, "platform": ` + platform + `}`
+	}
+	m := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	list := `{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [` +
+		entry(m("5"), `{"architecture": "arm", "os": "linux", "variant": "v5"}`) + "," +
+		entry(m("7"), `{"architecture": "arm", "os": "linux", "variant": "v7"}`) + "," +
+		entry(m("8"), `{"architecture": "arm64", "os": "linux", "variant": "v8"}`) + "," +
+		entry(m("3"), `{"architecture": "386", "os": "linux"}`) + "," +
+		entry(m("a"), `{"architecture": "amd64", "os": "linux"}`) + `]}`
+	index := digest.FromString(list).String()
+	server, _ := aRegistry(t, map[string][2]string{index: {v1.MediaTypeImageIndex, list}})
+	url := server.URL + "/v2/acme/app/manifests/latest"
+
+	for _, c := range []struct {
+		platform v1.Platform
+		want     string
+	}{
+		{v1.Platform{OS: "linux", Architecture: "arm64"}, m("8")},
+		{v1.Platform{OS: "linux", Architecture: "arm64", Variant: "v8"}, m("8")},
+		{v1.Platform{OS: "linux", Architecture: "arm", Variant: "v7"}, m("7")},
+		{v1.Platform{OS: "linux", Architecture: "amd64"}, m("a")},
+	} {
+		got, err := getPlatformManifest(url, "Bearer t", index, c.platform)
+		assert.NilError(t, err)
+		assert.Equal(t, got, c.want, "%+v", c.platform)
+	}
+}
