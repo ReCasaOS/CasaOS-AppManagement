@@ -158,11 +158,14 @@ func takeBeforeUpdateCopy(
 		}
 	}()
 
-	// swap
+	// swap, under the lock the release of stale copy tags takes: it never reads the copies' folder
+	// with this copy half swapped in, or the previous one half put back (CasaOS#310)
+	beforeUpdateTagsMu.Lock()
 	var st unix.Stat_t
 	hadOld := unix.Fstatat(root, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil
 	if hadOld {
 		if err := unix.Renameat(root, name, root, name+".old"); err != nil {
+			beforeUpdateTagsMu.Unlock()
 			return m, err
 		}
 	}
@@ -170,21 +173,27 @@ func takeBeforeUpdateCopy(
 		if hadOld {
 			err = errors.Join(err, unix.Renameat(root, name+".old", root, name))
 		}
+		beforeUpdateTagsMu.Unlock()
 		return m, err
 	}
 	// a stop before this leaves the copy with checksums that are not its own: the sweep puts them in place
-	if err := commitSum(); err != nil {
+	if err := commitStagedSum(commitSum); err != nil {
 		// without its checksums the copy is never used: the previous one is the app's again
 		_ = removeAllAt(root, name)
 		if hadOld {
 			_ = unix.Renameat(root, name+".old", root, name)
 		}
+		beforeUpdateTagsMu.Unlock()
 		return m, fmt.Errorf("%w: %w", errBeforeUpdateSumNotWritten, err)
 	}
+	beforeUpdateTagsMu.Unlock()
 	_ = removeAllAt(root, name+".old")
 
 	return m, nil
 }
+
+// commitStagedSum puts a copy's staged checksums in place. A variable so a test can fail it.
+var commitStagedSum = func(commit func() error) error { return commit() }
 
 // errBeforeUpdateSumNotWritten: the copy was made but its checksums could not be put in place.
 var errBeforeUpdateSumNotWritten = errors.New("the copy's check file could not be written")
@@ -511,6 +520,39 @@ func resolveAsFarAsItGoes(p string) (string, error) {
 	}
 
 	return filepath.Join(parent, filepath.Base(p)), nil
+}
+
+// keptCopies is the stamp of the copy each app keeps whose name gives app's repository of
+// held images: two names can share one (beforeUpdateRepo).
+func keptCopies(app string) (stamps, images map[string]bool, err error) {
+	root, err := openDirNoLink(BeforeUpdateRoot, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unix.Close(root)
+	names, err := folderNames(root)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	stamps, images = map[string]bool{}, map[string]bool{}
+	for _, name := range names {
+		if beforeUpdateRepo(name) != beforeUpdateRepo(app) {
+			continue
+		}
+		m, err := readBeforeUpdateCopy(name)
+		if err != nil {
+			return nil, nil, err
+		}
+		if m != nil {
+			stamps[m.Stamp] = true
+			for _, id := range m.Images {
+				images[id] = true
+			}
+		}
+	}
+
+	return stamps, images, nil
 }
 
 // dropBeforeUpdateCopy removes the app's copy, its checksums and the tags that hold its images.

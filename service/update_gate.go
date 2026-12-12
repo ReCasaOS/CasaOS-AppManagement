@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/external"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/compose/v5/pkg/api"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 	"go.uber.org/zap"
 )
@@ -141,14 +143,23 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 	ctx, cancel := context.WithTimeout(ctx, gateTimeout)
 	defer cancel()
 
-	current := map[string]string{}
+	current := map[string]container.Summary{}
+	replicas := map[string][]container.Summary{} // what compose may recreate: no `compose run` leftover
 	if listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+running.Name),
 	}); err == nil {
 		for _, c := range listed.Items {
-			if service := c.Labels[api.ServiceLabel]; service != "" && c.ImageID != "" {
-				current[service] = c.ImageID
+			service := c.Labels[api.ServiceLabel]
+			if service == "" || c.ImageID == "" {
+				continue
+			}
+			// what the service runs: a replica, a `compose run` leftover only when there is none
+			if c.Labels[api.OneoffLabel] != "True" {
+				replicas[service] = append(replicas[service], c)
+				current[service] = c
+			} else if _, ok := current[service]; !ok {
+				current[service] = c
 			}
 		}
 	}
@@ -167,43 +178,63 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 			RecordAppEvent(running.Name, updateUnchecked, "", "", reason)
 		}
 	}
+services:
 	for _, name := range names {
 		ref := next.Services[name].Image
-		old := current[name]
-		if ref == "" || old == "" {
+		ctr, ok := current[name]
+		if ref == "" || !ok {
 			continue
 		}
 		inspected, err := cli.ImageInspect(ctx, ref)
-		if err != nil || inspected.ID == "" || inspected.ID == old {
+		// the same image for its platform is no candidate, whatever its index says (CasaOS#310).
+		// Unpinned, compose labels with the box's platform but creates for the project's
+		// DOCKER_DEFAULT_PLATFORM: the label then says nothing of what it would create.
+		service := next.Services[name]
+		labelsWhatItCreates := service.Platform != "" || next.Environment["DOCKER_DEFAULT_PLATFORM"] == ""
+		on := replicas[name]
+		if len(on) == 0 {
+			on = []container.Summary{ctr} // a `compose run` leftover only
+		}
+		if err != nil || inspected.ID == "" || allOn(on, inspected.ID) ||
+			labelsWhatItCreates && allRunPulled(ctx, cli, replicas[name], service) {
 			continue
+		}
+		// compared with each image a replica runs that is not the candidate already
+		var olds []string
+		for _, c := range on {
+			if c.ImageID != inspected.ID && !slices.Contains(olds, c.ImageID) {
+				olds = append(olds, c.ImageID)
+			}
 		}
 
 		if !published {
 			published = true
 			PublishInstallStep(ctx, InstallStepCheck)
 		}
-		verdict, cur, cand, added, err := compareImages(ctx, old, inspected.ID)
-		if ctx.Err() != nil {
-			unchecked("the scan did not finish in time")
-			break
-		}
-		if verdict == verdictWorse && err == nil {
-			blocked = append(blocked, BlockedImage{
-				Service: name, Image: ref, RepoDigests: inspected.RepoDigests, ID: inspected.ID,
-				Current: cur, Candidate: cand, Added: added,
-			})
-			continue
-		}
-		if verdict != verdictNotWorse || err != nil {
-			reason := "the scan module could not tell"
-			if err != nil {
-				reason = err.Error()
+		for _, old := range olds {
+			verdict, cur, cand, added, err := compareImages(ctx, old, inspected.ID)
+			if ctx.Err() != nil {
+				unchecked("the scan did not finish in time")
+				break services
 			}
-			logger.Info("an image could not be compared before the update", zap.String("app", running.Name), zap.String("service", name), zap.String("reason", reason))
-			// only the module's own "unknown" goes to the app's journal: one that cannot be
-			// reached or is too old would write a line on every update
-			if verdict == verdictUnknown {
-				unchecked(reason)
+			if verdict == verdictWorse && err == nil {
+				blocked = append(blocked, BlockedImage{
+					Service: name, Image: ref, RepoDigests: inspected.RepoDigests, ID: inspected.ID,
+					Current: cur, Candidate: cand, Added: added,
+				})
+				break
+			}
+			if verdict != verdictNotWorse || err != nil {
+				reason := "the scan module could not tell"
+				if err != nil {
+					reason = err.Error()
+				}
+				logger.Info("an image could not be compared before the update", zap.String("app", running.Name), zap.String("service", name), zap.String("reason", reason))
+				// only the module's own "unknown" goes to the app's journal: one that cannot be
+				// reached or is too old would write a line on every update
+				if verdict == verdictUnknown {
+					unchecked(reason)
+				}
 			}
 		}
 	}

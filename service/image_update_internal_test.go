@@ -11,6 +11,8 @@ import (
 	"github.com/docker/compose/v5/pkg/api"
 	dockertypes "github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"gotest.tools/v3/assert"
 )
 
@@ -78,6 +80,111 @@ func TestVerdictAsksTheContainerAndNotTheTagOnDisk(t *testing.T) {
 
 	assert.Equal(t, reason, "")
 	assert.Assert(t, updatable)
+}
+
+// stubPlatformManifests answers what a registry publishes for a platform under a digest, from
+// "<digest> <os>/<arch>" keys; a key it lacks is a registry that cannot say. It records the keys asked.
+func stubPlatformManifests(t *testing.T, held map[string]string) *[]string {
+	t.Helper()
+	asked := []string{}
+	was := platformManifestOf
+	t.Cleanup(func() { platformManifestOf = was })
+	platformManifestOf = func(_ string, digest string, platform ocispec.Platform) (string, error) {
+		key := digest + " " + platform.OS + "/" + platform.Architecture
+		asked = append(asked, key)
+		if found, ok := held[key]; ok {
+			return found, nil
+		}
+		return "", fmt.Errorf("manifest unknown: %s", key)
+	}
+
+	return &asked
+}
+
+// servicesOn makes every service of every app pulled for platform; nil is an app that cannot be read.
+func servicesOn(t *testing.T, platform *ocispec.Platform) {
+	t.Helper()
+	was := servicePlatform
+	t.Cleanup(func() { servicePlatform = was })
+	servicePlatform = func(context.Context, string, string) *ocispec.Platform { return platform }
+}
+
+// CasaOS#310: redis' index moved because its riscv64 image did, while the box runs linux/amd64,
+// whose manifest stayed the same. Pulling it recreates nothing, so it is no update, and an
+// update offered for it stopped and restarted the app for nothing, every time.
+func TestAnIndexPushedAgainForAnotherPlatformIsNoUpdate(t *testing.T) {
+	app := appWith(map[string]string{"redis": "redis:latest"})
+	running := containerOf("redis", "sha256:388ac71aef24")
+	running.ImageManifestDescriptor = &ocispec.Descriptor{
+		Digest: "sha256:4c66dca3c1a2", Platform: &ocispec.Platform{OS: "linux", Architecture: "amd64"},
+	}
+	// the copy before the last update still names the image, which keeps it inspectable
+	cli := fakeDaemon{repoDigests: map[string][]string{"sha256:388ac71aef24": {"recasaos-before-update/castopod@sha256:388ac71aef24"}}}
+	containers := map[string][]dockertypes.Container{"redis": {running}}
+	published := map[string]registryDigest{"redis:latest": {digest: "sha256:e490f9a6ba33"}}
+	held := map[string]string{"sha256:e490f9a6ba33 linux/amd64": "sha256:4c66dca3c1a2"}
+	asked := stubPlatformManifests(t, held)
+
+	updatable, reason := verdict(context.Background(), cli, app, containers, published)
+	assert.Equal(t, reason, "")
+	assert.Assert(t, !updatable)
+	assert.DeepEqual(t, *asked, []string{"sha256:e490f9a6ba33 linux/amd64"})
+
+	// its amd64 image moved too: that is an update
+	held["sha256:e490f9a6ba33 linux/amd64"] = "sha256:0d0e1cafe000"
+	updatable, reason = verdict(context.Background(), cli, app, containers, published)
+	assert.Equal(t, reason, "")
+	assert.Assert(t, updatable)
+
+	// a registry that cannot say what it publishes for amd64 is no "up to date", nor an update
+	delete(held, "sha256:e490f9a6ba33 linux/amd64")
+	updatable, reason = verdict(context.Background(), cli, app, containers, published)
+	assert.Assert(t, !updatable)
+	assert.Equal(t, reason, "redis:latest: its registry did not say what it publishes for linux/amd64")
+}
+
+// Two replicas on one index can run two of its manifests; the one whose manifest moved makes
+// the update, whichever is listed first.
+func TestEachReplicasManifestIsAsked(t *testing.T) {
+	app := appWith(map[string]string{"redis": "redis:latest"})
+	amd64 := ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	riscv := ocispec.Platform{OS: "linux", Architecture: "riscv64"}
+	on := func(id, manifest string, platform ocispec.Platform) dockertypes.Container {
+		c := containerOf("redis", "sha256:388ac71aef24")
+		c.ID = id
+		c.ImageManifestDescriptor = &ocispec.Descriptor{Digest: digest.Digest(manifest), Platform: &platform}
+		return c
+	}
+	cli := fakeDaemon{repoDigests: map[string][]string{"sha256:388ac71aef24": {"redis@sha256:388ac71aef24"}}}
+	containers := map[string][]dockertypes.Container{"redis": {
+		on("a", "sha256:4c66dca3c1a2", amd64), on("b", "sha256:5d77riscv", riscv),
+	}}
+	stubPlatformManifests(t, map[string]string{
+		"sha256:e490f9a6ba33 linux/amd64":   "sha256:4c66dca3c1a2",
+		"sha256:e490f9a6ba33 linux/riscv64": "sha256:6e88riscv",
+	})
+
+	updatable, reason := verdict(context.Background(), cli, app, containers,
+		map[string]registryDigest{"redis:latest": {digest: "sha256:e490f9a6ba33"}})
+	assert.Equal(t, reason, "")
+	assert.Assert(t, updatable)
+}
+
+// A container the daemon recorded no manifest for -- an older engine, the legacy image store --
+// has only the index to go by: another index is an update, as it always was, and no registry
+// is asked more.
+func TestWithoutTheContainersManifestAnotherIndexIsStillAnUpdate(t *testing.T) {
+	app := appWith(map[string]string{"redis": "redis:latest"})
+	cli := fakeDaemon{repoDigests: map[string][]string{"sha256:388ac71aef24": {"redis@sha256:388ac71aef24"}}}
+	containers := map[string][]dockertypes.Container{"redis": {containerOf("redis", "sha256:388ac71aef24")}}
+	asked := stubPlatformManifests(t, nil)
+
+	updatable, reason := verdict(context.Background(), cli, app, containers,
+		map[string]registryDigest{"redis:latest": {digest: "sha256:e490f9a6ba33"}})
+
+	assert.Equal(t, reason, "")
+	assert.Assert(t, updatable)
+	assert.Equal(t, len(*asked), 0)
 }
 
 func TestVerdictNeedsOnlyOneStaleImage(t *testing.T) {
@@ -220,6 +327,16 @@ func TestAnAppBuiltHereIsLeftOutOfTheCheck(t *testing.T) {
 	assert.Assert(t, !publishesNothing(appWith(map[string]string{"main": "acme/main:1.0"})))
 }
 
+// repoDigestsOf is the repo digests of each image, in order.
+func repoDigestsOf(images []localImage) [][]string {
+	digests := [][]string{}
+	for _, image := range images {
+		digests = append(digests, image.repoDigests)
+	}
+
+	return digests
+}
+
 // No container to ask -- the app was never created -- so the tag on disk is all
 // there is. It answers a weaker question, which is why it is a fallback and why the
 // caller logs it rather than letting it pass for the normal path.
@@ -229,7 +346,7 @@ func TestRunningDigestsFallsBackToTheTagOnDisk(t *testing.T) {
 	digests, fromDisk := runningDigests(context.Background(), cli, nil, "acme/main:1.0")
 
 	assert.Assert(t, fromDisk)
-	assert.DeepEqual(t, digests, [][]string{{"acme/main@sha256:ondisk"}})
+	assert.DeepEqual(t, repoDigestsOf(digests), [][]string{{"acme/main@sha256:ondisk"}})
 }
 
 // A container whose image ID no longer resolves -- re-tagged or pruned since it
@@ -247,12 +364,12 @@ func TestRunningDigestsIgnoresAContainerWhoseImageIsGone(t *testing.T) {
 	digests, fromDisk := runningDigests(context.Background(), cli, containers, "acme/main:1.0")
 
 	assert.Assert(t, !fromDisk)
-	assert.DeepEqual(t, digests, [][]string{{"acme/main@sha256:kept"}})
+	assert.DeepEqual(t, repoDigestsOf(digests), [][]string{{"acme/main@sha256:kept"}})
 
 	// and when NO container resolves, the disk is all that is left
 	digests, fromDisk = runningDigests(context.Background(), cli, containers[:1], "acme/main:1.0")
 	assert.Assert(t, fromDisk)
-	assert.DeepEqual(t, digests, [][]string{{"acme/main@sha256:ondisk"}})
+	assert.DeepEqual(t, repoDigestsOf(digests), [][]string{{"acme/main@sha256:ondisk"}})
 }
 
 // Replicas made from the same image are one answer, not three round trips.

@@ -127,8 +127,6 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 		return nil, err
 	}
 
-	previous, _ := readBeforeUpdateCopy(a.Name)
-
 	// before the stop: a power cut from here brings back the files before the update
 	paths := make([]string, 0, len(before))
 	for p := range before {
@@ -154,15 +152,15 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 	// complete: a power cut from here starts the app as it is, the copy kept
 	a.noteInterrupted(interruptedNote{Phase: notePhaseUpdate})
 
-	// the previous copy's tags go only now the new one is complete; a drop first released them already
-	if previous != nil && !room.DropOldFirst {
-		if err := releaseBeforeUpdateImages(ctx, cli, a.Name, previous.Stamp); err != nil {
-			logger.Error("failed to release the image tags of the previous copy", zap.Error(err), zap.String("app", a.Name))
-		}
-	}
 	// a tag that failed leaves the image to a prune, not the data: the update goes on
 	if err := holdBeforeUpdateImages(ctx, cli, a.Name, images, taken.Stamp); err != nil {
 		logger.Error("failed to hold the images of the copy before the update", zap.Error(err), zap.String("app", a.Name))
+	}
+	// the previous copy's tags go only now the new one is complete, and after its own: an image
+	// the app still runs keeps a name, and Docker untags it instead of refusing (CasaOS#310). A
+	// drop first released what it could already; what it could not goes now.
+	if err := releaseStaleBeforeUpdateImages(ctx, cli, a.Name); err != nil {
+		logger.Error("failed to release the image tags of the previous copy", zap.Error(err), zap.String("app", a.Name))
 	}
 
 	RecordAppEvent(a.Name, "copied-before-update", from, to,

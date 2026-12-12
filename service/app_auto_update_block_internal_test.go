@@ -11,6 +11,9 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
+	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/containerd/platforms"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"gotest.tools/v3/assert"
 )
 
@@ -23,6 +26,8 @@ type blockedBox struct {
 	err       error
 	target    map[string]string
 	targetErr error
+	// what the registry publishes for a platform under a digest (stubPlatformManifests)
+	platform map[string]string
 }
 
 func nightWithABlock(t *testing.T) *blockedBox {
@@ -42,6 +47,10 @@ func nightWithABlock(t *testing.T) *blockedBox {
 	was := registryDigestOf
 	registryDigestOf = func(string) (string, error) { return box.digest, box.err }
 	t.Cleanup(func() { registryDigestOf = was })
+	box.platform = map[string]string{}
+	stubPlatformManifests(t, box.platform)
+	host := platforms.DefaultSpec()
+	servicesOn(t, &host)
 	_, err := SetAppAutoUpdate("jellyfin", true, afternoon)
 	assert.NilError(t, err)
 
@@ -105,6 +114,66 @@ func TestNightRetriesWhenRegistryMoved(t *testing.T) {
 	box.digest = "sha256:bb"
 	RunDueAutoUpdates(context.Background(), nightTwo)
 	assert.Equal(t, box.asked, 2)
+}
+
+// CasaOS#310: the index moved because another platform's image did; for this box the registry
+// still publishes the very image that was blocked, and trying again would be refused again.
+func TestNightWaitsWhenTheIndexMovedForAnotherPlatformOnly(t *testing.T) {
+	box := nightWithABlock(t)
+	RunDueAutoUpdates(context.Background(), nightOne)
+
+	box.digest = "sha256:bb"
+	box.platform[onThisBox("sha256:aa")] = "sha256:amd"
+	box.platform[onThisBox("sha256:bb")] = "sha256:amd"
+	RunDueAutoUpdates(context.Background(), nightTwo)
+	assert.Equal(t, box.asked, 1)
+
+	// this box's image moved too: the night tries
+	box.platform[onThisBox("sha256:bb")] = "sha256:amd2"
+	RunDueAutoUpdates(context.Background(), nightTwo.AddDate(0, 0, 1))
+	assert.Equal(t, box.asked, 2)
+}
+
+// A service pulled for another platform (`platform:`) waits on that platform's image: its own
+// moved, so the night tries, though this box's stayed the same.
+func TestNightTriesWhenTheServicesOwnPlatformMoved(t *testing.T) {
+	box := nightWithABlock(t)
+	RunDueAutoUpdates(context.Background(), nightOne)
+
+	riscv := ocispec.Platform{OS: "linux", Architecture: "riscv64"}
+	servicesOn(t, &riscv)
+	box.digest = "sha256:bb"
+	box.platform[onThisBox("sha256:aa")] = "sha256:amd"
+	box.platform[onThisBox("sha256:bb")] = "sha256:amd"
+	box.platform["sha256:aa linux/riscv64"] = "sha256:rv"
+	box.platform["sha256:bb linux/riscv64"] = "sha256:rv2"
+	RunDueAutoUpdates(context.Background(), nightTwo)
+	assert.Equal(t, box.asked, 2)
+}
+
+// The night compares the image compose pulls: for the service's `platform:`, else the project's
+// DOCKER_DEFAULT_PLATFORM, else this box's.
+func TestTheNightComparesThePlatformComposePullsFor(t *testing.T) {
+	host := platforms.DefaultSpec()
+	arm64 := ocispec.Platform{OS: "linux", Architecture: "arm64"}
+	riscv := ocispec.Platform{OS: "linux", Architecture: "riscv64"}
+	app := func(platform, fallback string) *ComposeApp {
+		a := &ComposeApp{Services: types.Services{"app": {Name: "app", Image: "app:1", Platform: platform}}}
+		if fallback != "" {
+			a.Environment = types.Mapping{"DOCKER_DEFAULT_PLATFORM": fallback}
+		}
+		return a
+	}
+	assert.DeepEqual(t, pulledPlatform(app("", ""), ""), &host)
+	assert.DeepEqual(t, pulledPlatform(app("", "linux/arm64"), "app"), &arm64)
+	assert.DeepEqual(t, pulledPlatform(app("linux/riscv64", "linux/arm64"), ""), &riscv)
+	assert.Assert(t, pulledPlatform(app("not a platform", ""), "app") == nil)
+}
+
+// onThisBox is the key stubPlatformManifests answers for a digest on this box's platform.
+func onThisBox(digest string) string {
+	host := platforms.DefaultSpec()
+	return digest + " " + host.OS + "/" + host.Architecture
 }
 
 // The catalogue moved the app to another tag: the blocked one is still published as it was,
