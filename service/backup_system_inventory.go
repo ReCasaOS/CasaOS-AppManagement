@@ -69,6 +69,8 @@ var systemExclusions = []struct{ pattern, reason string }{
 	{"gateway/guard-state.json", "bans in progress, rewritten by the gateway from memory"},
 	// the core names this file in pkg/share (DNSFile), and the two must agree
 	{"domains/dns.json", "the Cloudflare token of the domains: saved again by the owner after a restore"},
+	// the core saves each file of domains through a temporary one beside it: a power cut can leave it, token and all
+	{"domains/.casaos-*", "a save the core did not finish, which may hold the Cloudflare token"},
 }
 
 // systemExcludedReason is why rel (relative to the data folder) is not backed

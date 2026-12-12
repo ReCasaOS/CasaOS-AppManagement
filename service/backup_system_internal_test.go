@@ -941,7 +941,7 @@ func TestAnOlderBackupOfTheWholeDomainsFolderGivesNoTokenBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		restorer := cloneBackup(t, domains)
-		restorer.folders = map[string]map[string]string{domains: {"domains.json": `{"domains":[]}`, "dns.json": `{"cloudflare":{"token":"old"}}`}}
+		restorer.folders = map[string]map[string]string{domains: {"domains.json": `{"domains":[]}`, "dns.json": `{"cloudflare":{"token":"old"}}`, ".casaos-271828": `{"cloudflare":{"token":"old"}}`}}
 
 		report, err := restoreAsClone(restorer, &fakeUnits{}, clone)
 		if err != nil {
@@ -953,6 +953,9 @@ func TestAnOlderBackupOfTheWholeDomainsFolderGivesNoTokenBack(t *testing.T) {
 		fileHolds(t, path.Join(domains, "domains.json"), `{"domains":[]}`)
 		if _, err := os.Stat(path.Join(domains, "dns.json")); !os.IsNotExist(err) {
 			t.Fatalf("clone %v: the token came back (%v)", clone, err)
+		}
+		if _, err := os.Stat(path.Join(domains, ".casaos-271828")); !os.IsNotExist(err) {
+			t.Fatalf("a save cut short came back, token and all (%v)", err)
 		}
 	}
 }

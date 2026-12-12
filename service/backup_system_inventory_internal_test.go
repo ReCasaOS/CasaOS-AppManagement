@@ -247,7 +247,7 @@ func TestTheCloudflareTokenStaysOutOfTheBoxBackup(t *testing.T) {
 
 	fs := boxFS(map[string][]systemChild{
 		"/var/lib/casaos":         {{Name: "domains"}},
-		"/var/lib/casaos/domains": {{Name: "domains.json"}, {Name: "acme-account.json"}, {Name: "dns.json"}},
+		"/var/lib/casaos/domains": {{Name: "domains.json"}, {Name: "acme-account.json"}, {Name: "dns.json"}, {Name: ".casaos-3141592"}},
 	}, nil)
 	entries, err := SystemBackupInventory(fs)
 	assert.NilError(t, err)
@@ -257,11 +257,12 @@ func TestTheCloudflareTokenStaysOutOfTheBoxBackup(t *testing.T) {
 		assert.Assert(t, ok && e.Skip == "", "%s is in the backup", p)
 		assert.Assert(t, systemRestorable(p), "%s is put back", p)
 	}
-	for _, p := range []string{"/var/lib/casaos/domains/dns.json", "/var/lib/casaos/domains"} {
+	for _, p := range []string{"/var/lib/casaos/domains/dns.json", "/var/lib/casaos/domains/.casaos-3141592", "/var/lib/casaos/domains"} {
 		_, ok := entryFor(entries, p)
 		assert.Assert(t, !ok, "%s has no entry at all", p)
 	}
 	assert.Assert(t, !systemRestorable("/var/lib/casaos/domains/dns.json"), "a manifest naming the token puts nothing there")
+	assert.Assert(t, !systemRestorable("/var/lib/casaos/domains/.casaos-3141592"), "nor one naming a save cut short")
 	// a backup made before the split holds the folder whole: it comes back
 	assert.Assert(t, systemRestorable("/var/lib/casaos/domains"))
 }
