@@ -177,7 +177,7 @@ func takeBeforeUpdateCopy(
 		return m, err
 	}
 	// a stop before this leaves the copy with checksums that are not its own: the sweep puts them in place
-	if err := commitSum(); err != nil {
+	if err := commitStagedSum(commitSum); err != nil {
 		// without its checksums the copy is never used: the previous one is the app's again
 		_ = removeAllAt(root, name)
 		if hadOld {
@@ -191,6 +191,9 @@ func takeBeforeUpdateCopy(
 
 	return m, nil
 }
+
+// commitStagedSum puts a copy's staged checksums in place. A variable so a test can fail it.
+var commitStagedSum = func(commit func() error) error { return commit() }
 
 // errBeforeUpdateSumNotWritten: the copy was made but its checksums could not be put in place.
 var errBeforeUpdateSumNotWritten = errors.New("the copy's check file could not be written")

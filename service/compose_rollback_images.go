@@ -192,9 +192,9 @@ func releaseBeforeUpdateImages(ctx context.Context, cli imageTagger, app, stamp 
 	return releaseBeforeUpdateTags(ctx, cli, app, func(tag string) bool { return strings.HasSuffix(tag, suffix) })
 }
 
-// beforeUpdateTagsMu keeps the copies of two apps that share a repository of held images from
-// removing each other's tags: a release reads which copies are kept, then removes the rest, while
-// no copy is swapped in or put back, nor tagged.
+// beforeUpdateTagsMu keeps apps whose names give the same repository (beforeUpdateRepo) from
+// removing each other's copy tags: a release reads which copies are kept, then removes the rest,
+// while no copy is swapped in or put back. A copy is tagged only once swapped in.
 var beforeUpdateTagsMu sync.Mutex
 
 // releaseStaleBeforeUpdateImages removes every tag of the app's repository that holds the
@@ -203,6 +203,8 @@ var beforeUpdateTagsMu sync.Mutex
 // every app whose name gives the same repository. Copies that cannot be listed: only the
 // previous copy's tags go, as before.
 func releaseStaleBeforeUpdateImages(ctx context.Context, cli imageTagger, app, previous string) error {
+	beforeUpdateTagsMu.Lock()
+	defer beforeUpdateTagsMu.Unlock()
 	kept, err := keptCopyStamps(app)
 	if err != nil {
 		if previous == "" {

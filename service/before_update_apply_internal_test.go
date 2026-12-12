@@ -211,6 +211,44 @@ func TestTheTagsOfAnotherAppsCopyStay(t *testing.T) {
 	})
 }
 
+// A copy whose checksums cannot be put in place puts the previous one back. A release of stale
+// tags in another app whose name gives the same repository, started meanwhile, waits for that
+// and keeps the previous copy's tags.
+func TestAReleaseWaitsForACopyPutBack(t *testing.T) {
+	r := newCopyRig(t)
+	r.daemon.dockerRules = true
+	ctx := context.Background()
+	other := &ComposeApp{Name: "web-", Services: r.app.Services}
+	theirData := filepath.Join(appDataRoot, "web-", "data")
+	assert.NilError(t, os.MkdirAll(theirData, 0o755))
+	covered := []BackupEntry{{Kind: BackupKindBind, Path: theirData}}
+	previous, err := takeBeforeUpdateCopy(ctx, r.daemon, other, covered, nil, "", "", nil, false, "")
+	assert.NilError(t, err)
+	assert.NilError(t, holdBeforeUpdateImages(ctx, r.daemon, "web-", map[string]string{"app": "sha256:theirs"}, previous.Stamp))
+	wasClock, wasCommit := backupClock, commitStagedSum
+	t.Cleanup(func() { backupClock, commitStagedSum = wasClock, wasCommit })
+	backupClock = func() time.Time { return previous.TakenAt.Add(time.Second) }
+
+	released := make(chan error, 1)
+	commitStagedSum = func(func() error) error {
+		go func() { released <- releaseStaleBeforeUpdateImages(ctx, r.daemon, "web", "") }()
+		select { // it may not end while the swap is under way
+		case err := <-released:
+			released <- err
+		case <-time.After(500 * time.Millisecond):
+		}
+		return errors.New("no space left on device")
+	}
+	_, err = takeBeforeUpdateCopy(ctx, r.daemon, other, covered, nil, "", "", nil, false, "")
+	assert.Assert(t, errors.Is(err, errBeforeUpdateSumNotWritten), "%v", err)
+	assert.NilError(t, <-released)
+
+	m, err := readBeforeUpdateCopy("web-")
+	assert.NilError(t, err)
+	assert.Equal(t, m.Stamp, previous.Stamp)
+	assert.DeepEqual(t, heldTags(r.daemon), []string{"recasaos-before-update/web:app-" + previous.Stamp})
+}
+
 // An update that brings no new image leaves the app running: its index moved for another
 // platform only (CasaOS#310), or nothing moved at all. Its copy would only stop the app and
 // start it again, and the gate would scan what already runs.

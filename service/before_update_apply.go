@@ -154,9 +154,6 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 	// complete: a power cut from here starts the app as it is, the copy kept
 	a.noteInterrupted(interruptedNote{Phase: notePhaseUpdate})
 
-	// one copy at a time names its images: another app's name can give the same repository
-	// (beforeUpdateRepo), whose tags are read and removed below
-	beforeUpdateTagsMu.Lock()
 	// a tag that failed leaves the image to a prune, not the data: the update goes on
 	if err := holdBeforeUpdateImages(ctx, cli, a.Name, images, taken.Stamp); err != nil {
 		logger.Error("failed to hold the images of the copy before the update", zap.Error(err), zap.String("app", a.Name))
@@ -171,7 +168,6 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 	if err := releaseStaleBeforeUpdateImages(ctx, cli, a.Name, stamp); err != nil {
 		logger.Error("failed to release the image tags of the previous copy", zap.Error(err), zap.String("app", a.Name))
 	}
-	beforeUpdateTagsMu.Unlock()
 
 	RecordAppEvent(a.Name, "copied-before-update", from, to,
 		units.HumanSize(float64(taken.Bytes))+" in "+time.Since(start).Round(time.Second).String())
