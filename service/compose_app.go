@@ -1170,6 +1170,9 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 		return copied, err
 	}
 	defer dockerClient.Close()
+	// compose as the update and its recovery use it: keepContainers once the look found nothing
+	// to recreate, so a failed start brings back what runs, not what a moved tag holds
+	var upService api.Compose = service
 
 	// the files as they are before the update writes its own: what a power cut during the copy
 	// brings back. The note goes once the update ends either way, after the defer below.
@@ -1251,7 +1254,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 			if copied != nil {
 				upCtx = context.WithoutCancel(ctx)
 			}
-			if err := a.up(upCtx, service, true); err != nil {
+			if err := a.up(upCtx, upService, true); err != nil {
 				logger.Error("failed to start original compose app", zap.Error(err), zap.String("name", a.Name))
 				return
 			}
@@ -1284,7 +1287,6 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	// nothing new to run: no scan of what already runs, and no copy, so the app is not stopped
 	// for one (CasaOS#310)
 	copyPolicy := policy
-	var upService api.Compose = service
 	if (gate || policy != copyNone) && bringsNoNewImage(ctx, dockerClient, a, newComposeApp) {
 		logger.Info("the update brings no new image: the app is neither scanned nor copied", zap.String("name", a.Name))
 		gate, copyPolicy = false, copyNone

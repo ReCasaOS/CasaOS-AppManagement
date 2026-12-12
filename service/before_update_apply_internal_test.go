@@ -374,6 +374,23 @@ func TestUpdatingAnAppWhoseIndexMovedForAnotherPlatformOnly(t *testing.T) {
 	assert.DeepEqual(t, heldTags(r.daemon), []string{})
 }
 
+// A no-copy update that fails comes back on what runs: its recovery recreates nothing either.
+func TestANoCopyUpdateThatFailsRecreatesNothingToComeBack(t *testing.T) {
+	r := newCopyRig(t)
+	movedForAnotherPlatform(r)
+	withUpdateService(t)
+	hearUpdate(t)
+	r.compose.createErr = errors.New("the start failed")
+
+	copied, err := r.app.UpdateNow(common.WithProperties(context.Background(), map[string]string{}), false)
+	assert.ErrorContains(t, err, "the start failed")
+	assert.Assert(t, copied == nil)
+	assert.Equal(t, len(r.compose.options), 2, "the app was not brought back")
+	for _, o := range r.compose.options {
+		assert.Equal(t, o.Recreate, api.RecreateNever)
+	}
+}
+
 // What compose may still make anew keeps the copy: a service built on this box, a network
 // defined anew, an image pulled again as compose creates, an image a volume holds, a global
 // variable changed since the container was made (its reapply failed: `up` gives the new value).
