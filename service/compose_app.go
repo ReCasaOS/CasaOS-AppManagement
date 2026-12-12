@@ -1281,6 +1281,14 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 		return copied, err
 	}
 
+	// nothing new to run: no scan of what already runs, and no copy, so the app is not stopped
+	// for one (CasaOS#310)
+	copyPolicy := policy
+	if (gate || policy != copyNone) && bringsNoNewImage(ctx, dockerClient, a, newComposeApp) {
+		logger.Info("the update brings no new image: the app is neither scanned nor copied", zap.String("name", a.Name))
+		gate, copyPolicy = false, copyNone
+	}
+
 	// nil or *UpdateBlockedError: nothing has been recreated yet, the defer undoes the rest
 	if gate && ScanBeforeUpdate() {
 		if err := checkCandidates(ctx, dockerClient, a, newComposeApp); err != nil {
@@ -1290,7 +1298,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	}
 
 	// after the gate, before anything is recreated; an error here brings the old app back up
-	copied, err = a.takeCopyBeforeUpdate(ctx, service, dockerClient, newComposeApp, policy, heldByService, backupComposeFile, before)
+	copied, err = a.takeCopyBeforeUpdate(ctx, service, dockerClient, newComposeApp, copyPolicy, heldByService, backupComposeFile, before)
 	if err != nil {
 		noRoom = errors.Is(err, ErrNoRoomForCopy) || errors.Is(err, ErrCopyRoomUnknown)
 		return copied, err

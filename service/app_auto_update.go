@@ -419,7 +419,8 @@ func rolledBackStill(ctx context.Context, app, from string) bool {
 		return true
 	}
 
-	return digest == from[i+1:]
+	// an index pushed again for another platform still brings back what the owner left (CasaOS#310)
+	return samePlatformImage(target, from[i+1:], digest)
 }
 
 // stillBlocked says tonight's update would pull, for every service that blocked it, the
@@ -439,7 +440,7 @@ func stillBlocked(ctx context.Context, app string, images []BlockedImage) bool {
 			return false
 		}
 		digest, err := registryDigestOf(image.Image)
-		if err != nil || !docker.ContainsDigest(image.RepoDigests, digest) {
+		if err != nil || !publishedStill(image.Image, image.RepoDigests, digest) {
 			return false
 		}
 	}

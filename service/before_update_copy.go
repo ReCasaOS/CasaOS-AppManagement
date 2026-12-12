@@ -513,6 +513,36 @@ func resolveAsFarAsItGoes(p string) (string, error) {
 	return filepath.Join(parent, filepath.Base(p)), nil
 }
 
+// keptCopyStamps is the stamp of the copy each app keeps whose name gives app's repository of
+// held images: two names can share one (beforeUpdateRepo).
+func keptCopyStamps(app string) (map[string]bool, error) {
+	root, err := openDirNoLink(BeforeUpdateRoot, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(root)
+	names, err := folderNames(root)
+	if err != nil {
+		return nil, err
+	}
+
+	kept := map[string]bool{}
+	for _, name := range names {
+		if beforeUpdateRepo(name) != beforeUpdateRepo(app) {
+			continue
+		}
+		m, err := readBeforeUpdateCopy(name)
+		if err != nil {
+			return nil, err
+		}
+		if m != nil {
+			kept[m.Stamp] = true
+		}
+	}
+
+	return kept, nil
+}
+
 // dropBeforeUpdateCopy removes the app's copy, its checksums and the tags that hold its images.
 // A copies' folder that cannot be opened without following a link: nothing is removed or released.
 func dropBeforeUpdateCopy(ctx context.Context, cli imageTagger, app string) error {

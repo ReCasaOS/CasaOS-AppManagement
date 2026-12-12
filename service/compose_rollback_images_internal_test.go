@@ -25,6 +25,10 @@ type fakeTagger struct {
 	digests    map[string][]string // RepoDigests an inspect gives back, by reference
 	removed    []client.ImageRemoveOptions
 	calls      []string // "tag <target> <source>" and "remove <id>", in order
+	// the manifests an inspect gives back, by reference (Docker 28's inspect with manifests)
+	manifests map[string][]image.ManifestSummary
+	// removing a tag goes as Docker's does: the last name of an image a container uses stays
+	dockerRules bool
 }
 
 func (d *fakeTagger) ContainerList(_ context.Context, options client.ContainerListOptions) (client.ContainerListResult, error) {
@@ -62,7 +66,7 @@ func (d *fakeTagger) ImageInspect(_ context.Context, ref string, _ ...client.Ima
 		return client.ImageInspectResult{}, errors.New("No such image: " + ref)
 	}
 
-	return client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: id, RepoDigests: d.digests[ref]}}, nil
+	return client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: id, RepoDigests: d.digests[ref], Manifests: d.manifests[ref]}}, nil
 }
 
 func (d *fakeTagger) ImageTag(_ context.Context, options client.ImageTagOptions) (client.ImageTagResult, error) {
@@ -76,6 +80,25 @@ func (d *fakeTagger) ImageTag(_ context.Context, options client.ImageTagOptions)
 func (d *fakeTagger) ImageRemove(_ context.Context, id string, options client.ImageRemoveOptions) (client.ImageRemoveResult, error) {
 	d.removed = append(d.removed, options)
 	d.calls = append(d.calls, "remove "+id)
+	if d.dockerRules {
+		image, tag := d.tags[id]
+		if !tag {
+			return client.ImageRemoveResult{}, errors.New("No such image: " + id)
+		}
+		names := 0
+		for _, other := range d.tags {
+			if other == image {
+				names++
+			}
+		}
+		for _, c := range d.containers {
+			if names == 1 && c.ImageID == image && !options.Force {
+				return client.ImageRemoveResult{}, errors.New("conflict: unable to delete " + id + " (must be forced) - container " + c.ID + " is using its referenced image " + image)
+			}
+		}
+		delete(d.tags, id)
+		return client.ImageRemoveResult{}, nil
+	}
 	delete(d.tags, id) // removing by tag name drops that tag
 
 	return client.ImageRemoveResult{}, errors.New("image is being used by a stopped container") // the outcome is ignored

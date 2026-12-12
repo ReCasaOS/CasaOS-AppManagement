@@ -10,16 +10,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/ioutil"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/containerd/platforms"
 	"github.com/docker/distribution/manifest"
 	"github.com/docker/distribution/manifest/manifestlist"
 	"github.com/docker/distribution/manifest/schema1"
 	"github.com/docker/distribution/manifest/schema2"
+	godigest "github.com/opencontainers/go-digest"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -58,6 +62,92 @@ func ContainsDigest(repoDigests []string, digest string) bool {
 	}
 
 	return false
+}
+
+// platformManifests keeps what PlatformManifest found: a digest names its content forever, and a
+// manifest GET counts against Docker Hub's pull limit where the HEAD of the check does not.
+var platformManifests sync.Map
+
+// PlatformManifest is the digest of the manifest a registry publishes under digest for one
+// platform: the platform's entry when digest names an index, digest itself when it names one
+// image (CasaOS#310). An index pushed again for another platform keeps the same manifest for
+// this one, and that is no update for a box on it.
+func PlatformManifest(imageName, digest string, platform v1.Platform) (string, error) {
+	key := digest + " " + platforms.Format(platform)
+	if known, ok := platformManifests.Load(key); ok {
+		return known.(string), nil
+	}
+
+	token, url, err := tokenAndURL(imageName)
+	if err != nil {
+		return "", err
+	}
+	if token == "" {
+		return "", errors.New("could not fetch token")
+	}
+	found, err := getPlatformManifest(url, token, digest, platform)
+	if err != nil {
+		return "", err
+	}
+	platformManifests.Store(key, found)
+
+	return found, nil
+}
+
+// getPlatformManifest is PlatformManifest asked of the registry, url being the tag's manifest URL.
+func getPlatformManifest(url, token, digest string, platform v1.Platform) (string, error) {
+	// by digest: the tag may have moved since the HEAD that gave it
+	url = url[:strings.LastIndex(url, "/")+1] + digest
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Add("Authorization", token)
+	for _, accepted := range []string{manifestlist.MediaTypeManifestList, v1.MediaTypeImageIndex, schema2.MediaTypeManifest, v1.MediaTypeImageManifest} {
+		req.Header.Add("Accept", accepted)
+	}
+
+	res, err := httpClient().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("registry responded to the manifest request with %q", res.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	if err != nil {
+		return "", err
+	}
+	if godigest.FromBytes(body).String() != digest {
+		return "", fmt.Errorf("what the registry sent is not the content of %s", digest)
+	}
+
+	var index v1.Index
+	if err := json.Unmarshal(body, &index); err != nil {
+		return "", fmt.Errorf("not a manifest content: %w", err)
+	}
+	mediaType, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
+	if index.MediaType != "" {
+		mediaType = index.MediaType
+	}
+	switch strings.TrimSpace(mediaType) {
+	case schema2.MediaTypeManifest, v1.MediaTypeImageManifest:
+		return digest, nil
+	case manifestlist.MediaTypeManifestList, v1.MediaTypeImageIndex:
+	default:
+		return "", fmt.Errorf("unknown content type: %s", mediaType)
+	}
+
+	// an attestation is listed for the platform unknown/unknown, so it never matches one
+	matcher := platforms.NewMatcher(platform)
+	for _, m := range index.Manifests {
+		if m.Platform != nil && matcher.Match(*m.Platform) {
+			return m.Digest.String(), nil
+		}
+	}
+
+	return "", fmt.Errorf("the index %s publishes no image for %s", digest, platforms.Format(platform))
 }
 
 // CompareDigest ...

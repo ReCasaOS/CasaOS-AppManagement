@@ -16,6 +16,8 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/external"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/image"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"gotest.tools/v3/assert"
 )
 
@@ -72,6 +74,28 @@ func TestGateSkipsUnchangedImage(t *testing.T) {
 
 	assert.NilError(t, checkCandidates(context.Background(), d, app, app))
 	assert.Equal(t, len(*calls), 0)
+}
+
+// CasaOS#310: the pull brought an index pushed again for another platform; for this one it holds
+// the very image the container runs, and scanning it would compare it with itself.
+func TestGateSkipsAnIndexThatMovedForAnotherPlatformOnly(t *testing.T) {
+	calls := theGate(t, true, worse)
+	running := aContainer("web", "app", "sha256:388ac")
+	amd64 := ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	running.ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:4c66", Platform: &amd64}
+	d := gateDaemon(map[string]string{"app:1": "sha256:e490f"}, running)
+	d.manifests = map[string][]image.ManifestSummary{"app:1": {
+		{ID: "sha256:4c66", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: amd64}},
+	}}
+	app := gateApp(map[string]string{"app": "app:1"})
+
+	assert.NilError(t, checkCandidates(context.Background(), d, app, app))
+	assert.Equal(t, len(*calls), 0)
+
+	// this platform's image moved too: scanned
+	d.manifests["app:1"][0].ID = "sha256:0d0e"
+	assert.ErrorContains(t, checkCandidates(context.Background(), d, app, app), "more critical")
+	assert.DeepEqual(t, *calls, []gateCall{{"sha256:388ac", "sha256:e490f"}})
 }
 
 func TestGateBlocksOnWorse(t *testing.T) {

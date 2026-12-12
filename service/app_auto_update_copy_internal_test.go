@@ -278,6 +278,13 @@ func TestNoRoomInAWaitedUpdateIsNotAnError(t *testing.T) {
 // rolledBackNight is the night box with jellyfin turned on, rolled back from `from`, and an
 // update whose main image is *target, published by the registry as *digest.
 func rolledBackNight(t *testing.T, from string) (updated *[]string, target, digest *string) {
+	updated, target, digest, _ = rolledBackNightOn(t, from)
+	return updated, target, digest
+}
+
+// rolledBackNightOn is rolledBackNight that also says what the registry publishes for a platform
+// under a digest (stubPlatformManifests).
+func rolledBackNightOn(t *testing.T, from string) (updated *[]string, target, digest *string, platform map[string]string) {
 	t.Helper()
 	updated = nightBox(t, map[string]codegen.ComposeAppUpdateRunAppState{"jellyfin": codegen.ComposeAppUpdateRunAppStateUpdated})
 	_, err := SetAppAutoUpdate("jellyfin", true, afternoon)
@@ -291,7 +298,9 @@ func rolledBackNight(t *testing.T, from string) (updated *[]string, target, dige
 	updateTargetMainImage = func(context.Context, string) (string, error) { return *target, nil }
 	registryDigestOf = func(string) (string, error) { return *digest, nil }
 	t.Cleanup(func() { updateTargetMainImage, registryDigestOf = wasTarget, wasDigest })
-	return updated, target, digest
+	platform = map[string]string{}
+	stubPlatformManifests(t, platform)
+	return updated, target, digest, platform
 }
 
 // A floating tag is the same reference every night: what the registry publishes under it
@@ -310,6 +319,22 @@ func TestAFloatingRolledBackAppWaitsForANewDigest(t *testing.T) {
 	assert.NilError(t, err)
 	_, kept := state.RolledBackFrom["jellyfin"]
 	assert.Assert(t, !kept)
+}
+
+// CasaOS#310: the index moved because another platform's image did. For this box it is still the
+// version the owner went back from, and the night leaves it.
+func TestARolledBackAppWaitsWhenTheIndexMovedForAnotherPlatformOnly(t *testing.T) {
+	updated, target, digest, platform := rolledBackNightOn(t, "x:latest@sha256:aa")
+	*target, *digest = "x:latest", "sha256:bb"
+	platform[onThisBox("sha256:aa")] = "sha256:amd"
+	platform[onThisBox("sha256:bb")] = "sha256:amd"
+
+	RunDueAutoUpdates(context.Background(), nightOne)
+	assert.Equal(t, len(*updated), 0)
+
+	platform[onThisBox("sha256:bb")] = "sha256:amd2"
+	RunDueAutoUpdates(context.Background(), nightTwo)
+	assert.DeepEqual(t, *updated, []string{"jellyfin"})
 }
 
 func TestAnEmptyRolledBackEntryIsNoEntry(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/external"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/compose/v5/pkg/api"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 	"go.uber.org/zap"
 )
@@ -141,14 +142,14 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 	ctx, cancel := context.WithTimeout(ctx, gateTimeout)
 	defer cancel()
 
-	current := map[string]string{}
+	current := map[string]container.Summary{}
 	if listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+running.Name),
 	}); err == nil {
 		for _, c := range listed.Items {
 			if service := c.Labels[api.ServiceLabel]; service != "" && c.ImageID != "" {
-				current[service] = c.ImageID
+				current[service] = c
 			}
 		}
 	}
@@ -169,12 +170,14 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 	}
 	for _, name := range names {
 		ref := next.Services[name].Image
-		old := current[name]
-		if ref == "" || old == "" {
+		ctr, ok := current[name]
+		if ref == "" || !ok {
 			continue
 		}
+		old := ctr.ImageID
 		inspected, err := cli.ImageInspect(ctx, ref)
-		if err != nil || inspected.ID == "" || inspected.ID == old {
+		// the same image for its platform is no candidate, whatever its index says (CasaOS#310)
+		if err != nil || inspected.ID == "" || inspected.ID == old || runsPulled(ctx, cli, ctr, ref) {
 			continue
 		}
 

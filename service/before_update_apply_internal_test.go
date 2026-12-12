@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"gotest.tools/v3/assert"
 )
 
@@ -132,6 +135,141 @@ func TestAnUpdateReleasesThePreviousCopysTags(t *testing.T) {
 		}
 	}
 	assert.DeepEqual(t, held, []string{"recasaos-before-update/web:app-" + m.Stamp})
+}
+
+// heldTags is the tags that hold a copy's images, sorted.
+func heldTags(d *fakeTagger) []string {
+	held := []string{}
+	for tag := range d.tags {
+		if strings.HasPrefix(tag, beforeUpdateRepoRoot) {
+			held = append(held, tag)
+		}
+	}
+	sort.Strings(held)
+
+	return held
+}
+
+// CasaOS#310: compose recreated nothing for redis, whose index had moved for another platform
+// only, so redis kept the image the previous copy held, with that copy's tag as its only name.
+// Docker refuses to delete the last name of an image a container uses, so every update left one
+// more tag behind. The new copy names what the app runs before the previous one's tags go, and
+// a tag an earlier release could not take goes too. Nothing is ever forced.
+func TestAnImageTheAppStillRunsKeepsOnlyTheNewCopysTag(t *testing.T) {
+	r := newCopyRig(t)
+	r.daemon.dockerRules = true
+	first, err := takeBeforeUpdateCopy(context.Background(), r.daemon, r.app, []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}, nil, "", "", nil, false, "")
+	assert.NilError(t, err)
+	// the container runs sha256:old; the pull moved app:latest to sha256:new
+	assert.NilError(t, holdBeforeUpdateImages(context.Background(), r.daemon, "web", map[string]string{"app": "sha256:old"}, first.Stamp))
+	// left by a release Docker refused before this fix: no copy is kept for it
+	r.daemon.tags["recasaos-before-update/web:app-20261101T000000.000Z"] = "sha256:older"
+	wasClock := backupClock
+	t.Cleanup(func() { backupClock = wasClock })
+	backupClock = func() time.Time { return first.TakenAt.Add(time.Second) }
+
+	assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired))
+
+	m, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.DeepEqual(t, heldTags(r.daemon), []string{"recasaos-before-update/web:app-" + m.Stamp})
+	assert.Equal(t, r.daemon.tags["recasaos-before-update/web:app-"+m.Stamp], "sha256:old")
+	for _, options := range r.daemon.removed {
+		assert.Assert(t, !options.Force)
+	}
+}
+
+// Another app whose name gives the same repository keeps its copy's tags.
+func TestTheTagsOfAnotherAppsCopyStay(t *testing.T) {
+	r := newCopyRig(t)
+	r.daemon.dockerRules = true
+	// "web-" holds its images in "web"'s repository
+	assert.Equal(t, beforeUpdateRepo("web-"), beforeUpdateRepo("web"))
+	other := &ComposeApp{Name: "web-", Services: r.app.Services}
+	theirData := filepath.Join(appDataRoot, "web-", "data")
+	assert.NilError(t, os.MkdirAll(theirData, 0o755))
+	theirs, err := takeBeforeUpdateCopy(context.Background(), r.daemon, other, []BackupEntry{{Kind: BackupKindBind, Path: theirData}}, nil, "", "", nil, false, "")
+	assert.NilError(t, err)
+	assert.NilError(t, holdBeforeUpdateImages(context.Background(), r.daemon, "web-", map[string]string{"app": "sha256:theirs"}, theirs.Stamp))
+	wasClock := backupClock
+	t.Cleanup(func() { backupClock = wasClock })
+	backupClock = func() time.Time { return theirs.TakenAt.Add(time.Second) }
+
+	assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired))
+
+	m, err := readBeforeUpdateCopy("web")
+	assert.NilError(t, err)
+	assert.DeepEqual(t, heldTags(r.daemon), []string{
+		"recasaos-before-update/web:app-" + theirs.Stamp,
+		"recasaos-before-update/web:app-" + m.Stamp,
+	})
+}
+
+// An update that brings no new image leaves the app running: its index moved for another
+// platform only (CasaOS#310), or nothing moved at all. Its copy would only stop the app and
+// start it again, and the gate would scan what already runs.
+func TestAnUpdateThatBringsNoNewImageNeitherStopsNorCopies(t *testing.T) {
+	amd64 := ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	for name, rig := range map[string]func(r copyRig){
+		"the index moved for another platform": func(r copyRig) {
+			r.daemon.containers[0].ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:amd", Platform: &amd64}
+			r.daemon.manifests = map[string][]image.ManifestSummary{"app:latest": {
+				{ID: "sha256:att", Kind: image.ManifestKindAttestation, Available: true},
+				{ID: "sha256:riscv", Kind: image.ManifestKindImage, ImageData: &image.ImageProperties{Platform: ocispec.Platform{OS: "linux", Architecture: "riscv64"}}},
+				{ID: "sha256:amd", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: amd64}},
+			}}
+		},
+		"nothing moved": func(r copyRig) { r.daemon.tags["app:latest"] = "sha256:old" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCopyRig(t)
+			rig(r)
+
+			assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(r.oldCompose), nil, true, copyRequired))
+
+			assert.Equal(t, r.compose.stops, 0)
+			assert.Equal(t, r.checks(), 0)
+			_, statErr := os.Stat(beforeUpdateDir("web"))
+			assert.Assert(t, os.IsNotExist(statErr), "a copy was made")
+			assert.DeepEqual(t, heldTags(r.daemon), []string{})
+			// brought up as every update is: a stopped app starts
+			assert.DeepEqual(t, r.compose.calls, []string{"create old", "start"})
+		})
+	}
+}
+
+// What tells no new image from one: this box's manifest moved, the definition changed, a
+// container runs no manifest the daemon recorded. Each takes the copy as before.
+func TestAnUpdateThatBringsANewImageStillCopies(t *testing.T) {
+	amd64 := ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	moved := []image.ManifestSummary{{ID: "sha256:amd2", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: amd64}}}
+	same := []image.ManifestSummary{{ID: "sha256:amd", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: amd64}}}
+	for name, c := range map[string]struct {
+		manifests  []image.ManifestSummary
+		descriptor bool
+		compose    func(copyRig) string
+	}{
+		"this box's image moved":        {moved, true, func(r copyRig) string { return r.oldCompose }},
+		"the definition changed":        {same, true, func(r copyRig) string { return r.newCompose }},
+		"no manifest was recorded":      {same, false, func(r copyRig) string { return r.oldCompose }},
+		"the daemon gives no manifests": {nil, true, func(r copyRig) string { return r.oldCompose }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCopyRig(t)
+			if c.descriptor {
+				r.daemon.containers[0].ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:amd", Platform: &amd64}
+			}
+			r.daemon.manifests = map[string][]image.ManifestSummary{"app:latest": c.manifests}
+
+			assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(c.compose(r)), nil, true, copyRequired))
+
+			assert.Equal(t, r.compose.stops, 1)
+			assert.Equal(t, r.checks(), 1)
+			m, err := readBeforeUpdateCopy("web")
+			assert.NilError(t, err)
+			assert.Assert(t, m != nil, "no copy kept")
+		})
+	}
 }
 
 func TestNoRoomStopsAnUpdateThatNeedsACopy(t *testing.T) {

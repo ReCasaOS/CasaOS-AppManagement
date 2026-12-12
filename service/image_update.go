@@ -17,6 +17,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/client"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 )
@@ -375,6 +376,13 @@ func containersByService(ctx context.Context, cli dockerDaemon, project string) 
 	return byApp, nil
 }
 
+// localImage is what one image a service runs says of itself: its repo digests, and the
+// manifest the daemon recorded its containers were created from (nil when it recorded none).
+type localImage struct {
+	repoDigests []string
+	manifest    *ocispec.Descriptor
+}
+
 // runningDigests answers what the registry should be compared against for one
 // service: the digests of the image each of its containers was CREATED FROM, one
 // entry per distinct image. Replicas made from the same image collapse to one entry;
@@ -383,8 +391,8 @@ func containersByService(ctx context.Context, cli dockerDaemon, project string) 
 //
 // The second return says the answer came from the tag on disk instead. That is a
 // weaker and different question -- see the caller for why it is logged.
-func runningDigests(ctx context.Context, cli dockerDaemon, containers []types.Container, image string) ([][]string, bool) {
-	digests := [][]string{}
+func runningDigests(ctx context.Context, cli dockerDaemon, containers []types.Container, image string) ([]localImage, bool) {
+	digests := []localImage{}
 	seen := map[string]struct{}{}
 
 	for _, c := range containers {
@@ -402,7 +410,7 @@ func runningDigests(ctx context.Context, cli dockerDaemon, containers []types.Co
 			continue
 		}
 
-		digests = append(digests, local.RepoDigests)
+		digests = append(digests, localImage{repoDigests: local.RepoDigests, manifest: c.ImageManifestDescriptor})
 	}
 
 	if len(digests) > 0 {
@@ -415,7 +423,7 @@ func runningDigests(ctx context.Context, cli dockerDaemon, containers []types.Co
 		return nil, true
 	}
 
-	return [][]string{local.RepoDigests}, true
+	return []localImage{{repoDigests: local.RepoDigests}}, true
 }
 
 // verdict folds an app's services into one answer, comparing what each registry
@@ -479,16 +487,25 @@ func verdict(ctx context.Context, cli dockerDaemon, composeApp *ComposeApp, cont
 				zap.String("app", composeApp.Name), zap.String("service", name), zap.String("image", image))
 		}
 
-		for _, repoDigests := range digests {
-			if len(repoDigests) == 0 {
+		for _, local := range digests {
+			if len(local.repoDigests) == 0 {
 				// built here, loaded from a tar, or pulled before the daemon recorded
 				// digests: nothing published to compare against
 				reason(image, "built locally, so there is no published digest to compare")
 				continue
 			}
+			if docker.ContainsDigest(local.repoDigests, registry.digest) {
+				answered = true
+				continue
+			}
 
+			moved, why := platformMoved(image, registry.digest, local.manifest)
+			if why != "" {
+				reason(image, why)
+				continue
+			}
 			answered = true
-			if !docker.ContainsDigest(repoDigests, registry.digest) {
+			if moved {
 				return true, ""
 			}
 		}
