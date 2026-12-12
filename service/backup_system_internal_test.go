@@ -848,8 +848,9 @@ func cloneBox(t *testing.T) (data, etc string) {
 // the way the real copy does: over what is there.
 type cloneRestorer struct {
 	fakeRestorer
-	folders map[string]map[string]string
-	files   map[string]string
+	folders   map[string]map[string]string
+	files     map[string]string
+	failAfter map[string]bool // the folder's files are written, then the copy fails
 }
 
 func (c *cloneRestorer) RestoreDirectory(ctx context.Context, destination, remotePath, hostPath string) error {
@@ -859,6 +860,9 @@ func (c *cloneRestorer) RestoreDirectory(ctx context.Context, destination, remot
 				return err
 			}
 		}
+	}
+	if c.failAfter[hostPath] {
+		return errors.New("the copy stopped halfway")
 	}
 
 	return c.fakeRestorer.RestoreDirectory(ctx, destination, remotePath, hostPath)
@@ -903,6 +907,73 @@ func fileHolds(t *testing.T, file, want string) {
 	got, err := os.ReadFile(file)
 	if err != nil || string(got) != want {
 		t.Fatalf("%s holds %q (%v), want %q", file, got, err, want)
+	}
+}
+
+// A restore or a clone of a manifest that names the Cloudflare token (none the box
+// makes does) writes nothing there, and says so; the domains themselves come back.
+func TestARestoreOrACloneNeverWritesTheCloudflareToken(t *testing.T) {
+	for _, clone := range []bool{false, true} {
+		data, _ := cloneBox(t)
+		list, token := path.Join(data, "domains", "domains.json"), path.Join(data, "domains", "dns.json")
+		restorer := cloneBackup(t, list, token)
+
+		report, err := restoreAsClone(restorer, &fakeUnits{}, clone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(restorer.restored) != 1 || restorer.restored[0].host != list {
+			t.Fatalf("clone %v: asked for %+v", clone, restorer.restored)
+		}
+		if len(report.Missing) != 1 || report.Missing[0].Target != token {
+			t.Fatalf("clone %v: the token is said missing: %+v", clone, report.Missing)
+		}
+	}
+}
+
+// A backup made before domains was split holds the folder whole, and, from a box whose core already saved a
+// token, the token with it: a restore or a clone puts the domains back, never the token.
+func TestAnOlderBackupOfTheWholeDomainsFolderGivesNoTokenBack(t *testing.T) {
+	for _, clone := range []bool{false, true} {
+		data, _ := cloneBox(t)
+		domains := path.Join(data, "domains")
+		if err := os.MkdirAll(domains, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		restorer := cloneBackup(t, domains)
+		restorer.folders = map[string]map[string]string{domains: {"domains.json": `{"domains":[]}`, "dns.json": `{"cloudflare":{"token":"old"}}`}}
+
+		report, err := restoreAsClone(restorer, &fakeUnits{}, clone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Restored) != 1 || report.Restored[0].Target != domains {
+			t.Fatalf("clone %v: restored %+v, missing %+v", clone, report.Restored, report.Missing)
+		}
+		fileHolds(t, path.Join(domains, "domains.json"), `{"domains":[]}`)
+		if _, err := os.Stat(path.Join(domains, "dns.json")); !os.IsNotExist(err) {
+			t.Fatalf("clone %v: the token came back (%v)", clone, err)
+		}
+	}
+}
+
+// A copy of the whole domains folder that fails halfway may have written the token already: it is taken out
+// before the error is said.
+func TestAFailedRestoreOfTheWholeDomainsFolderLeavesNoToken(t *testing.T) {
+	data, _ := cloneBox(t)
+	domains := path.Join(data, "domains")
+	if err := os.MkdirAll(domains, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	restorer := cloneBackup(t, domains)
+	restorer.folders = map[string]map[string]string{domains: {"dns.json": `{"cloudflare":{"token":"old"}}`}}
+	restorer.failAfter = map[string]bool{domains: true}
+
+	if _, err := restoreAsClone(restorer, &fakeUnits{}, false); err == nil {
+		t.Fatal("the failed copy was not said")
+	}
+	if _, err := os.Stat(path.Join(domains, "dns.json")); !os.IsNotExist(err) {
+		t.Fatalf("the token stayed after a failed copy (%v)", err)
 	}
 }
 

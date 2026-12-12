@@ -239,3 +239,66 @@ func TestASocketOrAPipeIsSkippedNotCopied(t *testing.T) {
 	assert.Assert(t, ok)
 	assert.Assert(t, strings.Contains(e.Skip, "not a file or a folder"), e.Skip)
 }
+
+// The Cloudflare token of the domains is never in a backup of the box, so neither a restore nor a clone carries
+// it: the owner saves it again. The rest of the domains is the box's, and comes back.
+func TestTheCloudflareTokenStaysOutOfTheBoxBackup(t *testing.T) {
+	atTheDefaultDataRoot(t)
+
+	fs := boxFS(map[string][]systemChild{
+		"/var/lib/casaos":         {{Name: "domains"}},
+		"/var/lib/casaos/domains": {{Name: "domains.json"}, {Name: "acme-account.json"}, {Name: "dns.json"}},
+	}, nil)
+	entries, err := SystemBackupInventory(fs)
+	assert.NilError(t, err)
+
+	for _, p := range []string{"/var/lib/casaos/domains/domains.json", "/var/lib/casaos/domains/acme-account.json"} {
+		e, ok := entryFor(entries, p)
+		assert.Assert(t, ok && e.Skip == "", "%s is in the backup", p)
+		assert.Assert(t, systemRestorable(p), "%s is put back", p)
+	}
+	for _, p := range []string{"/var/lib/casaos/domains/dns.json", "/var/lib/casaos/domains"} {
+		_, ok := entryFor(entries, p)
+		assert.Assert(t, !ok, "%s has no entry at all", p)
+	}
+	assert.Assert(t, !systemRestorable("/var/lib/casaos/domains/dns.json"), "a manifest naming the token puts nothing there")
+	// a backup made before the split holds the folder whole: it comes back
+	assert.Assert(t, systemRestorable("/var/lib/casaos/domains"))
+}
+
+// A split folder moved to another disk behind a link is listed through it, as backups, gateway and git_apps
+// always were; the token stays out, matched by its path under the data folder.
+func TestADomainsFolderBehindALinkStillLeavesTheTokenOut(t *testing.T) {
+	atTheDefaultDataRoot(t)
+
+	fs := boxFS(map[string][]systemChild{
+		"/var/lib/casaos":         {{Name: "domains", Link: true}},
+		"/var/lib/casaos/domains": {{Name: "domains.json"}, {Name: "dns.json"}},
+	}, nil)
+	entries, err := SystemBackupInventory(fs)
+	assert.NilError(t, err)
+
+	e, ok := entryFor(entries, "/var/lib/casaos/domains/domains.json")
+	assert.Assert(t, ok && e.Skip == "", "%+v", e)
+	_, ok = entryFor(entries, "/var/lib/casaos/domains/dns.json")
+	assert.Assert(t, !ok, "the token entered the backup through the link")
+}
+
+// The root is a path, not a pattern: a token under a root named with brackets is the one taken out.
+func TestTheTokenIsTakenOutUnderARootWithBrackets(t *testing.T) {
+	was := systemDataRoot
+	t.Cleanup(func() { systemDataRoot = was })
+	base := t.TempDir()
+	systemDataRoot = filepath.Join(base, "box[1]")
+	look := filepath.Join(base, "box1", "domains")
+	for _, dir := range []string{filepath.Join(systemDataRoot, "domains"), look} {
+		assert.NilError(t, os.MkdirAll(dir, 0o700))
+		assert.NilError(t, os.WriteFile(filepath.Join(dir, "dns.json"), []byte("{}"), 0o600))
+	}
+
+	assert.NilError(t, dropExcludedUnder(filepath.Join(systemDataRoot, "domains")))
+	_, err := os.Stat(filepath.Join(systemDataRoot, "domains", "dns.json"))
+	assert.Assert(t, os.IsNotExist(err), "the token under the root stayed: %v", err)
+	_, err = os.Stat(filepath.Join(look, "dns.json"))
+	assert.NilError(t, err, "a file outside the root was removed")
+}

@@ -29,7 +29,7 @@ const systemEntryCap int64 = 50 << 20
 
 // systemSplit are the data folders whose children are listed one by one,
 // because they hold both state and what must stay out.
-var systemSplit = []string{"backups", "gateway", "git_apps"}
+var systemSplit = []string{"backups", "gateway", "git_apps", "domains"}
 
 // systemExclusions are left out of the box backup, relative to the data folder
 // (path.Match), each with the reason.
@@ -67,6 +67,8 @@ var systemExclusions = []struct{ pattern, reason string }{
 	{"rebuild-destination.conf", "the destination a rebuild under way keeps, keys included"},
 	{"git_apps/work", "build worktrees, made again at the next deployment"},
 	{"gateway/guard-state.json", "bans in progress, rewritten by the gateway from memory"},
+	// the core names this file in pkg/share (DNSFile), and the two must agree
+	{"domains/dns.json", "the Cloudflare token of the domains: saved again by the owner after a restore"},
 }
 
 // systemExcludedReason is why rel (relative to the data folder) is not backed
@@ -79,6 +81,32 @@ func systemExcludedReason(rel string) string {
 	}
 
 	return ""
+}
+
+// dropExcludedUnder removes what the exclusions name under dir, a folder a restore put back whole: a backup
+// made before the folder was split, by an older version on a box that already had such a file, could hold it.
+func dropExcludedUnder(dir string) error {
+	rel, under := strings.CutPrefix(path.Clean(dir), path.Clean(systemDataRoot)+"/")
+	if !under {
+		return nil
+	}
+	for _, e := range systemExclusions {
+		if !strings.HasPrefix(e.pattern, rel+"/") {
+			continue
+		}
+		// matched under the root as it is: a root with [ or * in its name is not a pattern
+		found, err := iofs.Glob(os.DirFS(systemDataRoot), e.pattern)
+		if err != nil {
+			return err
+		}
+		for _, f := range found {
+			if err := os.RemoveAll(filepath.Join(systemDataRoot, filepath.FromSlash(f))); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 // systemClass says what a path is for, by its top-level folder under the data
@@ -289,7 +317,9 @@ func systemRestorable(target string) bool {
 		return false
 	}
 	parts := strings.Split(rel, "/")
-	if len(parts) > 2 || (len(parts) == 2 && !slices.Contains(systemSplit, parts[0])) || slices.Contains(systemSplit, rel) {
+	// a backup made before domains was split holds it whole: the restore takes the token out of it
+	// (dropExcludedUnder), and the mirror takes this box's away, as a restore of a newer backup leaves it out
+	if len(parts) > 2 || (len(parts) == 2 && !slices.Contains(systemSplit, parts[0])) || (slices.Contains(systemSplit, rel) && rel != "domains") {
 		return false
 	}
 	for p := rel; p != "."; p = path.Dir(p) {
