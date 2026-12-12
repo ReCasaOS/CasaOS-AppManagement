@@ -18,6 +18,8 @@ func TestTheCleanupIsTheOwnersOnly(t *testing.T) {
 		{http.MethodPost, "/cleanup/images", `{"names":["sha256:x"]}`},
 		{http.MethodPost, "/cleanup/volumes", `{"names":["data"]}`},
 		{http.MethodPost, "/cleanup/orphans", `{"names":["gone"]}`},
+		{http.MethodPut, "/cleanup/kept?id=sha256:x", ""},
+		{http.MethodDelete, "/cleanup/kept?id=sha256:x", ""},
 		{http.MethodGet, "/cleanup/schedule", ""},
 		{http.MethodPut, "/cleanup/schedule", `{"weekly":true}`},
 		{http.MethodGet, "/auto-update", ""},

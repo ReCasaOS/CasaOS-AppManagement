@@ -96,7 +96,7 @@ func TestLeftoverImagesAreWhatNoContainerHoldsAndNoAppNames(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c.img.ID = "sha256:one"
-			got := leftoverImages([]*image.Summary{&c.img, nil}, protection, containerHolds{})
+			got := leftoverImages([]*image.Summary{&c.img, nil}, protection, containerHolds{}, nil)
 			assert.Equal(t, len(got) == 1, c.left, "%v", got)
 		})
 	}
@@ -106,7 +106,7 @@ func TestLeftoverImagesCountWhatTheyDoNotShareBiggestFirst(t *testing.T) {
 	got := leftoverImages([]*image.Summary{
 		{ID: "small", RepoTags: []string{"b:1", "a:1"}, Size: 900, SharedSize: 850},
 		{ID: "big", RepoTags: []string{"c:1"}, Size: 300, SharedSize: -1},
-	}, emptyProtection(), containerHolds{})
+	}, emptyProtection(), containerHolds{}, nil)
 
 	assert.DeepEqual(t, ids(got), []string{"big", "small"})
 	assert.Equal(t, got[0].Size, int64(300))
@@ -166,7 +166,7 @@ func TestAnImageReferenceThatCannotBeReadKeepsItsRepositoryAndHoldsNothing(t *te
 		{ID: "kept", RepoTags: []string{"ghcr.io/mckaywrigley/chatbot-ui:main"}},
 		{ID: "kept-too", RepoTags: []string{"registry.local:5000/team/side:1"}},
 		{ID: "left", RepoTags: []string{"alpine:3.20"}},
-	}, protection, containerHolds{})
+	}, protection, containerHolds{}, nil)
 	assert.DeepEqual(t, ids(left), []string{"left"})
 
 	// and its volumes are the app's all the same
@@ -236,6 +236,12 @@ func (d *fakeCleanupDaemon) ImageInspect(_ context.Context, ref string, _ ...cli
 	}
 	if id, ok := d.refs[ref]; ok {
 		return image.InspectResponse{ID: id}, nil
+	}
+	// an image asked for by its id is one of the daemon's
+	for _, img := range d.usage.Images {
+		if img != nil && img.ID == ref {
+			return image.InspectResponse{ID: img.ID, RepoTags: img.RepoTags}, nil
+		}
 	}
 
 	return image.InspectResponse{}, fmt.Errorf("no such image: %s: %w", ref, cerrdefs.ErrNotFound)

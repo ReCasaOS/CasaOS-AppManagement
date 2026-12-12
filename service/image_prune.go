@@ -25,7 +25,8 @@ func danglingOnly() filters.Args {
 	return filters.NewArgs(filters.Arg("dangling", "true"))
 }
 
-// oldVersions is the dangling images no installed app names by digest and no container uses.
+// oldVersions is the dangling images no installed app names by digest, no container uses and
+// the owner does not keep: an image kept that lost its tag is not an old version.
 func oldVersions(ctx context.Context, cli cleanupDaemon) ([]image.Summary, error) {
 	list, err := cli.ImageList(ctx, image.ListOptions{Filters: danglingOnly(), SharedSize: true, ContainerCount: true})
 	if err != nil || len(list) == 0 {
@@ -40,9 +41,16 @@ func oldVersions(ctx context.Context, cli cleanupDaemon) ([]image.Summary, error
 	if err != nil {
 		return nil, err
 	}
+	kept, err := keptIDs()
+	if err != nil {
+		return nil, err
+	}
 
 	old := []image.Summary{}
 	for _, img := range list {
+		if _, isKept := kept[img.ID]; isKept {
+			continue
+		}
 		// a container uses it (Containers > 0, or its id on a container whatever the count);
 		// -1 is a daemon that did not count, left to the removal
 		if holds.holdsImage(img.ID) {

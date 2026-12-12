@@ -2575,8 +2575,9 @@ paths:
       summary: Delete leftover images
       description: |
         Deletes the images listed that are still leftovers when the request runs: the
-        list is decided again, and an image that is in use or claimed by then is
-        refused, with the reason. The body can only narrow what `get /cleanup` lists.
+        list is decided again, and an image that is in use, claimed or kept (see
+        `put /cleanup/kept`) by then is refused, with the reason. The body can only
+        narrow what `get /cleanup` lists.
         Nothing is forced. The owner's only.
       operationId: removeLeftoverImages
       tags:
@@ -2592,6 +2593,58 @@ paths:
           $ref: "#/components/responses/ResponseForbidden"
         "409":
           $ref: "#/components/responses/ResponseConflict"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+  /cleanup/kept:
+    put:
+      summary: Keep an image out of the cleanup
+      description: |
+        Marks an image as kept: `get /cleanup` stops listing it, and no deletion
+        reaches it, even when its id is sent to `post /cleanup/images`. The weekly
+        cleanup leaves it alone too, should it lose its tag. The image is known by its
+        id and shown by the tags it had when it was kept; the mark goes when the image
+        does. Keeping an image that is kept already changes nothing. The owner's only.
+      operationId: keepImage
+      tags:
+        - Cleanup methods
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: The image id, as `get /cleanup` lists it.
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+    delete:
+      summary: Stop keeping an image out of the cleanup
+      description: |
+        Takes the mark off: the image is listed again when no container holds it and no
+        installed app names it. An image that is not kept changes nothing. The owner's
+        only.
+      operationId: stopKeepingImage
+      tags:
+        - Cleanup methods
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: The image id, as `get /cleanup` lists it.
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
@@ -6955,7 +7008,7 @@ components:
 
     DockerCleanup:
       description: What a cleanup could free.
-      required: [build_cache, images, volumes, orphans, held]
+      required: [build_cache, images, volumes, orphans, held, kept]
       properties:
         build_cache:
           description: Bytes of build cache no build uses.
@@ -6984,6 +7037,29 @@ components:
         detail:
           description: With `unreadable`, what could not be read, naming the app.
           type: string
+        kept:
+          description: |-
+            The images the owner keeps out of the cleanup, which `images` leaves out. Read
+            whether or not `held` is set.
+          type: array
+          items:
+            $ref: "#/components/schemas/KeptImage"
+
+    KeptImage:
+      description: An image the owner keeps out of the cleanup.
+      required: [id, tags, kept_at]
+      properties:
+        id:
+          type: string
+        tags:
+          description: The tags it had when it was kept.
+          type: array
+          items:
+            type: string
+          example: ["buildenv:latest"]
+        kept_at:
+          type: string
+          format: date-time
 
     CleanupImage:
       description: An image no container holds and no installed app names.

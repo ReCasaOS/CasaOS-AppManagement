@@ -7,6 +7,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
+	"github.com/ReCasaOS/CasaOS-Common/utils"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/labstack/echo/v4"
 	"go.uber.org/zap"
@@ -52,6 +53,41 @@ func (a *AppManagement) PruneBuildCache(ctx echo.Context) error {
 
 func (a *AppManagement) RemoveLeftoverImages(ctx echo.Context) error {
 	return removeLeftovers(ctx, service.CleanupRunImages, service.RemoveLeftoverImages)
+}
+
+// KeepImage and StopKeepingImage are the owner's mark on an image: a kept image is left out
+// of the report and out of every deletion.
+func (a *AppManagement) KeepImage(ctx echo.Context, params codegen.KeepImageParams) error {
+	if !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+	err := service.KeepImage(ctx.Request().Context(), params.Id)
+	if errors.Is(err, service.ErrNoSuchImage) {
+		message := err.Error()
+		return ctx.JSON(http.StatusNotFound, codegen.ResponseNotFound{Message: &message})
+	}
+	if err != nil {
+		message := err.Error()
+		logger.Error("failed to keep an image out of the cleanup", zap.String("image", params.Id), zap.Error(err))
+		return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
+	}
+	logger.Info("an image is kept out of the cleanup", zap.String("image", params.Id))
+
+	return ctx.JSON(http.StatusOK, codegen.ResponseOK{Message: utils.Ptr("OK")})
+}
+
+func (a *AppManagement) StopKeepingImage(ctx echo.Context, params codegen.StopKeepingImageParams) error {
+	if !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+	if err := service.StopKeepingImage(params.Id); err != nil {
+		message := err.Error()
+		logger.Error("failed to stop keeping an image out of the cleanup", zap.String("image", params.Id), zap.Error(err))
+		return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
+	}
+	logger.Info("an image is no longer kept out of the cleanup", zap.String("image", params.Id))
+
+	return ctx.JSON(http.StatusOK, codegen.ResponseOK{Message: utils.Ptr("OK")})
 }
 
 func (a *AppManagement) RemoveLeftoverVolumes(ctx echo.Context) error {

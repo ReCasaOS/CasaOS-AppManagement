@@ -303,3 +303,19 @@ func TestTheTokenIsTakenOutUnderARootWithBrackets(t *testing.T) {
 	_, err = os.Stat(filepath.Join(look, "dns.json"))
 	assert.NilError(t, err, "a file outside the root was removed")
 }
+
+// The images the owner keeps out of the cleanup are in the cleanup file, which is not left out
+// of the box's backup: a rebuilt box keeps them, those whose images are on it.
+func TestTheCleanupFileWithItsKeptImagesIsBackedUp(t *testing.T) {
+	atTheDefaultDataRoot(t)
+
+	entries, err := SystemBackupInventory(boxFS(map[string][]systemChild{
+		"/var/lib/casaos": {{Name: "cleanup.json"}},
+	}, nil))
+	assert.NilError(t, err)
+
+	e, ok := entryFor(entries, "/var/lib/casaos/cleanup.json")
+	assert.Assert(t, ok, "the cleanup file is in the backup")
+	assert.Equal(t, e.Skip, "")
+	assert.Equal(t, systemExcludedReason("cleanup.json"), "")
+}
