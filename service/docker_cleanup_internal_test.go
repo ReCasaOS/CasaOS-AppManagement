@@ -187,10 +187,26 @@ func TestRepositoryOfReadsWhatItCan(t *testing.T) {
 	}
 }
 
+// A prune deletes the shared records too (CasaOS#314: a cache all shared with an image
+// was shown as nearly nothing), and says how much of it images share.
 func TestBuildCacheSizeCountsWhatNoBuildUses(t *testing.T) {
-	assert.Equal(t, buildCacheSize([]*build.CacheRecord{
-		{Size: 100}, {Size: 50, InUse: true}, {Size: 30, Shared: true}, nil,
-	}), int64(100))
+	total, shared := buildCacheSize([]*build.CacheRecord{
+		{Size: 100}, {Size: 50, InUse: true}, {Size: 30, Shared: true}, {Size: 7, Shared: true, InUse: true}, nil,
+	})
+	assert.Equal(t, total, int64(130))
+	assert.Equal(t, shared, int64(30))
+}
+
+func TestTheReportSaysHowMuchOfTheBuildCacheImagesShare(t *testing.T) {
+	daemon := aBox(t)
+	daemon.usage.BuildCache = []*build.CacheRecord{{Size: 4096, Shared: true}, {Size: 24}}
+
+	report, err := dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+
+	assert.Equal(t, report.BuildCache, int64(4120))
+	assert.Assert(t, report.BuildCacheShared != nil)
+	assert.Equal(t, *report.BuildCacheShared, int64(4096))
 }
 
 // fakeCleanupDaemon answers a disk usage and records what it was asked to delete: what
