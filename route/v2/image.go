@@ -35,7 +35,10 @@ func (a *AppManagement) PullImages(ctx echo.Context, params codegen.PullImagesPa
 				continue
 			}
 
+			// listed as running while it pulls: see MarkInProgress
+			done := service.MarkInProgress(v1.AppName(container), "update")
 			go func(containerID, imageName string) {
+				defer done()
 				backgroundCtx := common.WithProperties(backgroundCtx, PropertiesFromQueryParams(ctx))
 
 				common.SetProperties(backgroundCtx, map[string]string{

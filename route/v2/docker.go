@@ -60,7 +60,10 @@ func (a *AppManagement) RecreateContainerByID(ctx echo.Context, id codegen.Conta
 		common.PropertyTypeAppIcon.Name: v1.AppIcon(container),
 	})
 
+	// listed as running until its end is published: see MarkInProgress
+	done := service.MarkInProgress(v1.AppName(container), "update")
 	go func() {
+		defer done()
 		go service.PublishEventWrapper(backgroundCtx, common.EventTypeAppUpdateBegin, nil)
 
 		defer service.PublishEventWrapper(backgroundCtx, common.EventTypeAppUpdateEnd, nil)

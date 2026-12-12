@@ -97,6 +97,13 @@ func markInProgress(app, kind string) (done func()) {
 	}
 }
 
+// MarkInProgress is markInProgress for the routes. A legacy container's recreate or image pull
+// holds no operation, and a dashboard back from a dropped socket asks RunningOperations what
+// still runs.
+func MarkInProgress(app, kind string) (done func()) {
+	return markInProgress(app, kind)
+}
+
 // beginCleanup claims the whole box for a cleanup, or refuses while anything runs on an
 // app. Until end, Begin refuses every app: an install that started between the moment a
 // cleanup read what the apps claim and the moment it deletes would lose the volume it was

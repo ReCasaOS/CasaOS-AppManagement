@@ -276,14 +276,16 @@ func TestAPullReturnsOnlyOnceItsFramesAreOut(t *testing.T) {
 // card read "Unpacking the image" through the stop and the copy. It is told before the stop: a
 // dashboard reached through the app being updated hears nothing more until the app is back.
 func TestTheDashboardIsToldOfTheCopyBeforeTheAppStops(t *testing.T) {
-	r := newCopyRig(t)
-	publishEvent = func(_ context.Context, event message_bus.EventType, properties map[string]string) {
+	r := newCopyRig(t) // its cleanup puts publishEvent back
+	publishEvent = func(ctx context.Context, event message_bus.EventType, properties map[string]string) {
 		if step := properties[common.PropertyTypeAppInstallStep.Name]; event.Name == common.EventTypeAppInstallProgress.Name && step != "" {
-			r.compose.calls = append(r.compose.calls, "step "+step)
+			// the card is the app's: the name comes with the operation's context
+			r.compose.calls = append(r.compose.calls, "step "+step+" of "+common.PropertiesFromContext(ctx)[common.PropertyTypeAppName.Name])
 		}
 	}
+	ctx := common.WithProperties(context.Background(), map[string]string{common.PropertyTypeAppName.Name: "web"})
 
-	assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyRequired))
+	assert.NilError(t, r.app.pullAndApply(ctx, []byte(r.newCompose), nil, true, copyRequired))
 
-	assert.DeepEqual(t, r.compose.calls, []string{"step copy", "stop", "step start", "create next", "start"})
+	assert.DeepEqual(t, r.compose.calls, []string{"step copy of web", "stop", "step start of web", "create next", "start"})
 }
