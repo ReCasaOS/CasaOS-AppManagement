@@ -6,7 +6,6 @@ package docker
 import (
 	"context"
 	"io"
-	"sync"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/client"
@@ -27,19 +26,7 @@ func Image(ctx context.Context, imageName string) (*types.ImageInspect, error) {
 	return &imageInfo, nil
 }
 
-// pulls run side by side; a pull may move a tag another app's update has just looked at
-var pulls sync.RWMutex
-
-// HoldPulls makes every PullImage wait until release is called.
-func HoldPulls() (release func()) {
-	pulls.Lock()
-	return pulls.Unlock
-}
-
 func PullImage(ctx context.Context, imageName string, handleOut func(io.ReadCloser)) error {
-	pulls.RLock()
-	defer pulls.RUnlock()
-
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
 		return err

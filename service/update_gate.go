@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -177,6 +178,7 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 			RecordAppEvent(running.Name, updateUnchecked, "", "", reason)
 		}
 	}
+services:
 	for _, name := range names {
 		ref := next.Services[name].Image
 		ctr, ok := current[name]
@@ -189,16 +191,19 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 		// DOCKER_DEFAULT_PLATFORM: the label then says nothing of what it would create.
 		service := next.Services[name]
 		labelsWhatItCreates := service.Platform != "" || next.Environment["DOCKER_DEFAULT_PLATFORM"] == ""
-		if err != nil || inspected.ID == "" || allOn(replicas[name], inspected.ID) ||
+		on := replicas[name]
+		if len(on) == 0 {
+			on = []container.Summary{ctr} // a `compose run` leftover only
+		}
+		if err != nil || inspected.ID == "" || allOn(on, inspected.ID) ||
 			labelsWhatItCreates && allRunPulled(ctx, cli, replicas[name], service) {
 			continue
 		}
-		// compared with what a replica runs that is not the candidate already
-		old := ctr.ImageID
-		for _, c := range replicas[name] {
-			if c.ImageID != inspected.ID {
-				old = c.ImageID
-				break
+		// compared with each image a replica runs that is not the candidate already
+		var olds []string
+		for _, c := range on {
+			if c.ImageID != inspected.ID && !slices.Contains(olds, c.ImageID) {
+				olds = append(olds, c.ImageID)
 			}
 		}
 
@@ -206,28 +211,30 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 			published = true
 			PublishInstallStep(ctx, InstallStepCheck)
 		}
-		verdict, cur, cand, added, err := compareImages(ctx, old, inspected.ID)
-		if ctx.Err() != nil {
-			unchecked("the scan did not finish in time")
-			break
-		}
-		if verdict == verdictWorse && err == nil {
-			blocked = append(blocked, BlockedImage{
-				Service: name, Image: ref, RepoDigests: inspected.RepoDigests, ID: inspected.ID,
-				Current: cur, Candidate: cand, Added: added,
-			})
-			continue
-		}
-		if verdict != verdictNotWorse || err != nil {
-			reason := "the scan module could not tell"
-			if err != nil {
-				reason = err.Error()
+		for _, old := range olds {
+			verdict, cur, cand, added, err := compareImages(ctx, old, inspected.ID)
+			if ctx.Err() != nil {
+				unchecked("the scan did not finish in time")
+				break services
 			}
-			logger.Info("an image could not be compared before the update", zap.String("app", running.Name), zap.String("service", name), zap.String("reason", reason))
-			// only the module's own "unknown" goes to the app's journal: one that cannot be
-			// reached or is too old would write a line on every update
-			if verdict == verdictUnknown {
-				unchecked(reason)
+			if verdict == verdictWorse && err == nil {
+				blocked = append(blocked, BlockedImage{
+					Service: name, Image: ref, RepoDigests: inspected.RepoDigests, ID: inspected.ID,
+					Current: cur, Candidate: cand, Added: added,
+				})
+				break
+			}
+			if verdict != verdictNotWorse || err != nil {
+				reason := "the scan module could not tell"
+				if err != nil {
+					reason = err.Error()
+				}
+				logger.Info("an image could not be compared before the update", zap.String("app", running.Name), zap.String("service", name), zap.String("reason", reason))
+				// only the module's own "unknown" goes to the app's journal: one that cannot be
+				// reached or is too old would write a line on every update
+				if verdict == verdictUnknown {
+					unchecked(reason)
+				}
 			}
 		}
 	}

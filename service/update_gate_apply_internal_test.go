@@ -36,6 +36,7 @@ const (
 type createRecorder struct {
 	api.Compose
 	created   []*types.Project
+	options   []api.CreateOptions // what each create was given
 	started   int
 	stops     int
 	calls     []string // "stop", "create next", "create old", "start", in order
@@ -46,8 +47,9 @@ type createRecorder struct {
 	createErr error    // what any create answers, the old definition's too
 }
 
-func (c *createRecorder) Create(_ context.Context, project *types.Project, _ api.CreateOptions) error {
+func (c *createRecorder) Create(_ context.Context, project *types.Project, options api.CreateOptions) error {
 	c.created = append(c.created, project)
+	c.options = append(c.options, options)
 	_, next := project.Services["app"].Environment["VERSION"]
 	c.calls = append(c.calls, map[bool]string{true: "create next", false: "create old"}[next])
 	if c.createErr != nil {

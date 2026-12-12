@@ -1284,17 +1284,11 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	// nothing new to run: no scan of what already runs, and no copy, so the app is not stopped
 	// for one (CasaOS#310)
 	copyPolicy := policy
-	if gate || policy != copyNone {
-		// another app's pull of the same tag would move it under compose's create: none runs
-		// from the look until compose has created (a pull outside app-management still can)
-		release := holdPulls()
-		if bringsNoNewImage(ctx, dockerClient, a, newComposeApp) {
-			logger.Info("the update brings no new image: the app is neither scanned nor copied", zap.String("name", a.Name))
-			gate, copyPolicy = false, copyNone
-			defer release()
-		} else {
-			release()
-		}
+	var upService api.Compose = service
+	if (gate || policy != copyNone) && bringsNoNewImage(ctx, dockerClient, a, newComposeApp) {
+		logger.Info("the update brings no new image: the app is neither scanned nor copied", zap.String("name", a.Name))
+		gate, copyPolicy = false, copyNone
+		upService = keepContainers{service}
 	}
 
 	// nil or *UpdateBlockedError: nothing has been recreated yet, the defer undoes the rest
@@ -1319,9 +1313,20 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 
 	// an app that fails to start counts as a failed apply: the files are put back and the
 	// previous app started from them, so disk and running state never diverge
-	err = newComposeApp.UpWithCheckRequire(ctx, service)
+	err = newComposeApp.UpWithCheckRequire(ctx, upService)
 	success = keepNewDefinition(err)
 	return copied, err
+}
+
+// keepContainers is compose recreating no container, as `up --no-recreate`. The look found
+// nothing to recreate; a tag that something moved since (another app's pull or rollback, the
+// docker CLI) must not recreate the app without its copy. A divergence the look missed is left
+// for compose to fail on at the start, and the old definition comes back up.
+type keepContainers struct{ api.Compose }
+
+func (s keepContainers) Create(ctx context.Context, project *types.Project, options api.CreateOptions) error {
+	options.Recreate, options.RecreateDependencies = api.RecreateNever, api.RecreateNever
+	return s.Compose.Create(ctx, project, options)
 }
 
 // keepNewDefinition reports whether an apply that ended with err must leave the new

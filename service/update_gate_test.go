@@ -70,12 +70,21 @@ func TestGateSkipsWithoutModule(t *testing.T) {
 }
 
 func TestGateSkipsUnchangedImage(t *testing.T) {
-	calls := theGate(t, true, worse)
-	d := gateDaemon(map[string]string{"app:1": "sha256:same"}, aContainer("web", "app", "sha256:same"))
-	app := gateApp(map[string]string{"app": "app:1"})
+	leftover := aContainer("web", "app", "sha256:same")
+	leftover.Labels[api.OneoffLabel] = "True"
+	for name, running := range map[string]container.Summary{
+		"a replica":                     aContainer("web", "app", "sha256:same"),
+		"only a `compose run` leftover": leftover,
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := theGate(t, true, worse)
+			d := gateDaemon(map[string]string{"app:1": "sha256:same"}, running)
+			app := gateApp(map[string]string{"app": "app:1"})
 
-	assert.NilError(t, checkCandidates(context.Background(), d, app, app))
-	assert.Equal(t, len(*calls), 0)
+			assert.NilError(t, checkCandidates(context.Background(), d, app, app))
+			assert.Equal(t, len(*calls), 0)
+		})
+	}
 }
 
 // Compose recreates every replica of a service, and no `compose run` leftover: the candidate is
@@ -117,6 +126,22 @@ func TestGateComparesWhenAReplicaRunsAnotherImage(t *testing.T) {
 			assert.DeepEqual(t, *calls, []gateCall{{"sha256:388ac", "sha256:e490f"}})
 		})
 	}
+}
+
+// Replicas on two older images: the candidate is compared with each, and one worse is enough.
+func TestGateComparesWithEachImageTheReplicasRun(t *testing.T) {
+	calls := theGate(t, true, func(ctx context.Context, current, candidate string) (string, int, int, []codegen.BlockedFinding, error) {
+		if current == "sha256:bbb" {
+			return worse(ctx, current, candidate)
+		}
+		return "not_worse", 0, 0, nil, nil
+	})
+	d := gateDaemon(map[string]string{"app:1": "sha256:new"},
+		aContainer("web", "app", "sha256:aaa"), aContainer("web", "app", "sha256:bbb"), aContainer("web", "app", "sha256:aaa"))
+	app := gateApp(map[string]string{"app": "app:1"})
+
+	assert.ErrorContains(t, checkCandidates(context.Background(), d, app, app), "more critical")
+	assert.DeepEqual(t, *calls, []gateCall{{"sha256:aaa", "sha256:new"}, {"sha256:bbb", "sha256:new"}})
 }
 
 // CasaOS#310: the pull brought an index pushed again for another platform; for this one it holds
