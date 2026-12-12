@@ -5,7 +5,7 @@ import (
 	stdjson "encoding/json"
 	"fmt"
 	"io"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,15 +244,13 @@ func TestInstallProgressEventListsWhatItCarries(t *testing.T) {
 // last one could reach the dashboard after the steps that follow it, and after the end of
 // an update, where it opened the card again with nothing left to close it.
 func TestAPullReturnsOnlyOnceItsFramesAreOut(t *testing.T) {
-	var mu sync.Mutex
-	sent := 0
+	var started, sent atomic.Int32
 	was := publishEvent
 	t.Cleanup(func() { publishEvent = was })
 	publishEvent = func(context.Context, message_bus.EventType, map[string]string) {
+		started.Add(1)
 		time.Sleep(100 * time.Millisecond) // a bus that takes its time
-		mu.Lock()
-		defer mu.Unlock()
-		sent++
+		sent.Add(1)
 	}
 
 	out, in := io.Pipe()
@@ -265,10 +263,9 @@ func TestAPullReturnsOnlyOnceItsFramesAreOut(t *testing.T) {
 	}()
 	pullImageProgress(context.Background(), out, "nginx", 1, 1)
 
-	mu.Lock()
-	defer mu.Unlock()
-	if sent != 1 {
-		t.Fatalf("one frame past the throttle, published before the pull returns: got %d", sent)
+	// how many frames passed the throttle depends on the scheduler; that all are out does not
+	if s, n := sent.Load(), started.Load(); s == 0 || s != n {
+		t.Fatalf("frames out when the pull returned: %d of %d", s, n)
 	}
 }
 
