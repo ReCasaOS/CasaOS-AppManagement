@@ -7,10 +7,8 @@ import (
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
-	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/image"
-	"go.uber.org/zap"
 )
 
 // Images the owner keeps out of the cleanup: a build environment, a base image kept for
@@ -19,7 +17,8 @@ import (
 // The list lives in the cleanup file (CleanupStatePath), which the box's backup carries
 // like the rest of the data folder. An image is known by its id and shown by the tags it
 // had when it was kept; the daemon is the judge of what exists, so an entry whose image is
-// gone is dropped the next time the images are read.
+// not there is left out of what is shown. It stays in the file: it applies again to an image
+// with that id that comes back, and it is taken off only by stopping to keep the image.
 
 // ErrNoSuchImage is a request to keep an image the daemon does not hold.
 var ErrNoSuchImage = errors.New("no such image")
@@ -35,19 +34,19 @@ func keptSet(kept []codegen.KeptImage) map[string]struct{} {
 }
 
 // readKeptImages is the kept list against the images the daemon holds now: an entry whose
-// image is gone is left out of what is returned, and the file follows when persist is true.
-// images must be the whole list of the daemon's images, taken at asOf, or every entry would
-// be taken for gone: one kept after asOf is not judged by it. The list of images is not proof
-// of an image being gone, though: an entry missing from it is asked of the daemon by its id, and
-// goes only when the daemon says it has no such image. persist is false while an
-// operation runs on the box (a restore, a move of the data of Docker), when what the daemon
-// lists is not to be trusted with a write. An unreadable file is an error, never an empty
+// image is not there is left out of what is returned, and stays in the file. The file is never rewritten
+// for an image that is not there: an id is a content hash, so an entry that is no longer
+// true costs nothing, while a daemon that started on empty storage (a disk mounted late, a
+// move of the data of Docker) would lose every mark for good. images must be the whole list
+// of the daemon's images, taken at asOf, or every entry would be taken for gone: one kept after
+// asOf is not judged by it. The list of images is not proof of an image being gone, though:
+// an entry missing from it is asked of the daemon by its id, and goes from the report only when
+// the daemon says it has no such image. An unreadable file is an error, never an empty
 // list: nothing is offered for deletion on a list that could not be read.
-func readKeptImages(ctx context.Context, cli cleanupDaemon, images []*image.Summary, asOf time.Time, persist bool) ([]codegen.KeptImage, error) {
+func readKeptImages(ctx context.Context, cli cleanupDaemon, images []*image.Summary, asOf time.Time) ([]codegen.KeptImage, error) {
 	cleanupStateLock.Lock()
-	defer cleanupStateLock.Unlock()
-
 	state, err := readCleanupState()
+	cleanupStateLock.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -61,13 +60,6 @@ func readKeptImages(ctx context.Context, cli cleanupDaemon, images []*image.Summ
 	for _, k := range state.Kept {
 		if _, there := held[k.Id]; there || !k.KeptAt.Before(asOf) || !imageIsGone(ctx, cli, k.Id) {
 			kept = append(kept, k)
-		}
-	}
-	if persist && len(kept) != len(state.Kept) {
-		state.Kept = kept
-		// the list returned is right whether or not the file could be written
-		if err := writeCleanupState(state); err != nil {
-			logger.Error("cleanup: the images no longer there cannot be dropped from the kept list", zap.Error(err))
 		}
 	}
 

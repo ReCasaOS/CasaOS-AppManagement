@@ -595,7 +595,7 @@ func leftovers(ctx context.Context, cli cleanupDaemon, holding bool, kinds ...do
 	if slices.Contains(kinds, dockertypes.ImageObject) {
 		// before anything is offered, and an error here offers nothing: a list that cannot be
 		// read is not an empty one. An entry is dropped from the file only when the box is quiet.
-		if kept, err = readKeptImages(ctx, cli, usage.Images, inventoryAt, busy == ""); err != nil {
+		if kept, err = readKeptImages(ctx, cli, usage.Images, inventoryAt); err != nil {
 			return usage, nil, nil, nil, held, err
 		}
 	}
@@ -778,19 +778,25 @@ func removeLeftoverImage(ctx context.Context, cli cleanupDaemon, img codegen.Cle
 	if why := heldNow(ctx, cli, func(h containerHolds) bool { return h.holdsImage(img.Id) }); why != "" {
 		return why
 	}
-	// By each of its names, never by id: an image with two names is refused by id
-	// unless forced, and nothing here forces. The last name takes the image with it,
-	// which the daemon says with a Deleted line; without one the image is still
-	// there, under a name this did not know.
+	// An image with one name goes by its id: that is the image checked above, whatever the
+	// name does meanwhile, and the daemon takes it unforced. One with several names is refused
+	// by id unless forced, and nothing here forces: it goes by each of its names. The last
+	// name takes the image with it, which the daemon says with a Deleted line; without one
+	// the image is still there, under a name this did not know.
+	refs := img.Tags
+	if len(refs) == 1 {
+		refs = []string{img.Id}
+	}
 	deleted, untagged := false, 0
 	var failed error
 	removing, done := removalContext(ctx)
 	defer done()
-	for _, tag := range img.Tags {
+	for _, tag := range refs {
 		// a name is read by the daemon when it deletes: one that moved to another image since
 		// the list was made would delete that one, which nothing here has looked at.
-		// shortcut: the name can still move between this look and the delete, the daemon has
-		// no removal by identity; narrow, and the image it takes is unused and pulled again.
+		// shortcut: for an image with several names the daemon has no removal by identity, so a
+		// name can still move between this look and the delete; the window is one request, and
+		// it takes an image only if a name is moved onto one nobody uses in that time.
 		current, err := cli.ImageInspect(ctx, tag)
 		if cerrdefs.IsNotFound(err) {
 			continue

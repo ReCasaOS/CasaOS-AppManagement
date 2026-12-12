@@ -88,21 +88,21 @@ func TestAnImageStopsBeingKeptAndAnotherOneIsNotAnError(t *testing.T) {
 	assert.DeepEqual(t, keptIn(t), []string{"app"})
 }
 
-// The list is read against the images there are: one that is gone is dropped, from what is
-// returned and from the file.
-func TestAnEntryWhoseImageIsGoneIsDroppedWhenTheListIsRead(t *testing.T) {
+// The list is read against the images there are: one that is gone is left out of what is
+// returned. Its entry stays in the file: it costs nothing, and the id is a content hash.
+func TestAnEntryWhoseImageIsGoneIsLeftOutOfTheReportButNotOutOfTheFile(t *testing.T) {
 	daemon := weeklyBox(t)
 	assert.NilError(t, keepImage(context.Background(), daemon, "old"))
 	assert.NilError(t, keepImage(context.Background(), daemon, "app"))
 
 	// "old" is removed by hand
 	daemon.usage.Images = daemon.usage.Images[:1]
-	kept, err := readKeptImages(context.Background(), daemon, daemon.usage.Images, time.Now().Add(time.Second), true)
+	kept, err := readKeptImages(context.Background(), daemon, daemon.usage.Images, time.Now().Add(time.Second))
 	assert.NilError(t, err)
 
 	assert.Equal(t, len(kept), 1)
 	assert.Equal(t, kept[0].Id, "app")
-	assert.DeepEqual(t, keptIn(t), []string{"app"})
+	assert.DeepEqual(t, keptIn(t), []string{"old", "app"})
 }
 
 // The daemon's list of images leaves out some that exist (the parents of a build, the
@@ -114,7 +114,7 @@ func TestAnImageTheListLeavesOutButTheDaemonHoldsStaysKept(t *testing.T) {
 
 	daemon.usage.Images = daemon.usage.Images[:1]
 	daemon.refs = map[string]string{"old": "old"}
-	kept, err := readKeptImages(context.Background(), daemon, daemon.usage.Images, time.Now().Add(time.Second), true)
+	kept, err := readKeptImages(context.Background(), daemon, daemon.usage.Images, time.Now().Add(time.Second))
 	assert.NilError(t, err)
 
 	assert.Equal(t, len(kept), 1)
@@ -128,31 +128,43 @@ func TestAnImageTheDaemonCannotBeAskedAboutStaysKept(t *testing.T) {
 
 	daemon.usage.Images = daemon.usage.Images[:1]
 	daemon.inspectErr = errors.New("the daemon is busy")
-	kept, err := readKeptImages(context.Background(), daemon, daemon.usage.Images, time.Now().Add(time.Second), true)
+	kept, err := readKeptImages(context.Background(), daemon, daemon.usage.Images, time.Now().Add(time.Second))
 	assert.NilError(t, err)
 
 	assert.Equal(t, len(kept), 1)
 	assert.DeepEqual(t, keptIn(t), []string{"old"})
 }
 
-// While something runs on the box (a restore, a move of the data of Docker), what the daemon
-// lists is not trusted with a write: the entry is left out of the report, not out of the file.
-func TestNothingIsDroppedFromTheFileWhileAnOperationRuns(t *testing.T) {
+// A daemon that started on empty storage (a disk mounted late, a move of the data of Docker)
+// holds no image: the report lists no kept image then, and no mark is lost. They are back when
+// the images are.
+func TestADaemonOnEmptyStorageLosesNoMark(t *testing.T) {
 	daemon := weeklyBox(t)
+	images := daemon.usage.Images
 	assert.NilError(t, keepImage(context.Background(), daemon, "old"))
-	daemon.usage.Images = daemon.usage.Images[:1]
-	end, err := Begin("jellyfin", "update")
-	assert.NilError(t, err)
+	assert.NilError(t, keepImage(context.Background(), daemon, "app"))
 
+	daemon.usage.Images = nil
 	report, err := dockerCleanup(context.Background(), daemon)
 	assert.NilError(t, err)
 	assert.Equal(t, len(report.Kept), 0)
-	assert.DeepEqual(t, keptIn(t), []string{"old"})
+	assert.DeepEqual(t, keptIn(t), []string{"old", "app"})
 
-	end()
+	daemon.usage.Images = images
 	report, err = dockerCleanup(context.Background(), daemon)
 	assert.NilError(t, err)
-	assert.Equal(t, len(report.Kept), 0)
+	assert.Equal(t, len(report.Kept), 2)
+	assert.DeepEqual(t, keptIn(t), []string{"old", "app"})
+}
+
+// A mark that is not shown any more is still one to take off, and the image is listed again once
+// it does not come back.
+func TestAMarkOfAnImageThatIsGoneCanStillBeTakenOff(t *testing.T) {
+	daemon := weeklyBox(t)
+	assert.NilError(t, keepImage(context.Background(), daemon, "old"))
+	daemon.usage.Images = daemon.usage.Images[:1]
+
+	assert.NilError(t, StopKeepingImage("old"))
 	assert.DeepEqual(t, keptIn(t), []string{})
 }
 
@@ -317,7 +329,7 @@ func TestAnEntryKeptAfterTheInventoryIsNotDropped(t *testing.T) {
 	inventoryAt := time.Now().Add(-time.Minute)
 	assert.NilError(t, keepImage(context.Background(), daemon, "old"))
 
-	kept, err := readKeptImages(context.Background(), daemon, nil, inventoryAt, true)
+	kept, err := readKeptImages(context.Background(), daemon, nil, inventoryAt)
 	assert.NilError(t, err)
 
 	assert.Equal(t, len(kept), 1)
@@ -336,6 +348,21 @@ func TestANameThatMovedToAnotherImageIsNotDeleted(t *testing.T) {
 	assert.Equal(t, len(result.Removed), 0)
 	assert.Assert(t, result.Refused["old"] != "")
 	assert.Equal(t, len(daemon.images), 0, "the daemon was asked to delete nothing")
+}
+
+// An image with one name goes by its id, which is the image that was checked whatever the name
+// does meanwhile; one with several names is refused by id unless forced, and goes by its names.
+func TestAnImageWithOneNameIsRemovedByItsIdAndOneWithSeveralByItsNames(t *testing.T) {
+	daemon := weeklyBox(t)
+	daemon.usage.Images = append(daemon.usage.Images, &image.Summary{ID: "solo", RepoTags: []string{"solo:1"}})
+	// the name moved to another image after the list was made
+	daemon.refs = map[string]string{"solo:1": "somebody-elses"}
+
+	result, err := removeLeftoverImages(context.Background(), daemon, []string{"solo", "old"})
+	assert.NilError(t, err)
+
+	assert.DeepEqual(t, result.Removed, []string{"solo", "old"})
+	assert.DeepEqual(t, daemon.images, []string{"solo", "jf:old", "linuxserver/jellyfin:10.8"})
 }
 
 // blocksRemoval holds the first removal until it is let go.
@@ -430,6 +457,16 @@ func TestARemovalNotSentYetIsStoppedByARequestThatLeaves(t *testing.T) {
 	assert.Assert(t, !freed)
 
 	assert.Equal(t, len(daemon.images), 0)
+}
+
+// The file that cannot be read is named in the error: it is the only thing to mend.
+func TestAnUnreadableCleanupFileIsNamedInTheError(t *testing.T) {
+	weeklyBox(t)
+	assert.NilError(t, os.WriteFile(CleanupStatePath, []byte("{not json"), 0o600))
+
+	_, err := readCleanupState()
+
+	assert.ErrorContains(t, err, CleanupStatePath)
 }
 
 // A list that cannot be read stops the pass with its error: it is not an image kept, nor a

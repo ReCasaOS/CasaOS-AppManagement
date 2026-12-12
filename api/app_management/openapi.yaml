@@ -2600,11 +2600,15 @@ paths:
     put:
       summary: Keep an image out of the cleanup
       description: |
-        Marks an image as kept: `get /cleanup` stops listing it, and no deletion
-        reaches it, even when its id is sent to `post /cleanup/images`. The weekly
-        cleanup leaves it alone too, should it lose its tag. The image is known by its
-        id and shown by the tags it had when it was kept; the mark goes when the image
-        does. Keeping an image that is kept already changes nothing. The owner's only.
+        Marks an image as kept: `get /cleanup` stops listing it, and no cleanup
+        deletes it, even when its id is sent to `post /cleanup/images`. The weekly
+        cleanup leaves it alone too, should it lose its tag. What an app's uninstall
+        removes with its images, and `delete /v1/container/{id}`, are not cleanups and do
+        not look at the mark. The image is known by its id and shown by the tags it had when
+        it was kept; an image that is not there any more is left out of `get /cleanup`, and
+        its mark stays until it is taken off, so it applies again to an image with that id
+        that comes back. Keeping an image that is kept already changes nothing. The owner's
+        only.
       operationId: keepImage
       tags:
         - Cleanup methods

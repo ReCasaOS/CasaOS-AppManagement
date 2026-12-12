@@ -4,6 +4,7 @@ import (
 	"context"
 	stdjson "encoding/json"
 	"errors"
+	"fmt"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"os"
 	"path/filepath"
@@ -65,10 +66,11 @@ func readCleanupState() (cleanupState, error) {
 		return state, nil
 	}
 	if err != nil {
-		return state, err
+		return state, fmt.Errorf("%s: %w", CleanupStatePath, err)
 	}
 	if err := stdjson.Unmarshal(content, &state); err != nil {
-		return state, err
+		// the file is the only thing to mend, and its name is the way to it
+		return state, fmt.Errorf("%s: %w", CleanupStatePath, err)
 	}
 	if state.Runs == nil {
 		state.Runs = []codegen.CleanupRun{}
