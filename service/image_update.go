@@ -493,7 +493,10 @@ func verdict(ctx context.Context, cli dockerDaemon, composeApp *ComposeApp, cont
 		}
 
 		for _, local := range digests {
-			if len(local.repoDigests) == 0 {
+			// a pull that moved the tag left the index a container still runs with no name, so no
+			// repo digest (CasaOS#310); the manifest the daemon recorded for it still answers
+			m := local.manifest
+			if len(local.repoDigests) == 0 && (m == nil || m.Platform == nil || m.Digest == "") {
 				// built here, loaded from a tar, or pulled before the daemon recorded
 				// digests: nothing published to compare against
 				reason(image, "built locally, so there is no published digest to compare")

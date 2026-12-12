@@ -309,6 +309,32 @@ func TestVerdictSaysSoWhenTheImageWasBuiltLocally(t *testing.T) {
 	assert.Equal(t, reason, "local/main:1.0: built locally, so there is no published digest to compare")
 }
 
+// After an update that brought no new image (CasaOS#310) the container still runs the old index,
+// and the pull that moved the tag left it with no name, so no repo digest. The manifest the daemon
+// recorded for the container still says whether the image for its platform moved.
+func TestAnOldIndexLeftWithNoNameIsStillChecked(t *testing.T) {
+	app := appWith(map[string]string{"redis": "redis:latest"})
+	running := containerOf("redis", "sha256:388ac71aef24")
+	running.ImageManifestDescriptor = &ocispec.Descriptor{
+		Digest: "sha256:4c66dca3c1a2", Platform: &ocispec.Platform{OS: "linux", Architecture: "amd64"},
+	}
+	cli := fakeDaemon{repoDigests: map[string][]string{"sha256:388ac71aef24": {}}}
+	containers := map[string][]dockertypes.Container{"redis": {running}}
+	published := map[string]registryDigest{"redis:latest": {digest: "sha256:e490f9a6ba33"}}
+	held := map[string]string{"sha256:e490f9a6ba33 linux/amd64": "sha256:4c66dca3c1a2"}
+	stubPlatformManifests(t, held)
+
+	updatable, reason := verdict(context.Background(), cli, app, containers, published)
+	assert.Equal(t, reason, "")
+	assert.Assert(t, !updatable)
+
+	// its amd64 image moved: that is an update
+	held["sha256:e490f9a6ba33 linux/amd64"] = "sha256:0d0e1cafe000"
+	updatable, reason = verdict(context.Background(), cli, app, containers, published)
+	assert.Equal(t, reason, "")
+	assert.Assert(t, updatable)
+}
+
 // An app whose every service is built here has nothing a registry publishes. The
 // check of every app leaves it out instead of listing it, on every run, among the apps
 // it could not check.
