@@ -559,8 +559,9 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 					}
 				}
 			}
-			if err == nil && operation.Directory {
-				err = dropExcludedUnder(operation.Source)
+			if operation.Directory {
+				// a copy that failed halfway may have written what is left out already
+				err = errors.Join(err, dropExcludedUnder(operation.Source))
 			}
 			if err != nil {
 				return fmt.Errorf("restoring %s: %w", operation.Source, err)

@@ -94,12 +94,13 @@ func dropExcludedUnder(dir string) error {
 		if !strings.HasPrefix(e.pattern, rel+"/") {
 			continue
 		}
-		found, err := filepath.Glob(filepath.Join(systemDataRoot, filepath.FromSlash(e.pattern)))
+		// matched under the root as it is: a root with [ or * in its name is not a pattern
+		found, err := iofs.Glob(os.DirFS(systemDataRoot), e.pattern)
 		if err != nil {
 			return err
 		}
 		for _, f := range found {
-			if err := os.RemoveAll(f); err != nil {
+			if err := os.RemoveAll(filepath.Join(systemDataRoot, filepath.FromSlash(f))); err != nil {
 				return err
 			}
 		}
@@ -257,7 +258,8 @@ func SystemBackupInventory(fs systemFS) ([]BackupEntry, error) {
 	}
 	var found []candidate
 	for _, c := range children {
-		if !slices.Contains(systemSplit, c.Name) {
+		// a split folder that is a link is not followed: it stays one entry, skipped as a link
+		if !slices.Contains(systemSplit, c.Name) || c.Link || c.Special {
 			found = append(found, candidate{c.Name, c.Link, c.Special})
 
 			continue

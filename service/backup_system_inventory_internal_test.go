@@ -265,3 +265,39 @@ func TestTheCloudflareTokenStaysOutOfTheBoxBackup(t *testing.T) {
 	// a backup made before the split holds the folder whole: it comes back
 	assert.Assert(t, systemRestorable("/var/lib/casaos/domains"))
 }
+
+// A split folder that is a link is not followed, as any other link: its target's files never enter the backup.
+func TestASplitFolderThatIsALinkIsNotFollowed(t *testing.T) {
+	atTheDefaultDataRoot(t)
+
+	fs := boxFS(map[string][]systemChild{
+		"/var/lib/casaos":         {{Name: "domains", Link: true}},
+		"/var/lib/casaos/domains": {{Name: "domains.json"}},
+	}, nil)
+	entries, err := SystemBackupInventory(fs)
+	assert.NilError(t, err)
+
+	e, ok := entryFor(entries, "/var/lib/casaos/domains")
+	assert.Assert(t, ok && e.Skip == "a symbolic link is not followed", "%+v", e)
+	_, ok = entryFor(entries, "/var/lib/casaos/domains/domains.json")
+	assert.Assert(t, !ok, "the link's target was listed")
+}
+
+// The root is a path, not a pattern: a token under a root named with brackets is the one taken out.
+func TestTheTokenIsTakenOutUnderARootWithBrackets(t *testing.T) {
+	was := systemDataRoot
+	t.Cleanup(func() { systemDataRoot = was })
+	base := t.TempDir()
+	systemDataRoot = filepath.Join(base, "box[1]")
+	look := filepath.Join(base, "box1", "domains")
+	for _, dir := range []string{filepath.Join(systemDataRoot, "domains"), look} {
+		assert.NilError(t, os.MkdirAll(dir, 0o700))
+		assert.NilError(t, os.WriteFile(filepath.Join(dir, "dns.json"), []byte("{}"), 0o600))
+	}
+
+	assert.NilError(t, dropExcludedUnder(filepath.Join(systemDataRoot, "domains")))
+	_, err := os.Stat(filepath.Join(systemDataRoot, "domains", "dns.json"))
+	assert.Assert(t, os.IsNotExist(err), "the token under the root stayed: %v", err)
+	_, err = os.Stat(filepath.Join(look, "dns.json"))
+	assert.NilError(t, err, "a file outside the root was removed")
+}

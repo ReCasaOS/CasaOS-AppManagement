@@ -848,8 +848,9 @@ func cloneBox(t *testing.T) (data, etc string) {
 // the way the real copy does: over what is there.
 type cloneRestorer struct {
 	fakeRestorer
-	folders map[string]map[string]string
-	files   map[string]string
+	folders   map[string]map[string]string
+	files     map[string]string
+	failAfter map[string]bool // the folder's files are written, then the copy fails
 }
 
 func (c *cloneRestorer) RestoreDirectory(ctx context.Context, destination, remotePath, hostPath string) error {
@@ -859,6 +860,9 @@ func (c *cloneRestorer) RestoreDirectory(ctx context.Context, destination, remot
 				return err
 			}
 		}
+	}
+	if c.failAfter[hostPath] {
+		return errors.New("the copy stopped halfway")
 	}
 
 	return c.fakeRestorer.RestoreDirectory(ctx, destination, remotePath, hostPath)
@@ -950,6 +954,26 @@ func TestAnOlderBackupOfTheWholeDomainsFolderGivesNoTokenBack(t *testing.T) {
 		if _, err := os.Stat(path.Join(domains, "dns.json")); !os.IsNotExist(err) {
 			t.Fatalf("clone %v: the token came back (%v)", clone, err)
 		}
+	}
+}
+
+// A copy of the whole domains folder that fails halfway may have written the token already: it is taken out
+// before the error is said.
+func TestAFailedRestoreOfTheWholeDomainsFolderLeavesNoToken(t *testing.T) {
+	data, _ := cloneBox(t)
+	domains := path.Join(data, "domains")
+	if err := os.MkdirAll(domains, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	restorer := cloneBackup(t, domains)
+	restorer.folders = map[string]map[string]string{domains: {"dns.json": `{"cloudflare":{"token":"old"}}`}}
+	restorer.failAfter = map[string]bool{domains: true}
+
+	if _, err := restoreAsClone(restorer, &fakeUnits{}, false); err == nil {
+		t.Fatal("the failed copy was not said")
+	}
+	if _, err := os.Stat(path.Join(domains, "dns.json")); !os.IsNotExist(err) {
+		t.Fatalf("the token stayed after a failed copy (%v)", err)
 	}
 }
 
