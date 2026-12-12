@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,7 +97,7 @@ func TestAnEntryWhoseImageIsGoneIsDroppedWhenTheListIsRead(t *testing.T) {
 
 	// "old" is removed by hand
 	daemon.usage.Images = daemon.usage.Images[:1]
-	kept, err := readKeptImages(daemon.usage.Images, true)
+	kept, err := readKeptImages(daemon.usage.Images, time.Now().Add(time.Second), true)
 	assert.NilError(t, err)
 
 	assert.Equal(t, len(kept), 1)
@@ -277,4 +278,104 @@ func TestTheWeeklyRunLeavesTheKeptImagesAlone(t *testing.T) {
 	assert.DeepEqual(t, daemon.images, []string{"left-too"})
 	assert.Assert(t, daemon.pruned != nil && daemon.pruned.All)
 	assert.DeepEqual(t, keptIn(t), []string{"old", "left"})
+}
+
+// An image kept after the inventory of the daemon was taken is not judged by it: its image may
+// well be one the inventory did not have.
+func TestAnEntryKeptAfterTheInventoryIsNotDropped(t *testing.T) {
+	daemon := weeklyBox(t)
+	inventoryAt := time.Now().Add(-time.Minute)
+	assert.NilError(t, keepImage(context.Background(), daemon, "old"))
+
+	kept, err := readKeptImages(nil, inventoryAt, true)
+	assert.NilError(t, err)
+
+	assert.Equal(t, len(kept), 1)
+	assert.DeepEqual(t, keptIn(t), []string{"old"})
+}
+
+// A name is read by the daemon when it deletes. One that points at another image than the one
+// checked would delete that one: it is refused, and nothing is asked of the daemon.
+func TestANameThatMovedToAnotherImageIsNotDeleted(t *testing.T) {
+	daemon := weeklyBox(t)
+	daemon.refs = map[string]string{"jf:old": "somebody-elses"}
+
+	result, err := removeLeftoverImages(context.Background(), daemon, []string{"old"})
+	assert.NilError(t, err)
+
+	assert.Equal(t, len(result.Removed), 0)
+	assert.Assert(t, result.Refused["old"] != "")
+	assert.Equal(t, len(daemon.images), 0, "the daemon was asked to delete nothing")
+}
+
+// blocksRemoval holds the first removal until it is let go.
+type blocksRemoval struct {
+	*fakeCleanupDaemon
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (d *blocksRemoval) ImageRemove(ctx context.Context, ref string, options image.RemoveOptions) ([]image.DeleteResponse, error) {
+	d.once.Do(func() { close(d.entered) })
+	<-d.release
+
+	return d.fakeCleanupDaemon.ImageRemove(ctx, ref, options)
+}
+
+// The look at the kept list and the removal are one step: a keep that comes while an image is
+// being removed waits for it.
+func TestAKeepWaitsForTheRemovalOfAnImageUnderWay(t *testing.T) {
+	daemon := &blocksRemoval{fakeCleanupDaemon: weeklyBox(t), entered: make(chan struct{}), release: make(chan struct{})}
+	removed := make(chan *codegen.CleanupResult, 1)
+	go func() {
+		result, err := removeLeftoverImages(context.Background(), daemon, []string{"old"})
+		assert.Check(t, err)
+		removed <- result
+	}()
+	<-daemon.entered
+
+	kept := make(chan error, 1)
+	go func() { kept <- keepImage(context.Background(), daemon, "old") }()
+	select {
+	case <-kept:
+		t.Fatal("the keep did not wait for the removal")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(daemon.release)
+	result := <-removed
+	assert.DeepEqual(t, result.Removed, []string{"old"})
+	assert.Check(t, <-kept)
+}
+
+// keepsDuringPrune keeps the next old version while the first is being removed, as the owner
+// can after the list of old versions was made.
+type keepsDuringPrune struct {
+	*fakeCleanupDaemon
+	t *testing.T
+}
+
+func (d *keepsDuringPrune) ImageRemove(ctx context.Context, ref string, options image.RemoveOptions) ([]image.DeleteResponse, error) {
+	answer, err := d.fakeCleanupDaemon.ImageRemove(ctx, ref, options)
+	if ref == "left" {
+		cleanupStateLock.Lock()
+		state, readErr := readCleanupState()
+		assert.Check(d.t, readErr)
+		state.Kept = append(state.Kept, codegen.KeptImage{Id: "left-too", Tags: []string{}, KeptAt: time.Now()})
+		assert.Check(d.t, writeCleanupState(state))
+		cleanupStateLock.Unlock()
+	}
+
+	return answer, err
+}
+
+func TestAnOldVersionKeptSinceTheListWasMadeIsNotPruned(t *testing.T) {
+	daemon := &keepsDuringPrune{fakeCleanupDaemon: weeklyBox(t), t: t}
+
+	freed, err := pruneDanglingImages(context.Background(), daemon)
+	assert.NilError(t, err)
+
+	assert.Equal(t, freed.Count, 1)
+	assert.DeepEqual(t, daemon.images, []string{"left"})
 }

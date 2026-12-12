@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
@@ -578,6 +579,8 @@ func newCleanupDaemon() (*client.Client, error) {
 // kept is the images the owner keeps, read when the images are: the list of what exists
 // that it is checked against is only whole then.
 func leftovers(ctx context.Context, cli cleanupDaemon, holding bool, kinds ...dockertypes.DiskUsageObject) (usage dockertypes.DiskUsage, images []codegen.CleanupImage, volumes []codegen.CleanupVolume, kept []codegen.KeptImage, held ErrCleanupHeld, err error) {
+	// what is kept after this moment is not judged by an inventory taken before it
+	inventoryAt := time.Now()
 	usage, err = cli.DiskUsage(ctx, dockertypes.DiskUsageOptions{Types: kinds})
 	if err != nil {
 		return usage, nil, nil, nil, held, err
@@ -592,7 +595,7 @@ func leftovers(ctx context.Context, cli cleanupDaemon, holding bool, kinds ...do
 	if slices.Contains(kinds, dockertypes.ImageObject) {
 		// before anything is offered, and an error here offers nothing: a list that cannot be
 		// read is not an empty one. An entry is dropped from the file only when the box is quiet.
-		if kept, err = readKeptImages(usage.Images, busy == ""); err != nil {
+		if kept, err = readKeptImages(usage.Images, inventoryAt, busy == ""); err != nil {
 			return usage, nil, nil, nil, held, err
 		}
 	}
@@ -735,47 +738,77 @@ func removeLeftoverImages(ctx context.Context, cli cleanupDaemon, ids []string) 
 			result.Refused[id] = "not a leftover any more"
 			continue
 		}
-		// kept since the list was read: the owner's word is the last one
-		if why := keptNow(id); why != "" {
+		if why := removeLeftoverImage(ctx, cli, img); why != "" {
 			result.Refused[id] = why
 			continue
 		}
-		// the daemon refuses the last name of an image a container uses, not the others
-		if why := heldNow(ctx, cli, func(h containerHolds) bool { return h.holdsImage(id) }); why != "" {
-			result.Refused[id] = why
-			continue
-		}
-		// By each of its names, never by id: an image with two names is refused by id
-		// unless forced, and nothing here forces. The last name takes the image with it,
-		// which the daemon says with a Deleted line; without one the image is still
-		// there, under a name this did not know.
-		deleted, untagged := false, 0
-		var failed error
-		for _, tag := range img.Tags {
-			answers, err := cli.ImageRemove(ctx, tag, image.RemoveOptions{})
-			if err != nil {
-				failed = err
-				break
-			}
-			untagged++
-			for _, answer := range answers {
-				deleted = deleted || answer.Deleted != ""
-			}
-		}
-		switch {
-		case failed != nil && untagged > 0:
-			result.Refused[id] = fmt.Sprintf("%s (%d of its names were removed)", failed, untagged)
-		case failed != nil:
-			result.Refused[id] = failed.Error()
-		case !deleted:
-			result.Refused[id] = "its names were removed, the image is still referenced"
-		default:
-			result.Removed = append(result.Removed, id)
-			result.Size += img.Size
-		}
+		result.Removed = append(result.Removed, id)
+		result.Size += img.Size
 	}
 
 	return result, nil
+}
+
+// imageRemoval makes the last look at what keeps an image and its removal one step, and a keep
+// another: a keep that comes while an image is removed waits, then finds it gone; one that
+// came first is read by the removal. Held for one image at a time, never across a list.
+var imageRemoval sync.Mutex
+
+// removeLeftoverImage deletes one image and says why it stays, or nothing when it is gone.
+func removeLeftoverImage(ctx context.Context, cli cleanupDaemon, img codegen.CleanupImage) string {
+	imageRemoval.Lock()
+	defer imageRemoval.Unlock()
+
+	// kept since the list was read: the owner's word is the last one
+	if why := keptNow(img.Id); why != "" {
+		return why
+	}
+	// the daemon refuses the last name of an image a container uses, not the others
+	if why := heldNow(ctx, cli, func(h containerHolds) bool { return h.holdsImage(img.Id) }); why != "" {
+		return why
+	}
+	// By each of its names, never by id: an image with two names is refused by id
+	// unless forced, and nothing here forces. The last name takes the image with it,
+	// which the daemon says with a Deleted line; without one the image is still
+	// there, under a name this did not know.
+	deleted, untagged := false, 0
+	var failed error
+	for _, tag := range img.Tags {
+		// a name is read by the daemon when it deletes: one that moved to another image since
+		// the list was made would delete that one, which nothing here has looked at
+		current, err := cli.ImageInspect(ctx, tag)
+		if cerrdefs.IsNotFound(err) {
+			continue
+		}
+		if err == nil && current.ID != img.Id {
+			err = fmt.Errorf("the name %s is another image's now", tag)
+		}
+		if err != nil {
+			failed = err
+			break
+		}
+		answers, err := cli.ImageRemove(ctx, tag, image.RemoveOptions{})
+		if err != nil {
+			failed = err
+			break
+		}
+		untagged++
+		for _, answer := range answers {
+			deleted = deleted || answer.Deleted != ""
+		}
+	}
+	switch {
+	case failed != nil && untagged > 0:
+		return fmt.Sprintf("%s (%d of its names were removed)", failed, untagged)
+	case failed != nil:
+		return failed.Error()
+	case untagged == 0:
+		return "not there under its names any more"
+	case !deleted:
+		return "its names were removed, the image is still referenced"
+	}
+
+	return ""
 }
 
 // RemoveLeftoverVolumes deletes the volumes asked for that are still leftovers when it runs.

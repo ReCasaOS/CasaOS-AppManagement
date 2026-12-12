@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -237,9 +238,9 @@ func (d *fakeCleanupDaemon) ImageInspect(_ context.Context, ref string, _ ...cli
 	if id, ok := d.refs[ref]; ok {
 		return image.InspectResponse{ID: id}, nil
 	}
-	// an image asked for by its id is one of the daemon's
+	// an image asked for by its id or by one of its names is one of the daemon's
 	for _, img := range d.usage.Images {
-		if img != nil && img.ID == ref {
+		if img != nil && (img.ID == ref || slices.Contains(img.RepoTags, ref)) {
 			return image.InspectResponse{ID: img.ID, RepoTags: img.RepoTags}, nil
 		}
 	}

@@ -36,12 +36,12 @@ func keptSet(kept []codegen.KeptImage) map[string]struct{} {
 
 // readKeptImages is the kept list against the images the daemon holds now: an entry whose
 // image is gone is left out of what is returned, and the file follows when persist is true.
-// images must be the whole list of the daemon's images, or every entry would be taken for
-// gone: persist is false while an operation runs on the box (a restore, a move of the data
-// of Docker), when what the daemon lists is not to be trusted with a write. An unreadable
-// file is an error, never an empty list: nothing is offered for deletion on a list that
-// could not be read.
-func readKeptImages(images []*image.Summary, persist bool) ([]codegen.KeptImage, error) {
+// images must be the whole list of the daemon's images, taken at asOf, or every entry would
+// be taken for gone: one kept after asOf is not judged by it. persist is false while an
+// operation runs on the box (a restore, a move of the data of Docker), when what the daemon
+// lists is not to be trusted with a write. An unreadable file is an error, never an empty
+// list: nothing is offered for deletion on a list that could not be read.
+func readKeptImages(images []*image.Summary, asOf time.Time, persist bool) ([]codegen.KeptImage, error) {
 	cleanupStateLock.Lock()
 	defer cleanupStateLock.Unlock()
 
@@ -57,7 +57,7 @@ func readKeptImages(images []*image.Summary, persist bool) ([]codegen.KeptImage,
 	}
 	kept := []codegen.KeptImage{}
 	for _, k := range state.Kept {
-		if _, there := held[k.Id]; there {
+		if _, there := held[k.Id]; there || !k.KeptAt.Before(asOf) {
 			kept = append(kept, k)
 		}
 	}
@@ -119,6 +119,10 @@ func keepImage(ctx context.Context, cli cleanupDaemon, id string) error {
 	if id == "" {
 		return ErrNoSuchImage
 	}
+	// after an image being removed, which it then finds gone (see imageRemoval)
+	imageRemoval.Lock()
+	defer imageRemoval.Unlock()
+
 	// one image asked for, not the measure of every image: a name or a short id the daemon
 	// resolves gives another id, and is no key
 	inspected, err := cli.ImageInspect(ctx, id)
