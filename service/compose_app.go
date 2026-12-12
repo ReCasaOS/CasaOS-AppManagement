@@ -1284,9 +1284,17 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	// nothing new to run: no scan of what already runs, and no copy, so the app is not stopped
 	// for one (CasaOS#310)
 	copyPolicy := policy
-	if (gate || policy != copyNone) && bringsNoNewImage(ctx, dockerClient, a, newComposeApp) {
-		logger.Info("the update brings no new image: the app is neither scanned nor copied", zap.String("name", a.Name))
-		gate, copyPolicy = false, copyNone
+	if gate || policy != copyNone {
+		// another app's pull of the same tag would move it under compose's create: none runs
+		// from the look until compose has created (a pull outside app-management still can)
+		release := holdPulls()
+		if bringsNoNewImage(ctx, dockerClient, a, newComposeApp) {
+			logger.Info("the update brings no new image: the app is neither scanned nor copied", zap.String("name", a.Name))
+			gate, copyPolicy = false, copyNone
+			defer release()
+		} else {
+			release()
+		}
 	}
 
 	// nil or *UpdateBlockedError: nothing has been recreated yet, the defer undoes the rest

@@ -363,10 +363,16 @@ func TestUpdatingAnAppWhoseIndexMovedForAnotherPlatformOnly(t *testing.T) {
 	movedForAnotherPlatform(r)
 	withUpdateService(t)
 	hearUpdate(t)
+	// no pull of app-management moves the tag from the look until compose has created
+	createdWhenLetGo := -1
+	was := holdPulls
+	t.Cleanup(func() { holdPulls = was })
+	holdPulls = func() func() { return func() { createdWhenLetGo = len(r.compose.created) } }
 
 	copied, err := r.app.UpdateNow(common.WithProperties(context.Background(), map[string]string{}), false)
 	assert.NilError(t, err)
 	assert.Assert(t, copied == nil)
+	assert.Equal(t, createdWhenLetGo, 1)
 	assert.Equal(t, r.compose.stops, 0)
 	assert.Equal(t, r.checks(), 0)
 	assert.DeepEqual(t, heldTags(r.daemon), []string{})

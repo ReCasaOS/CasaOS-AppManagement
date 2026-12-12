@@ -183,11 +183,23 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 		if ref == "" || !ok {
 			continue
 		}
-		old := ctr.ImageID
 		inspected, err := cli.ImageInspect(ctx, ref)
-		// the same image for its platform is no candidate, whatever its index says (CasaOS#310)
-		if err != nil || inspected.ID == "" || allOn(replicas[name], inspected.ID) || allRunPulled(ctx, cli, replicas[name], next.Services[name]) {
+		// the same image for its platform is no candidate, whatever its index says (CasaOS#310).
+		// Unpinned, compose labels with the box's platform but creates for the project's
+		// DOCKER_DEFAULT_PLATFORM: the label then says nothing of what it would create.
+		service := next.Services[name]
+		labelsWhatItCreates := service.Platform != "" || next.Environment["DOCKER_DEFAULT_PLATFORM"] == ""
+		if err != nil || inspected.ID == "" || allOn(replicas[name], inspected.ID) ||
+			labelsWhatItCreates && allRunPulled(ctx, cli, replicas[name], service) {
 			continue
+		}
+		// compared with what a replica runs that is not the candidate already
+		old := ctr.ImageID
+		for _, c := range replicas[name] {
+			if c.ImageID != inspected.ID {
+				old = c.ImageID
+				break
+			}
 		}
 
 		if !published {

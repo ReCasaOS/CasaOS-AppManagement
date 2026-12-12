@@ -101,7 +101,12 @@ func TestGateComparesWhenAReplicaRunsAnotherImage(t *testing.T) {
 		"a `compose run` leftover on it":       {labelled("sha256:0ld0"), oneoffOnCandidate},
 	} {
 		t.Run(name, func(t *testing.T) {
-			calls := theGate(t, true, worse)
+			calls := theGate(t, true, func(ctx context.Context, current, candidate string) (string, int, int, []codegen.BlockedFinding, error) {
+				if current == candidate {
+					return "", 0, 0, nil, errors.New("an image compared with itself")
+				}
+				return worse(ctx, current, candidate)
+			})
 			d := gateDaemon(map[string]string{"app:1": "sha256:e490f"}, containers...)
 			d.manifests = map[string][]image.ManifestSummary{"app:1": {
 				{ID: "sha256:4c66", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}},
@@ -109,7 +114,7 @@ func TestGateComparesWhenAReplicaRunsAnotherImage(t *testing.T) {
 			app := gateApp(map[string]string{"app": "app:1"})
 
 			assert.ErrorContains(t, checkCandidates(context.Background(), d, app, app), "more critical")
-			assert.Equal(t, len(*calls), 1)
+			assert.DeepEqual(t, *calls, []gateCall{{"sha256:388ac", "sha256:e490f"}})
 		})
 	}
 }
@@ -138,6 +143,12 @@ func TestGateSkipsAnIndexThatMovedForAnotherPlatformOnly(t *testing.T) {
 	repinned.Services["app"] = service
 	assert.ErrorContains(t, checkCandidates(context.Background(), d, app, repinned), "more critical")
 	assert.Equal(t, len(*calls), 1)
+
+	// the project asks docker for another platform: compose labels with the box's, creates that one
+	elsewhere := gateApp(map[string]string{"app": "app:1"})
+	elsewhere.Environment = types.Mapping{"DOCKER_DEFAULT_PLATFORM": "linux/riscv64"}
+	assert.ErrorContains(t, checkCandidates(context.Background(), d, app, elsewhere), "more critical")
+	assert.Equal(t, len(*calls), 2)
 	*calls = nil
 
 	// the index holds another image first for this platform: compose takes that one

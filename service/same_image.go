@@ -191,6 +191,10 @@ func composeImageDigest(inspected client.ImageInspectResult, platform string) (d
 	return inspected.ID, platform == ""
 }
 
+// holdPulls keeps app-management's pulls off the tags while a decision taken on them stands. A
+// variable so a test can see when it is let go.
+var holdPulls = docker.HoldPulls
+
 // allOn says every container runs the image id. None says no.
 func allOn(containers []container.Summary, id string) bool {
 	for _, c := range containers {
