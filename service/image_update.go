@@ -396,10 +396,15 @@ func runningDigests(ctx context.Context, cli dockerDaemon, containers []types.Co
 	seen := map[string]struct{}{}
 
 	for _, c := range containers {
-		if _, ok := seen[c.ImageID]; c.ImageID == "" || ok {
+		// replicas on one index can run two of its manifests (CasaOS#310): each is asked
+		key := c.ImageID
+		if m := c.ImageManifestDescriptor; m != nil {
+			key += " " + m.Digest.String()
+		}
+		if _, ok := seen[key]; c.ImageID == "" || ok {
 			continue
 		}
-		seen[c.ImageID] = struct{}{}
+		seen[key] = struct{}{}
 
 		local, _, err := cli.ImageInspectWithRaw(ctx, c.ImageID)
 		if err != nil {

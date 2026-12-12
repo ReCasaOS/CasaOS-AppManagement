@@ -374,11 +374,20 @@ func listBeforeUpdateCopies() ([]string, error) {
 // releaseOrphanBeforeUpdateImages removes the tags of every app's repository that no complete
 // copy of an installed app holds. Never forced: an image a container or another tag uses stays.
 func releaseOrphanBeforeUpdateImages(ctx context.Context, cli imageTagger, installed []string) {
-	held := map[string]bool{} // "<repo>:" + "-<stamp>"
+	held := map[string]bool{}   // "<repo>:" + "-<stamp>"
+	needed := map[string]bool{} // "<repo>:" + the ID of an image a copy holds
 	for _, app := range installed {
 		if m, _ := readBeforeUpdateCopy(app); m != nil {
 			held[beforeUpdateRepo(app)+":"+"-"+notInATag.ReplaceAllString(m.Stamp, "-")] = true
+			for _, id := range m.Images {
+				needed[beforeUpdateRepo(app)+":"+id] = true
+			}
 		}
+	}
+	holds := func(tag string) bool {
+		repo, name, ok := strings.Cut(tag, ":")
+		i := strings.LastIndex(name, "-")
+		return ok && i >= 0 && held[repo+":"+name[i:]]
 	}
 
 	listed, err := cli.ImageList(ctx, client.ImageListOptions{Filters: make(client.Filters).Add("reference", beforeUpdateRepoRoot+"*")})
@@ -388,12 +397,15 @@ func releaseOrphanBeforeUpdateImages(ctx context.Context, cli imageTagger, insta
 	}
 	for _, img := range listed.Items {
 		for _, tag := range img.RepoTags {
-			repo, name, ok := strings.Cut(tag, ":")
-			if !ok || !strings.HasPrefix(repo, beforeUpdateRepoRoot) {
+			repo, _, ok := strings.Cut(tag, ":")
+			if !ok || !strings.HasPrefix(repo, beforeUpdateRepoRoot) || holds(tag) {
 				continue
 			}
-			i := strings.LastIndex(name, "-")
-			if i >= 0 && held[repo+":"+name[i:]] {
+			// an image a copy needs keeps its older names until one of the copy's names it:
+			// holding the copy's images may have failed
+			if needed[repo+":"+img.ID] && !slices.ContainsFunc(img.RepoTags, func(t string) bool {
+				return strings.HasPrefix(t, repo+":") && holds(t)
+			}) {
 				continue
 			}
 			if _, err := cli.ImageRemove(ctx, tag, client.ImageRemoveOptions{}); err != nil {

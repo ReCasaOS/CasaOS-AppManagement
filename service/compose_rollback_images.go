@@ -202,17 +202,14 @@ var beforeUpdateTagsMu sync.Mutex
 // releaseStaleBeforeUpdateImages removes every tag of the app's repository that holds the
 // images of no copy kept: the previous copy's, and any a release could not take before -- Docker
 // keeps the last name of an image a container uses (CasaOS#310). The kept copies are those of
-// every app whose name gives the same repository. Copies that cannot be listed: only the
-// previous copy's tags go, as before.
-func releaseStaleBeforeUpdateImages(ctx context.Context, cli imageTagger, app, previous string) error {
+// every app whose name gives the same repository. Copies that cannot be listed: no tag goes, as
+// any may name an image a copy needs; a later release takes them.
+func releaseStaleBeforeUpdateImages(ctx context.Context, cli imageTagger, app string) error {
 	beforeUpdateTagsMu.Lock()
 	defer beforeUpdateTagsMu.Unlock()
 	kept, needed, err := keptCopies(app)
 	if err != nil {
-		if previous == "" {
-			return err
-		}
-		return errors.Join(err, releaseBeforeUpdateImages(ctx, cli, app, previous))
+		return err
 	}
 	keeps := func(tag string) bool {
 		for stamp := range kept {

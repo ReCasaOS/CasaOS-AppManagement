@@ -89,9 +89,16 @@ func TestGateComparesWhenAReplicaRunsAnotherImage(t *testing.T) {
 	}
 	oneoff := labelled("sha256:4c66")
 	oneoff.Labels[api.OneoffLabel] = "True"
+	onCandidate := labelled("sha256:4c66")
+	onCandidate.ImageID = "sha256:e490f"
+	oneoffOnCandidate := labelled("sha256:4c66")
+	oneoffOnCandidate.ImageID = "sha256:e490f"
+	oneoffOnCandidate.Labels[api.OneoffLabel] = "True"
 	for name, containers := range map[string][]container.Summary{
 		"a replica on an older image":          {labelled("sha256:0ld0"), labelled("sha256:4c66")},
 		"a `compose run` leftover listed last": {labelled("sha256:0ld0"), oneoff},
+		"a replica already on the candidate":   {labelled("sha256:0ld0"), onCandidate},
+		"a `compose run` leftover on it":       {labelled("sha256:0ld0"), oneoffOnCandidate},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := theGate(t, true, worse)

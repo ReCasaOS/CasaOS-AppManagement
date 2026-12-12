@@ -127,8 +127,6 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 		return nil, err
 	}
 
-	previous, _ := readBeforeUpdateCopy(a.Name)
-
 	// before the stop: a power cut from here brings back the files before the update
 	paths := make([]string, 0, len(before))
 	for p := range before {
@@ -161,11 +159,7 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 	// the previous copy's tags go only now the new one is complete, and after its own: an image
 	// the app still runs keeps a name, and Docker untags it instead of refusing (CasaOS#310). A
 	// drop first released what it could already; what it could not goes now.
-	stamp := ""
-	if previous != nil {
-		stamp = previous.Stamp
-	}
-	if err := releaseStaleBeforeUpdateImages(ctx, cli, a.Name, stamp); err != nil {
+	if err := releaseStaleBeforeUpdateImages(ctx, cli, a.Name); err != nil {
 		logger.Error("failed to release the image tags of the previous copy", zap.Error(err), zap.String("app", a.Name))
 	}
 

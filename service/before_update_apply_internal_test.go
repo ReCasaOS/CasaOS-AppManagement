@@ -204,13 +204,32 @@ func TestTheTagsOfAnImageAKeptCopyNeedsStayUntilItHasItsOwn(t *testing.T) {
 
 	r.daemon.tagErr = errors.New("no space left on device")
 	assert.Assert(t, holdBeforeUpdateImages(ctx, r.daemon, "web", held, taken.Stamp) != nil)
-	assert.NilError(t, releaseStaleBeforeUpdateImages(ctx, r.daemon, "web", previous.Stamp))
+	assert.NilError(t, releaseStaleBeforeUpdateImages(ctx, r.daemon, "web"))
+	assert.DeepEqual(t, heldTags(r.daemon), []string{"recasaos-before-update/web:app-" + previous.Stamp})
+	// nor at the next start
+	releaseOrphanBeforeUpdateImages(ctx, r.daemon, []string{"web"})
 	assert.DeepEqual(t, heldTags(r.daemon), []string{"recasaos-before-update/web:app-" + previous.Stamp})
 
 	r.daemon.tagErr = nil
 	assert.NilError(t, holdBeforeUpdateImages(ctx, r.daemon, "web", held, taken.Stamp))
-	assert.NilError(t, releaseStaleBeforeUpdateImages(ctx, r.daemon, "web", previous.Stamp))
+	releaseOrphanBeforeUpdateImages(ctx, r.daemon, []string{"web"})
 	assert.DeepEqual(t, heldTags(r.daemon), []string{"recasaos-before-update/web:app-" + taken.Stamp})
+}
+
+// Copies that cannot be read: no tag goes, as any may name an image a copy needs.
+func TestNoTagGoesWhileTheCopiesCannotBeRead(t *testing.T) {
+	r := newCopyRig(t)
+	ctx := context.Background()
+	assert.NilError(t, holdBeforeUpdateImages(ctx, r.daemon, "web", map[string]string{"app": "sha256:x"}, "a stamp no copy holds"))
+	assert.NilError(t, os.MkdirAll(BeforeUpdateRoot, 0o700))
+	link := BeforeUpdateRoot + "-link"
+	assert.NilError(t, os.Symlink(BeforeUpdateRoot, link))
+	was := BeforeUpdateRoot
+	t.Cleanup(func() { BeforeUpdateRoot = was })
+	BeforeUpdateRoot = link
+
+	assert.Assert(t, releaseStaleBeforeUpdateImages(ctx, r.daemon, "web") != nil)
+	assert.Equal(t, len(heldTags(r.daemon)), 1)
 }
 
 // Another app whose name gives the same repository keeps its copy's tags.
@@ -259,7 +278,7 @@ func TestAReleaseWaitsForACopyPutBack(t *testing.T) {
 
 	released := make(chan error, 1)
 	commitStagedSum = func(func() error) error {
-		go func() { released <- releaseStaleBeforeUpdateImages(ctx, r.daemon, "web", "") }()
+		go func() { released <- releaseStaleBeforeUpdateImages(ctx, r.daemon, "web") }()
 		select { // it may not end while the swap is under way
 		case err := <-released:
 			released <- err
@@ -371,6 +390,7 @@ func TestAnUpdateThatMayBuildOrRenetworkStillCopies(t *testing.T) {
 			running: same("      - type: image\n        source: app:latest\n        target: /img\n"),
 			next:    same("      - type: image\n        source: app:latest\n        target: /img\n"),
 		},
+		"another number of replicas": {running: same("    scale: 2\n"), next: same("    scale: 2\n")},
 		"a container off a network of its service": {running: same(""), next: same(""), meanwhile: func(_ *testing.T, r copyRig) {
 			r.daemon.containers[0].NetworkSettings = nil
 		}},

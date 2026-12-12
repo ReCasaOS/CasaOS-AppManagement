@@ -11,6 +11,7 @@ import (
 	"github.com/docker/compose/v5/pkg/api"
 	dockertypes "github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"gotest.tools/v3/assert"
 )
@@ -140,6 +141,33 @@ func TestAnIndexPushedAgainForAnotherPlatformIsNoUpdate(t *testing.T) {
 	updatable, reason = verdict(context.Background(), cli, app, containers, published)
 	assert.Assert(t, !updatable)
 	assert.Equal(t, reason, "redis:latest: its registry did not say what it publishes for linux/amd64")
+}
+
+// Two replicas on one index can run two of its manifests; the one whose manifest moved makes
+// the update, whichever is listed first.
+func TestEachReplicasManifestIsAsked(t *testing.T) {
+	app := appWith(map[string]string{"redis": "redis:latest"})
+	amd64 := ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	riscv := ocispec.Platform{OS: "linux", Architecture: "riscv64"}
+	on := func(id, manifest string, platform ocispec.Platform) dockertypes.Container {
+		c := containerOf("redis", "sha256:388ac71aef24")
+		c.ID = id
+		c.ImageManifestDescriptor = &ocispec.Descriptor{Digest: digest.Digest(manifest), Platform: &platform}
+		return c
+	}
+	cli := fakeDaemon{repoDigests: map[string][]string{"sha256:388ac71aef24": {"redis@sha256:388ac71aef24"}}}
+	containers := map[string][]dockertypes.Container{"redis": {
+		on("a", "sha256:4c66dca3c1a2", amd64), on("b", "sha256:5d77riscv", riscv),
+	}}
+	stubPlatformManifests(t, map[string]string{
+		"sha256:e490f9a6ba33 linux/amd64":   "sha256:4c66dca3c1a2",
+		"sha256:e490f9a6ba33 linux/riscv64": "sha256:6e88riscv",
+	})
+
+	updatable, reason := verdict(context.Background(), cli, app, containers,
+		map[string]registryDigest{"redis:latest": {digest: "sha256:e490f9a6ba33"}})
+	assert.Equal(t, reason, "")
+	assert.Assert(t, updatable)
 }
 
 // A container the daemon recorded no manifest for -- an older engine, the legacy image store --

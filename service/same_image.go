@@ -191,6 +191,17 @@ func composeImageDigest(inspected client.ImageInspectResult, platform string) (d
 	return inspected.ID, platform == ""
 }
 
+// allOn says every container runs the image id. None says no.
+func allOn(containers []container.Summary, id string) bool {
+	for _, c := range containers {
+		if c.ImageID != id {
+			return false
+		}
+	}
+
+	return len(containers) > 0
+}
+
 // allRunPulled says every container of a service runs what its tag holds now (runsPulled). None
 // says no.
 func allRunPulled(ctx context.Context, cli imageTagger, containers []container.Summary, service types.ServiceConfig) bool {
@@ -231,6 +242,10 @@ func bringsNoNewImage(ctx context.Context, cli imageTagger, running, next *Compo
 	for name, service := range next.Services {
 		// a service built on this box may be built anew as it comes up: its tag does not tell yet
 		if _, ok := running.Services[name]; !ok || service.Image == "" || service.Build != nil || len(containers[name]) == 0 {
+			return false
+		}
+		// compose removes or adds replicas to the count asked
+		if len(containers[name]) != service.GetScale() {
 			return false
 		}
 		// compose pulls again as it creates, or recreates for an image a volume holds

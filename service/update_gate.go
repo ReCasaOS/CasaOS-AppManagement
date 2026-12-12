@@ -149,11 +149,16 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+running.Name),
 	}); err == nil {
 		for _, c := range listed.Items {
-			if service := c.Labels[api.ServiceLabel]; service != "" && c.ImageID != "" {
+			service := c.Labels[api.ServiceLabel]
+			if service == "" || c.ImageID == "" {
+				continue
+			}
+			// what the service runs: a replica, a `compose run` leftover only when there is none
+			if c.Labels[api.OneoffLabel] != "True" {
+				replicas[service] = append(replicas[service], c)
 				current[service] = c
-				if c.Labels[api.OneoffLabel] != "True" {
-					replicas[service] = append(replicas[service], c)
-				}
+			} else if _, ok := current[service]; !ok {
+				current[service] = c
 			}
 		}
 	}
@@ -181,7 +186,7 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 		old := ctr.ImageID
 		inspected, err := cli.ImageInspect(ctx, ref)
 		// the same image for its platform is no candidate, whatever its index says (CasaOS#310)
-		if err != nil || inspected.ID == "" || inspected.ID == old || allRunPulled(ctx, cli, replicas[name], next.Services[name]) {
+		if err != nil || inspected.ID == "" || allOn(replicas[name], inspected.ID) || allRunPulled(ctx, cli, replicas[name], next.Services[name]) {
 			continue
 		}
 
