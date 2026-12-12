@@ -538,17 +538,22 @@ func leftoverVolumes(usage dockertypes.DiskUsage, protection cleanupProtection, 
 	return out
 }
 
-// buildCacheSize is what a prune of the build cache would free: the records no build uses
-// right now. A shared record is counted once by the daemon, so this is not exact.
-func buildCacheSize(records []*build.CacheRecord) int64 {
-	var total int64
+// buildCacheSize is what a prune of the build cache deletes: the records no build uses
+// right now, shared ones too, as the daemon's prune report counts them. shared is the
+// part images share: it is deleted from the cache, but what an image holds stays on the
+// disk (CasaOS#314: 4.99 GB of cache, all shared, was shown as 24.58 KB).
+func buildCacheSize(records []*build.CacheRecord) (total, shared int64) {
 	for _, record := range records {
-		if record != nil && !record.InUse && !record.Shared {
-			total += record.Size
+		if record == nil || record.InUse {
+			continue
+		}
+		total += record.Size
+		if record.Shared {
+			shared += record.Size
 		}
 	}
 
-	return total
+	return total, shared
 }
 
 // cleanupDaemon is what the cleanup needs of the daemon. An interface, so a test can read
@@ -594,7 +599,7 @@ func leftovers(ctx context.Context, cli cleanupDaemon, holding bool, kinds ...do
 	}
 	if slices.Contains(kinds, dockertypes.ImageObject) {
 		// before anything is offered, and an error here offers nothing: a list that cannot be
-		// read is not an empty one. An entry is dropped from the file only when the box is quiet.
+		// read is not an empty one. The file is never rewritten for an image that is missing.
 		if kept, err = readKeptImages(ctx, cli, usage.Images, inventoryAt); err != nil {
 			return usage, nil, nil, nil, held, err
 		}
@@ -637,13 +642,15 @@ func dockerCleanup(ctx context.Context, cli cleanupDaemon) (*codegen.DockerClean
 		return nil, err
 	}
 
+	cache, shared := buildCacheSize(usage.BuildCache)
 	report := &codegen.DockerCleanup{
-		BuildCache: buildCacheSize(usage.BuildCache),
-		Images:     images,
-		Volumes:    volumes,
-		Orphans:    []string{},
-		Held:       held.Reason,
-		Kept:       kept,
+		BuildCache:       cache,
+		BuildCacheShared: &shared,
+		Images:           images,
+		Volumes:          volumes,
+		Orphans:          []string{},
+		Held:             held.Reason,
+		Kept:             kept,
 	}
 	// Listed even when an app cannot be read: the folder of an app that is gone is the
 	// usual reason, and removing it is the way out. Not while something runs: an install
@@ -667,7 +674,8 @@ func dockerCleanup(ctx context.Context, cli cleanupDaemon) (*codegen.DockerClean
 	return report, nil
 }
 
-// PruneBuildCache deletes the build cache no build uses and reports what the daemon freed.
+// PruneBuildCache deletes the build cache no build uses and reports what the daemon says
+// it freed: the shared records are in that figure, so the disk can get back less.
 func PruneBuildCache(ctx context.Context) (int64, error) {
 	cli, err := newCleanupDaemon()
 	if err != nil {

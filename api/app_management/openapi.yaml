@@ -7015,7 +7015,18 @@ components:
       required: [build_cache, images, volumes, orphans, held, kept]
       properties:
         build_cache:
-          description: Bytes of build cache no build uses.
+          description: |-
+            Bytes of build cache no build uses: what a cleanup of the build cache
+            deletes, counted as the daemon counts it. The disk can get back less:
+            see build_cache_shared.
+          type: integer
+          format: int64
+        build_cache_shared:
+          description: |-
+            Bytes of build_cache that images share. A cleanup deletes them from the
+            cache, but what an image holds stays on the disk while the image does, so
+            build_cache is then the most a cleanup frees. Absent from a box older
+            than this field.
           type: integer
           format: int64
         images:
