@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"gotest.tools/v3/assert"
@@ -363,6 +365,22 @@ func TestAnImageWithOneNameIsRemovedByItsIdAndOneWithSeveralByItsNames(t *testin
 
 	assert.DeepEqual(t, result.Removed, []string{"solo", "old"})
 	assert.DeepEqual(t, daemon.images, []string{"solo", "jf:old", "linuxserver/jellyfin:10.8"})
+}
+
+// An image with one name that another repository's digest also references is refused by id: its
+// name goes by itself, and the image stays under that reference, as it did before removal by id.
+func TestAnImageWithOneNameAndAnotherReferenceLosesItsNameOnly(t *testing.T) {
+	daemon := weeklyBox(t)
+	daemon.usage.Images = append(daemon.usage.Images, &image.Summary{ID: "solo", RepoTags: []string{"solo:1"}})
+	daemon.refuse = map[string]error{"solo": fmt.Errorf("conflict: must be forced: %w", cerrdefs.ErrConflict)}
+	daemon.lingers = map[string]bool{"solo:1": true}
+
+	result, err := removeLeftoverImages(context.Background(), daemon, []string{"solo"})
+	assert.NilError(t, err)
+
+	assert.Equal(t, len(result.Removed), 0)
+	assert.Assert(t, result.Refused["solo"] != "")
+	assert.DeepEqual(t, daemon.images, []string{"solo:1"})
 }
 
 // blocksRemoval holds the first removal until it is let go.

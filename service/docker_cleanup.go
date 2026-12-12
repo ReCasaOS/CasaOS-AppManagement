@@ -783,15 +783,18 @@ func removeLeftoverImage(ctx context.Context, cli cleanupDaemon, img codegen.Cle
 	// by id unless forced, and nothing here forces: it goes by each of its names. The last
 	// name takes the image with it, which the daemon says with a Deleted line; without one
 	// the image is still there, under a name this did not know.
+	// A reference of another repository (a digest) can still keep it from going by id: its name
+	// then goes by itself, and the image stays under that reference, as it did before.
 	refs := img.Tags
-	if len(refs) == 1 {
-		refs = []string{img.Id}
+	byID := len(refs) == 1
+	if byID {
+		refs = []string{img.Id, img.Tags[0]}
 	}
 	deleted, untagged := false, 0
 	var failed error
 	removing, done := removalContext(ctx)
 	defer done()
-	for _, tag := range refs {
+	for at, tag := range refs {
 		// a name is read by the daemon when it deletes: one that moved to another image since
 		// the list was made would delete that one, which nothing here has looked at.
 		// shortcut: for an image with several names the daemon has no removal by identity, so a
@@ -815,12 +818,19 @@ func removeLeftoverImage(ctx context.Context, cli cleanupDaemon, img codegen.Cle
 		}
 		answers, err := cli.ImageRemove(removing, tag, image.RemoveOptions{})
 		if err != nil {
+			if byID && at == 0 && cerrdefs.IsConflict(err) {
+				continue
+			}
 			failed = err
 			break
 		}
 		untagged++
 		for _, answer := range answers {
 			deleted = deleted || answer.Deleted != ""
+		}
+		if byID && at == 0 {
+			// by id the image went with its one name
+			break
 		}
 	}
 	switch {
