@@ -595,7 +595,7 @@ func leftovers(ctx context.Context, cli cleanupDaemon, holding bool, kinds ...do
 	if slices.Contains(kinds, dockertypes.ImageObject) {
 		// before anything is offered, and an error here offers nothing: a list that cannot be
 		// read is not an empty one. An entry is dropped from the file only when the box is quiet.
-		if kept, err = readKeptImages(usage.Images, inventoryAt, busy == ""); err != nil {
+		if kept, err = readKeptImages(ctx, cli, usage.Images, inventoryAt, busy == ""); err != nil {
 			return usage, nil, nil, nil, held, err
 		}
 	}
@@ -754,14 +754,25 @@ func removeLeftoverImages(ctx context.Context, cli cleanupDaemon, ids []string) 
 // came first is read by the removal. Held for one image at a time, never across a list.
 var imageRemoval sync.Mutex
 
+// removalContext lets a removal outlive the request that asked for it: the daemon finishes it
+// whether or not the client waits, and imageRemoval must be held until it has.
+// shortcut: five minutes at most for one image, longer on a store slower than that.
+func removalContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+}
+
 // removeLeftoverImage deletes one image and says why it stays, or nothing when it is gone.
 func removeLeftoverImage(ctx context.Context, cli cleanupDaemon, img codegen.CleanupImage) string {
 	imageRemoval.Lock()
 	defer imageRemoval.Unlock()
 
 	// kept since the list was read: the owner's word is the last one
-	if why := keptNow(img.Id); why != "" {
-		return why
+	isKept, readErr := keptNow(img.Id)
+	if readErr != nil {
+		return "the kept images cannot be read: " + readErr.Error()
+	}
+	if isKept {
+		return keptRefusal
 	}
 	// the daemon refuses the last name of an image a container uses, not the others
 	if why := heldNow(ctx, cli, func(h containerHolds) bool { return h.holdsImage(img.Id) }); why != "" {
@@ -773,6 +784,8 @@ func removeLeftoverImage(ctx context.Context, cli cleanupDaemon, img codegen.Cle
 	// there, under a name this did not know.
 	deleted, untagged := false, 0
 	var failed error
+	removing, done := removalContext(ctx)
+	defer done()
 	for _, tag := range img.Tags {
 		// a name is read by the daemon when it deletes: one that moved to another image since
 		// the list was made would delete that one, which nothing here has looked at
@@ -787,7 +800,7 @@ func removeLeftoverImage(ctx context.Context, cli cleanupDaemon, img codegen.Cle
 			failed = err
 			break
 		}
-		answers, err := cli.ImageRemove(ctx, tag, image.RemoveOptions{})
+		answers, err := cli.ImageRemove(removing, tag, image.RemoveOptions{})
 		if err != nil {
 			failed = err
 			break

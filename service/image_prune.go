@@ -135,8 +135,13 @@ func pruneOldVersion(ctx context.Context, cli cleanupDaemon, img image.Summary) 
 	imageRemoval.Lock()
 	defer imageRemoval.Unlock()
 
-	if why := keptNow(img.ID); why != "" {
-		logger.Info("cleanup: an old app version stays", zap.String("image", img.ID), zap.String("why", why))
+	isKept, err := keptNow(img.ID)
+	if err != nil {
+		// a list that cannot be read stops the pass, as the other reads of it do
+		return false, err
+	}
+	if isKept {
+		logger.Info("cleanup: an old app version stays, the owner keeps it", zap.String("image", img.ID))
 		return false, nil
 	}
 	// a container made since the list holds it
@@ -150,7 +155,9 @@ func pruneOldVersion(ctx context.Context, cli cleanupDaemon, img image.Summary) 
 	}
 	// by id and not forced: an image a container holds, or one two repositories
 	// name, is refused by the daemon and stays
-	if _, err := cli.ImageRemove(ctx, img.ID, image.RemoveOptions{}); err != nil {
+	removing, done := removalContext(ctx)
+	defer done()
+	if _, err := cli.ImageRemove(removing, img.ID, image.RemoveOptions{}); err != nil {
 		logger.Info("cleanup: an old app version stays", zap.String("image", img.ID), zap.Error(err))
 		return false, nil
 	}

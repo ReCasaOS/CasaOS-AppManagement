@@ -97,12 +97,42 @@ func TestAnEntryWhoseImageIsGoneIsDroppedWhenTheListIsRead(t *testing.T) {
 
 	// "old" is removed by hand
 	daemon.usage.Images = daemon.usage.Images[:1]
-	kept, err := readKeptImages(daemon.usage.Images, time.Now().Add(time.Second), true)
+	kept, err := readKeptImages(context.Background(), daemon, daemon.usage.Images, time.Now().Add(time.Second), true)
 	assert.NilError(t, err)
 
 	assert.Equal(t, len(kept), 1)
 	assert.Equal(t, kept[0].Id, "app")
 	assert.DeepEqual(t, keptIn(t), []string{"app"})
+}
+
+// The daemon's list of images leaves out some that exist (the parents of a build, the
+// intermediates of the classic builder): an entry missing from it is asked of the daemon, and
+// goes only when the daemon says it has no such image.
+func TestAnImageTheListLeavesOutButTheDaemonHoldsStaysKept(t *testing.T) {
+	daemon := weeklyBox(t)
+	assert.NilError(t, keepImage(context.Background(), daemon, "old"))
+
+	daemon.usage.Images = daemon.usage.Images[:1]
+	daemon.refs = map[string]string{"old": "old"}
+	kept, err := readKeptImages(context.Background(), daemon, daemon.usage.Images, time.Now().Add(time.Second), true)
+	assert.NilError(t, err)
+
+	assert.Equal(t, len(kept), 1)
+	assert.DeepEqual(t, keptIn(t), []string{"old"})
+}
+
+// A daemon that cannot answer proves nothing: the entry stays, in the report and in the file.
+func TestAnImageTheDaemonCannotBeAskedAboutStaysKept(t *testing.T) {
+	daemon := weeklyBox(t)
+	assert.NilError(t, keepImage(context.Background(), daemon, "old"))
+
+	daemon.usage.Images = daemon.usage.Images[:1]
+	daemon.inspectErr = errors.New("the daemon is busy")
+	kept, err := readKeptImages(context.Background(), daemon, daemon.usage.Images, time.Now().Add(time.Second), true)
+	assert.NilError(t, err)
+
+	assert.Equal(t, len(kept), 1)
+	assert.DeepEqual(t, keptIn(t), []string{"old"})
 }
 
 // While something runs on the box (a restore, a move of the data of Docker), what the daemon
@@ -287,7 +317,7 @@ func TestAnEntryKeptAfterTheInventoryIsNotDropped(t *testing.T) {
 	inventoryAt := time.Now().Add(-time.Minute)
 	assert.NilError(t, keepImage(context.Background(), daemon, "old"))
 
-	kept, err := readKeptImages(nil, inventoryAt, true)
+	kept, err := readKeptImages(context.Background(), daemon, nil, inventoryAt, true)
 	assert.NilError(t, err)
 
 	assert.Equal(t, len(kept), 1)
@@ -347,6 +377,49 @@ func TestAKeepWaitsForTheRemovalOfAnImageUnderWay(t *testing.T) {
 	result := <-removed
 	assert.DeepEqual(t, result.Removed, []string{"old"})
 	assert.Check(t, <-kept)
+}
+
+// seesCancel records whether the context of each removal was canceled.
+type seesCancel struct {
+	*fakeCleanupDaemon
+	canceled []bool
+}
+
+func (d *seesCancel) ImageRemove(ctx context.Context, ref string, options image.RemoveOptions) ([]image.DeleteResponse, error) {
+	d.canceled = append(d.canceled, ctx.Err() != nil)
+
+	return d.fakeCleanupDaemon.ImageRemove(ctx, ref, options)
+}
+
+// The daemon finishes a removal whether or not the client waits, and the lock is held until it
+// has: a request that goes away cannot let a keep in while the image is still being deleted.
+func TestARemovalIsNotStoppedByARequestThatLeaves(t *testing.T) {
+	daemon := &seesCancel{fakeCleanupDaemon: weeklyBox(t)}
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+
+	result, err := removeLeftoverImages(gone, daemon, []string{"old"})
+	assert.NilError(t, err)
+	assert.DeepEqual(t, result.Removed, []string{"old"})
+	freed, err := pruneOldVersion(gone, daemon, image.Summary{ID: "left"})
+	assert.NilError(t, err)
+	assert.Assert(t, freed)
+
+	// the two names of "old", then the old version
+	assert.DeepEqual(t, daemon.canceled, []bool{false, false, false})
+}
+
+// A list that cannot be read stops the pass with its error: it is not an image kept, nor a
+// reason to go on to the next one.
+func TestAnOldVersionIsNotPrunedOnAListThatCannotBeRead(t *testing.T) {
+	daemon := weeklyBox(t)
+	assert.NilError(t, os.WriteFile(CleanupStatePath, []byte("{not json"), 0o600))
+
+	freed, err := pruneOldVersion(context.Background(), daemon, image.Summary{ID: "left"})
+
+	assert.Assert(t, err != nil)
+	assert.Assert(t, !freed)
+	assert.Equal(t, len(daemon.images), 0)
 }
 
 // keepsDuringPrune keeps the next old version while the first is being removed, as the owner

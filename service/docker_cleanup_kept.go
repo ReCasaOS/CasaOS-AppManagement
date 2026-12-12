@@ -37,11 +37,13 @@ func keptSet(kept []codegen.KeptImage) map[string]struct{} {
 // readKeptImages is the kept list against the images the daemon holds now: an entry whose
 // image is gone is left out of what is returned, and the file follows when persist is true.
 // images must be the whole list of the daemon's images, taken at asOf, or every entry would
-// be taken for gone: one kept after asOf is not judged by it. persist is false while an
+// be taken for gone: one kept after asOf is not judged by it. The list of images is not proof
+// of an image being gone, though: an entry missing from it is asked of the daemon by its id, and
+// goes only when the daemon says it has no such image. persist is false while an
 // operation runs on the box (a restore, a move of the data of Docker), when what the daemon
 // lists is not to be trusted with a write. An unreadable file is an error, never an empty
 // list: nothing is offered for deletion on a list that could not be read.
-func readKeptImages(images []*image.Summary, asOf time.Time, persist bool) ([]codegen.KeptImage, error) {
+func readKeptImages(ctx context.Context, cli cleanupDaemon, images []*image.Summary, asOf time.Time, persist bool) ([]codegen.KeptImage, error) {
 	cleanupStateLock.Lock()
 	defer cleanupStateLock.Unlock()
 
@@ -57,7 +59,7 @@ func readKeptImages(images []*image.Summary, asOf time.Time, persist bool) ([]co
 	}
 	kept := []codegen.KeptImage{}
 	for _, k := range state.Kept {
-		if _, there := held[k.Id]; there || !k.KeptAt.Before(asOf) {
+		if _, there := held[k.Id]; there || !k.KeptAt.Before(asOf) || !imageIsGone(ctx, cli, k.Id) {
 			kept = append(kept, k)
 		}
 	}
@@ -70,6 +72,15 @@ func readKeptImages(images []*image.Summary, asOf time.Time, persist bool) ([]co
 	}
 
 	return kept, nil
+}
+
+// imageIsGone is true only when the daemon says it has no such image. Its list of images
+// leaves out some that exist (the parents of a build, the intermediates of the classic
+// builder under the containerd store), and a daemon that cannot answer proves nothing.
+func imageIsGone(ctx context.Context, cli cleanupDaemon, id string) bool {
+	_, err := cli.ImageInspect(ctx, id)
+
+	return cerrdefs.IsNotFound(err)
 }
 
 // keptIDs reads the kept list without looking at the daemon: for what only has to leave
@@ -87,18 +98,16 @@ func keptIDs() (map[string]struct{}, error) {
 }
 
 // keptNow reads the list again right before a deletion, like heldNow does for the
-// containers: the list the deletion started from can be minutes old. It says why the
-// image must stay, or nothing.
-func keptNow(id string) string {
+// containers: the list the deletion started from can be minutes old. It says whether the
+// image must stay; an error is a list that cannot be read, on which nothing is deleted.
+func keptNow(id string) (bool, error) {
 	kept, err := keptIDs()
 	if err != nil {
-		return "the kept images cannot be read: " + err.Error()
+		return false, err
 	}
-	if _, isKept := kept[id]; isKept {
-		return keptRefusal
-	}
+	_, isKept := kept[id]
 
-	return ""
+	return isKept, nil
 }
 
 // keptRefusal is what a deletion says of an image the owner keeps.
