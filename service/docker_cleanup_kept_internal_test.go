@@ -379,13 +379,16 @@ func TestAKeepWaitsForTheRemovalOfAnImageUnderWay(t *testing.T) {
 	assert.Check(t, <-kept)
 }
 
-// seesCancel records whether the context of each removal was canceled.
-type seesCancel struct {
+// leavesWhenSent is a client that goes away just as its removal reaches the daemon, and records
+// whether the context of each removal was canceled by it.
+type leavesWhenSent struct {
 	*fakeCleanupDaemon
+	leave    context.CancelFunc
 	canceled []bool
 }
 
-func (d *seesCancel) ImageRemove(ctx context.Context, ref string, options image.RemoveOptions) ([]image.DeleteResponse, error) {
+func (d *leavesWhenSent) ImageRemove(ctx context.Context, ref string, options image.RemoveOptions) ([]image.DeleteResponse, error) {
+	d.leave()
 	d.canceled = append(d.canceled, ctx.Err() != nil)
 
 	return d.fakeCleanupDaemon.ImageRemove(ctx, ref, options)
@@ -393,20 +396,40 @@ func (d *seesCancel) ImageRemove(ctx context.Context, ref string, options image.
 
 // The daemon finishes a removal whether or not the client waits, and the lock is held until it
 // has: a request that goes away cannot let a keep in while the image is still being deleted.
-func TestARemovalIsNotStoppedByARequestThatLeaves(t *testing.T) {
-	daemon := &seesCancel{fakeCleanupDaemon: weeklyBox(t)}
+func TestARemovalSentIsNotStoppedByARequestThatLeaves(t *testing.T) {
+	gone, leave := context.WithCancel(context.Background())
+	daemon := &leavesWhenSent{fakeCleanupDaemon: weeklyBox(t), leave: leave}
+
+	result, err := removeLeftoverImages(gone, daemon, []string{"old"})
+	assert.NilError(t, err)
+	// the first name was sent, then the request left: the rest is not sent
+	assert.Equal(t, len(result.Removed), 0)
+	assert.Assert(t, result.Refused["old"] != "")
+	assert.DeepEqual(t, daemon.canceled, []bool{false})
+
+	daemon = &leavesWhenSent{fakeCleanupDaemon: weeklyBox(t)}
+	gone, daemon.leave = context.WithCancel(context.Background())
+	freed, err := pruneOldVersion(gone, daemon, image.Summary{ID: "left"})
+	assert.NilError(t, err)
+	assert.Assert(t, freed)
+	assert.DeepEqual(t, daemon.canceled, []bool{false})
+}
+
+// A request that has gone before anything was sent stops there: nothing is deleted.
+func TestARemovalNotSentYetIsStoppedByARequestThatLeaves(t *testing.T) {
+	daemon := weeklyBox(t)
 	gone, leave := context.WithCancel(context.Background())
 	leave()
 
 	result, err := removeLeftoverImages(gone, daemon, []string{"old"})
 	assert.NilError(t, err)
-	assert.DeepEqual(t, result.Removed, []string{"old"})
+	assert.Equal(t, len(result.Removed), 0)
+	assert.Assert(t, result.Refused["old"] != "")
 	freed, err := pruneOldVersion(gone, daemon, image.Summary{ID: "left"})
-	assert.NilError(t, err)
-	assert.Assert(t, freed)
+	assert.Assert(t, err != nil)
+	assert.Assert(t, !freed)
 
-	// the two names of "old", then the old version
-	assert.DeepEqual(t, daemon.canceled, []bool{false, false, false})
+	assert.Equal(t, len(daemon.images), 0)
 }
 
 // A list that cannot be read stops the pass with its error: it is not an image kept, nor a

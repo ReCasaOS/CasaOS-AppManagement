@@ -155,6 +155,10 @@ func pruneOldVersion(ctx context.Context, cli cleanupDaemon, img image.Summary) 
 	}
 	// by id and not forced: an image a container holds, or one two repositories
 	// name, is refused by the daemon and stays
+	// a request that has gone stops what was not sent yet; one sent is finished (removalContext)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	removing, done := removalContext(ctx)
 	defer done()
 	if _, err := cli.ImageRemove(removing, img.ID, image.RemoveOptions{}); err != nil {

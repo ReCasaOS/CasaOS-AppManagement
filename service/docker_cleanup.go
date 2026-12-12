@@ -788,7 +788,9 @@ func removeLeftoverImage(ctx context.Context, cli cleanupDaemon, img codegen.Cle
 	defer done()
 	for _, tag := range img.Tags {
 		// a name is read by the daemon when it deletes: one that moved to another image since
-		// the list was made would delete that one, which nothing here has looked at
+		// the list was made would delete that one, which nothing here has looked at.
+		// shortcut: the name can still move between this look and the delete, the daemon has
+		// no removal by identity; narrow, and the image it takes is unused and pulled again.
 		current, err := cli.ImageInspect(ctx, tag)
 		if cerrdefs.IsNotFound(err) {
 			continue
@@ -797,6 +799,11 @@ func removeLeftoverImage(ctx context.Context, cli cleanupDaemon, img codegen.Cle
 			err = fmt.Errorf("the name %s is another image's now", tag)
 		}
 		if err != nil {
+			failed = err
+			break
+		}
+		// a request that has gone stops what was not sent yet; one sent is finished (removalContext)
+		if err := ctx.Err(); err != nil {
 			failed = err
 			break
 		}
