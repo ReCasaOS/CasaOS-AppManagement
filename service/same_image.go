@@ -116,37 +116,63 @@ func platformOf(service types.ServiceConfig) *ocispec.Platform {
 	return &p
 }
 
-// runsPulled says a container runs the very image service's tag holds now: the same image, or
-// the manifest the daemon recorded the container was created from (Docker 28 and its containerd
-// image store) among those the tag holds, for the platform compose takes for service. Any doubt
-// says no.
+// runsPulled says compose keeps a container on the image service's tag holds now: the digest
+// compose gives that image for the service (composeImageDigest) is the one it labelled the
+// container with. Any doubt says no.
 func runsPulled(ctx context.Context, cli imageTagger, c container.Summary, service types.ServiceConfig) bool {
-	if c.ImageID == "" {
+	recorded := c.Labels[api.ImageDigestLabel]
+	if recorded == "" {
 		return false
 	}
 	inspected, err := cli.ImageInspect(ctx, service.Image, client.ImageInspectWithManifests(true))
 	if err != nil {
-		// an engine before API 1.48 gives no manifests: the image ID alone says it
+		// an engine before API 1.48 gives no manifests: compose then labels the image ID
 		if inspected, err = cli.ImageInspect(ctx, service.Image); err != nil {
 			return false
 		}
 	}
-	if inspected.ID == c.ImageID {
-		return true
+	digest, ok := composeImageDigest(inspected, service.Platform)
+
+	return ok && digest == recorded
+}
+
+// composeImageDigest is the digest compose v5 labels a container with (com.docker.compose.image)
+// for an image and a service's `platform:`, as its localContentDigest selects it: the FIRST
+// available image manifest for the platform, else a lone available one, else the image ID. ok is
+// false when it cannot be told: a `platform:` unread, or the image not for the pinned platform
+// (compose pulls again).
+func composeImageDigest(inspected client.ImageInspectResult, platform string) (digest string, ok bool) {
+	var matcher platforms.Matcher = platforms.Default()
+	if platform != "" {
+		p, err := platforms.Parse(platform)
+		if err != nil {
+			return "", false
+		}
+		matcher = platforms.NewMatcher(p)
+	}
+	if len(inspected.Manifests) == 0 {
+		return inspected.ID, platform == "" || matcher.Match(ocispec.Platform{
+			OS: inspected.Os, Architecture: inspected.Architecture, Variant: inspected.Variant,
+		})
 	}
 
-	m := c.ImageManifestDescriptor
-	want := platformOf(service)
-	if m == nil || m.Digest == "" || m.Platform == nil || want == nil || !platforms.NewMatcher(*want).Match(*m.Platform) {
-		return false
-	}
-	for _, held := range inspected.Manifests {
-		if held.Kind == image.ManifestKindImage && held.Available && held.ID == m.Digest.String() {
-			return true
+	var available []image.ManifestSummary
+	for _, m := range inspected.Manifests {
+		if m.Kind == image.ManifestKindImage && m.Available {
+			available = append(available, m)
 		}
 	}
+	for _, m := range available {
+		if m.ImageData != nil && matcher.Match(m.ImageData.Platform) {
+			return m.ID, true
+		}
+	}
+	// compose labels these too, but pulls again for a pinned platform they do not satisfy
+	if len(available) == 1 && platform == "" {
+		return available[0].ID, true
+	}
 
-	return false
+	return inspected.ID, platform == ""
 }
 
 // bringsNoNewImage says an update leaves every container of the app as it is: each container

@@ -158,11 +158,14 @@ func takeBeforeUpdateCopy(
 		}
 	}()
 
-	// swap
+	// swap, under the lock the release of stale copy tags takes: it never reads the copies' folder
+	// with this copy half swapped in, or the previous one half put back (CasaOS#310)
+	beforeUpdateTagsMu.Lock()
 	var st unix.Stat_t
 	hadOld := unix.Fstatat(root, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil
 	if hadOld {
 		if err := unix.Renameat(root, name, root, name+".old"); err != nil {
+			beforeUpdateTagsMu.Unlock()
 			return m, err
 		}
 	}
@@ -170,6 +173,7 @@ func takeBeforeUpdateCopy(
 		if hadOld {
 			err = errors.Join(err, unix.Renameat(root, name+".old", root, name))
 		}
+		beforeUpdateTagsMu.Unlock()
 		return m, err
 	}
 	// a stop before this leaves the copy with checksums that are not its own: the sweep puts them in place
@@ -179,8 +183,10 @@ func takeBeforeUpdateCopy(
 		if hadOld {
 			_ = unix.Renameat(root, name+".old", root, name)
 		}
+		beforeUpdateTagsMu.Unlock()
 		return m, fmt.Errorf("%w: %w", errBeforeUpdateSumNotWritten, err)
 	}
+	beforeUpdateTagsMu.Unlock()
 	_ = removeAllAt(root, name+".old")
 
 	return m, nil

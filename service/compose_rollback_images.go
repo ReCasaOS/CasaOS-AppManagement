@@ -193,7 +193,8 @@ func releaseBeforeUpdateImages(ctx context.Context, cli imageTagger, app, stamp 
 }
 
 // beforeUpdateTagsMu keeps the copies of two apps that share a repository of held images from
-// removing each other's new tags between reading which copies are kept and removing the rest.
+// removing each other's tags: a release reads which copies are kept, then removes the rest, while
+// no copy is swapped in or put back, nor tagged.
 var beforeUpdateTagsMu sync.Mutex
 
 // releaseStaleBeforeUpdateImages removes every tag of the app's repository that holds the

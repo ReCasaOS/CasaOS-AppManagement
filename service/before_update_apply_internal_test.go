@@ -220,6 +220,8 @@ func TestAnUpdateThatBringsNoNewImageNeitherStopsNorCopies(t *testing.T) {
 		"nothing moved": func(r copyRig) {
 			createdFrom(r, r.app)
 			r.daemon.tags["app:latest"] = "sha256:old"
+			// what compose labels an image the daemon gives no manifests for: its ID
+			r.daemon.containers[0].Labels[api.ImageDigestLabel] = "sha256:old"
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -246,6 +248,7 @@ func movedForAnotherPlatform(r copyRig) {
 	createdFrom(r, r.app)
 	host := platforms.DefaultSpec()
 	r.daemon.containers[0].ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:amd", Platform: &host}
+	r.daemon.containers[0].Labels[api.ImageDigestLabel] = "sha256:amd"
 	r.daemon.manifests = map[string][]image.ManifestSummary{"app:latest": {
 		{ID: "sha256:att", Kind: image.ManifestKindAttestation, Available: true},
 		{ID: "sha256:riscv", Kind: image.ManifestKindImage, ImageData: &image.ImageProperties{Platform: ocispec.Platform{OS: "linux", Architecture: "riscv64"}}},
@@ -333,25 +336,28 @@ func TestAnUpdateThatMayBuildOrRenetworkStillCopies(t *testing.T) {
 }
 
 // What tells no new image from one: this box's manifest moved, the definition changed, a
-// container runs no manifest the daemon recorded. Each takes the copy as before.
+// container compose did not label with an image digest. Each takes the copy as before.
 func TestAnUpdateThatBringsANewImageStillCopies(t *testing.T) {
 	host := platforms.DefaultSpec()
-	moved := []image.ManifestSummary{{ID: "sha256:amd2", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}}}
-	same := []image.ManifestSummary{{ID: "sha256:amd", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}}}
+	amd := image.ManifestSummary{ID: "sha256:amd", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}}
+	amd2 := image.ManifestSummary{ID: "sha256:amd2", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}}
 	for name, c := range map[string]struct {
-		manifests  []image.ManifestSummary
-		descriptor bool
-		compose    func(copyRig) string
+		manifests []image.ManifestSummary
+		labelled  bool
+		compose   func(copyRig) string
 	}{
-		"this box's image moved":        {moved, true, func(r copyRig) string { return r.oldCompose }},
-		"the definition changed":        {same, true, func(r copyRig) string { return r.newCompose }},
-		"no manifest was recorded":      {same, false, func(r copyRig) string { return r.oldCompose }},
+		"this box's image moved":        {[]image.ManifestSummary{amd2}, true, func(r copyRig) string { return r.oldCompose }},
+		"the definition changed":        {[]image.ManifestSummary{amd}, true, func(r copyRig) string { return r.newCompose }},
+		"no image digest label":         {[]image.ManifestSummary{amd}, false, func(r copyRig) string { return r.oldCompose }},
 		"the daemon gives no manifests": {nil, true, func(r copyRig) string { return r.oldCompose }},
+		// compose takes the first image for the platform, though the index still holds the old one
+		"another image first for this platform": {[]image.ManifestSummary{amd2, amd}, true, func(r copyRig) string { return r.oldCompose }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newCopyRig(t)
 			createdFrom(r, r.app)
-			if c.descriptor {
+			if c.labelled { // Docker 28 records the manifest too
+				r.daemon.containers[0].Labels[api.ImageDigestLabel] = "sha256:amd"
 				r.daemon.containers[0].ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:amd", Platform: &host}
 			}
 			r.daemon.manifests = map[string][]image.ManifestSummary{"app:latest": c.manifests}

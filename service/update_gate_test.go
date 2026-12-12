@@ -16,6 +16,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/external"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/platforms"
+	"github.com/docker/compose/v5/pkg/api"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -84,6 +85,7 @@ func TestGateSkipsAnIndexThatMovedForAnotherPlatformOnly(t *testing.T) {
 	running := aContainer("web", "app", "sha256:388ac")
 	host := platforms.DefaultSpec()
 	running.ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:4c66", Platform: &host}
+	running.Labels[api.ImageDigestLabel] = "sha256:4c66"
 	d := gateDaemon(map[string]string{"app:1": "sha256:e490f"}, running)
 	d.manifests = map[string][]image.ManifestSummary{"app:1": {
 		{ID: "sha256:4c66", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}},
@@ -101,6 +103,16 @@ func TestGateSkipsAnIndexThatMovedForAnotherPlatformOnly(t *testing.T) {
 	assert.ErrorContains(t, checkCandidates(context.Background(), d, app, repinned), "more critical")
 	assert.Equal(t, len(*calls), 1)
 	*calls = nil
+
+	// the index holds another image first for this platform: compose takes that one
+	held := d.manifests["app:1"]
+	d.manifests["app:1"] = append([]image.ManifestSummary{
+		{ID: "sha256:0d0f", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}},
+	}, held...)
+	assert.ErrorContains(t, checkCandidates(context.Background(), d, app, app), "more critical")
+	assert.Equal(t, len(*calls), 1)
+	*calls = nil
+	d.manifests["app:1"] = held
 
 	// this platform's image moved too: scanned
 	d.manifests["app:1"][0].ID = "sha256:0d0e"
