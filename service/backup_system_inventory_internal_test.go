@@ -266,21 +266,22 @@ func TestTheCloudflareTokenStaysOutOfTheBoxBackup(t *testing.T) {
 	assert.Assert(t, systemRestorable("/var/lib/casaos/domains"))
 }
 
-// A split folder that is a link is not followed, as any other link: its target's files never enter the backup.
-func TestASplitFolderThatIsALinkIsNotFollowed(t *testing.T) {
+// A split folder moved to another disk behind a link is listed through it, as backups, gateway and git_apps
+// always were; the token stays out, matched by its path under the data folder.
+func TestADomainsFolderBehindALinkStillLeavesTheTokenOut(t *testing.T) {
 	atTheDefaultDataRoot(t)
 
 	fs := boxFS(map[string][]systemChild{
 		"/var/lib/casaos":         {{Name: "domains", Link: true}},
-		"/var/lib/casaos/domains": {{Name: "domains.json"}},
+		"/var/lib/casaos/domains": {{Name: "domains.json"}, {Name: "dns.json"}},
 	}, nil)
 	entries, err := SystemBackupInventory(fs)
 	assert.NilError(t, err)
 
-	e, ok := entryFor(entries, "/var/lib/casaos/domains")
-	assert.Assert(t, ok && e.Skip == "a symbolic link is not followed", "%+v", e)
-	_, ok = entryFor(entries, "/var/lib/casaos/domains/domains.json")
-	assert.Assert(t, !ok, "the link's target was listed")
+	e, ok := entryFor(entries, "/var/lib/casaos/domains/domains.json")
+	assert.Assert(t, ok && e.Skip == "", "%+v", e)
+	_, ok = entryFor(entries, "/var/lib/casaos/domains/dns.json")
+	assert.Assert(t, !ok, "the token entered the backup through the link")
 }
 
 // The root is a path, not a pattern: a token under a root named with brackets is the one taken out.

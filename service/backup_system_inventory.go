@@ -258,8 +258,7 @@ func SystemBackupInventory(fs systemFS) ([]BackupEntry, error) {
 	}
 	var found []candidate
 	for _, c := range children {
-		// a split folder that is a link is not followed: it stays one entry, skipped as a link
-		if !slices.Contains(systemSplit, c.Name) || c.Link || c.Special {
+		if !slices.Contains(systemSplit, c.Name) {
 			found = append(found, candidate{c.Name, c.Link, c.Special})
 
 			continue
