@@ -133,6 +133,9 @@ func (a *ComposeApp) takeCopyBeforeUpdate(
 		paths = append(paths, p)
 	}
 	a.noteInterrupted(interruptedNote{Phase: notePhaseCopy, Files: before, Images: images, Sums: sumsOnDisk(paths)})
+	// Before the stop: a dashboard reached through this app hears nothing more until it is back,
+	// and the card read "Unpacking the image" through the stop and the copy (CasaOS#307).
+	PublishInstallStep(ctx, InstallStepCopy)
 	if err := compose.Stop(ctx, a.Name, api.StopOptions{}); err != nil {
 		// a stop that failed part-way may have put containers down: they come back with the rest
 		return nil, fmt.Errorf("the app could not be stopped for the copy before the update: %w", err)

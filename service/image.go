@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
@@ -129,6 +130,8 @@ const (
 	InstallStepCreate  = "create"
 	InstallStepStart   = "start"
 	InstallStepCheck   = "check"
+	// the app is stopped and its data copied, before an update
+	InstallStepCopy = "copy"
 )
 
 // downloadShare is how much of a layer its download is, the rest being its unpacking. A
@@ -291,6 +294,12 @@ func pullImageProgress(ctx context.Context, out io.ReadCloser, imageName string,
 	throttler := NewThrottler(500 * time.Millisecond)
 	throttler.LastInvokeTime = time.Now()
 
+	// The frames go out without holding up the stream, and are all out before the pull
+	// returns: one still on its way could reach the dashboard after the steps that follow,
+	// or after the end, which opened the card again with nothing left to close it.
+	var sent sync.WaitGroup
+	defer sent.Wait()
+
 	for decoder.More() {
 		var message jsonmessage.JSONMessage
 		if err := decoder.Decode(&message); err != nil {
@@ -307,7 +316,7 @@ func pullImageProgress(ctx context.Context, out io.ReadCloser, imageName string,
 
 		// reduce the event send frequency
 		throttler.ThrottleFunc(func() {
-			go PublishEventWrapper(ctx, common.EventTypeAppInstallProgress, properties)
+			sent.Go(func() { publishEvent(ctx, common.EventTypeAppInstallProgress, properties) })
 		})
 	}
 }

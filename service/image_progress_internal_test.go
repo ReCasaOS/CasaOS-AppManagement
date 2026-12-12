@@ -1,11 +1,18 @@
 package service
 
 import (
+	"context"
+	stdjson "encoding/json"
 	"fmt"
+	"io"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/codegen/message_bus"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/docker/docker/pkg/jsonmessage"
+	"gotest.tools/v3/assert"
 )
 
 // layerMessage is one line of a daemon pull stream, about one layer.
@@ -231,4 +238,51 @@ func TestInstallProgressEventListsWhatItCarries(t *testing.T) {
 			t.Fatalf("app:install-progress carries %q and does not list it", name)
 		}
 	}
+}
+
+// The frames of a pull went out in goroutines and the pull returned without them, so the
+// last one could reach the dashboard after the steps that follow it, and after the end of
+// an update, where it opened the card again with nothing left to close it.
+func TestAPullReturnsOnlyOnceItsFramesAreOut(t *testing.T) {
+	var started, sent atomic.Int32
+	was := publishEvent
+	t.Cleanup(func() { publishEvent = was })
+	publishEvent = func(context.Context, message_bus.EventType, map[string]string) {
+		started.Add(1)
+		time.Sleep(100 * time.Millisecond) // a bus that takes its time
+		sent.Add(1)
+	}
+
+	out, in := io.Pipe()
+	go func() {
+		encoder := stdjson.NewEncoder(in)
+		_ = encoder.Encode(layerMessage("a", "Pulling fs layer", 0, 0))
+		time.Sleep(600 * time.Millisecond) // past the throttle
+		_ = encoder.Encode(layerMessage("a", "Pull complete", 0, 0))
+		_ = in.Close()
+	}()
+	pullImageProgress(context.Background(), out, "nginx", 1, 1)
+
+	// how many frames passed the throttle depends on the scheduler; that all are out does not
+	if s, n := sent.Load(), started.Load(); s == 0 || s != n {
+		t.Fatalf("frames out when the pull returned: %d of %d", s, n)
+	}
+}
+
+// CasaOS#307: the app is stopped for its copy, and the dashboard was told nothing of it, so the
+// card read "Unpacking the image" through the stop and the copy. It is told before the stop: a
+// dashboard reached through the app being updated hears nothing more until the app is back.
+func TestTheDashboardIsToldOfTheCopyBeforeTheAppStops(t *testing.T) {
+	r := newCopyRig(t) // its cleanup puts publishEvent back
+	publishEvent = func(ctx context.Context, event message_bus.EventType, properties map[string]string) {
+		if step := properties[common.PropertyTypeAppInstallStep.Name]; event.Name == common.EventTypeAppInstallProgress.Name && step != "" {
+			// the card is the app's: the name comes with the operation's context
+			r.compose.calls = append(r.compose.calls, "step "+step+" of "+common.PropertiesFromContext(ctx)[common.PropertyTypeAppName.Name])
+		}
+	}
+	ctx := common.WithProperties(context.Background(), map[string]string{common.PropertyTypeAppName.Name: "web"})
+
+	assert.NilError(t, r.app.pullAndApply(ctx, []byte(r.newCompose), nil, true, copyRequired))
+
+	assert.DeepEqual(t, r.compose.calls, []string{"step copy of web", "stop", "step start of web", "create next", "start"})
 }
