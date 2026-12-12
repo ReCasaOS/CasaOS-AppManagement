@@ -217,7 +217,8 @@ func TestUpdateAllUpdatesWithoutCopyOnlyTheAppsNamed(t *testing.T) {
 
 	// a and b are the rig's one app, updated twice: no room for either
 	_, err := StartUpdateAll([]string{"a", "b"}, []string{"b"}, func(ctx context.Context, _ string, withoutCopy bool) (codegen.ComposeAppUpdateRunAppState, string, []BlockedImage) {
-		return updateOutcome(r.app.pullAndApplyCopy(ctx, []byte(r.newCompose), nil, true, r.app.beforeUpdatePolicy(withoutCopy)))
+		copied, _, err := r.app.pullAndApplyCopy(ctx, []byte(r.newCompose), nil, true, r.app.beforeUpdatePolicy(withoutCopy))
+		return updateOutcome(copied, err)
 	})
 	assert.NilError(t, err)
 	run := awaitUpdateAll(t)
@@ -246,7 +247,7 @@ func TestARoomThatCannotBeToldIsAFailureNotNoRoom(t *testing.T) {
 	r := newCopyRig(t)
 	diskOf = func(string) (string, int64, int64, error) { return "", 0, 0, os.ErrPermission }
 
-	copied, err := r.app.pullAndApplyCopy(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
+	copied, _, err := r.app.pullAndApplyCopy(context.Background(), []byte(r.newCompose), nil, true, copyRequired)
 	assert.Assert(t, errors.Is(err, ErrCopyRoomUnknown), "%v", err)
 	assert.Assert(t, !errors.Is(err, ErrNoRoomForCopy), "%v", err)
 	assert.Assert(t, errors.Is(err, os.ErrPermission), "%v", err)

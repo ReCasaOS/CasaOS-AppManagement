@@ -633,9 +633,13 @@ func runAutoUpdates(ctx context.Context, slot, now time.Time) {
 			run.Apps = append(run.Apps, entry)
 			// nothing to wait for any more
 			seen[app] = time.Time{}
-			// only a real "no update" lifts a block: a failed check says nothing of the image
+			// only a real "no update" lifts a block: a failed check says nothing of the image, nor
+			// does one that could not read what the registry publishes for the box while it still
+			// publishes the image that was blocked (CasaOS#310)
 			if result == codegen.ComposeAppUpdateRunAppStateCurrent {
-				unblocked[app] = true
+				if kept, ok := current.Blocked[app]; !ok || !stillBlocked(ctx, app, kept.Images) {
+					unblocked[app] = true
+				}
 			}
 			continue
 		}

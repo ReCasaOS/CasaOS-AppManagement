@@ -341,14 +341,15 @@ func movedForAnotherPlatform(r copyRig) {
 	}}
 }
 
-// createdFrom makes the app's container as `up` created it from app: labelled with the
-// configuration hash compose gave it, on the networks its service defines.
+// createdFrom makes the app's container as `up` created it from app: running, labelled with
+// the configuration hash compose gave it, on the networks its service defines.
 func createdFrom(r copyRig, app *ComposeApp) {
 	hash, err := createdConfigHash("app", app.Services["app"])
 	if err != nil {
 		panic(err)
 	}
 	r.daemon.containers[0].Labels[api.ConfigHashLabel] = hash
+	r.daemon.containers[0].State = container.StateRunning
 	networks := map[string]*network.EndpointSettings{}
 	for key := range app.Services["app"].Networks {
 		networks[app.Networks[key].Name] = &network.EndpointSettings{}
@@ -372,6 +373,25 @@ func TestUpdatingAnAppWhoseIndexMovedForAnotherPlatformOnly(t *testing.T) {
 	assert.Equal(t, r.compose.stops, 0)
 	assert.Equal(t, r.checks(), 0)
 	assert.DeepEqual(t, heldTags(r.daemon), []string{})
+}
+
+// An update that brought nothing new keeps the copy an earlier update left: the go-back it
+// offers skips nothing, since nothing was recreated.
+func TestAnUpdateThatBringsNothingNewKeepsThePreviousCopy(t *testing.T) {
+	r, updated := updatedRig(t)
+	r.app = updated
+	movedForAnotherPlatform(r)
+	withUpdateService(t)
+	hearUpdate(t)
+	r.compose.stops, r.compose.options = 0, nil
+
+	copied, err := r.app.UpdateNow(common.WithProperties(context.Background(), map[string]string{}), false)
+	assert.NilError(t, err)
+	assert.Assert(t, copied == nil)
+	assert.Equal(t, r.compose.stops, 0, "not the update that brings nothing new")
+	_, statErr := os.Stat(beforeUpdateDir("web"))
+	assert.NilError(t, statErr, "the previous copy was dropped")
+	assert.Assert(t, len(heldTags(r.daemon)) > 0, "the previous copy's tags were dropped")
 }
 
 // A no-copy update that fails comes back on what runs: its recovery recreates nothing either.
@@ -412,6 +432,10 @@ func TestAnUpdateThatMayBuildOrRenetworkStillCopies(t *testing.T) {
 		"another number of replicas": {running: same("    scale: 2\n"), next: same("    scale: 2\n")},
 		"a container off a network of its service": {running: same(""), next: same(""), meanwhile: func(_ *testing.T, r copyRig) {
 			r.daemon.containers[0].NetworkSettings = nil
+		}},
+		// the update starts it, and what it does as it starts is what the copy is for
+		"a stopped container": {running: same(""), next: same(""), meanwhile: func(_ *testing.T, r copyRig) {
+			r.daemon.containers[0].State = container.StateExited
 		}},
 		"a global variable changed": {running: same(""), next: same(""), meanwhile: func(t *testing.T, _ copyRig) {
 			global := config.Global

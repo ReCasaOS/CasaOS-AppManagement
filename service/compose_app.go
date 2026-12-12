@@ -383,7 +383,7 @@ func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gat
 	defer MyService.AppStoreManagement().FinishUpgrade(a.Name)
 
 	before := mainImage(a)
-	copied, err := a.pullAndApplyCopy(ctx, newComposeYAML, nil, gate, policy)
+	copied, nothingNew, err := a.pullAndApplyCopy(ctx, newComposeYAML, nil, gate, policy)
 	if err != nil {
 		// not a failure: the app runs what it ran before, and the owner is told why
 		var blocked *UpdateBlockedError
@@ -416,8 +416,9 @@ func (a *ComposeApp) applyUpdate(ctx context.Context, newComposeYAML []byte, gat
 	}
 	RecordAppEvent(a.Name, "updated", before, after, "")
 
-	// an update that took no copy leaves none: a go-back would skip this version and its data
-	if copied == nil {
+	// an update that took no copy leaves none: a go-back would skip this version and its data.
+	// One that brought nothing new recreated nothing, so the go-back skips nothing (CasaOS#310).
+	if copied == nil && !nothingNew {
 		a.dropCopyBehind(ctx)
 	}
 
@@ -1133,18 +1134,19 @@ var applyDocker = apiService
 // anything is recreated: an update it blocks is undone like a failed one. policy may copy the
 // app's data before anything is recreated: a failed apply then puts it back too.
 func (a *ComposeApp) pullAndApply(ctx context.Context, newComposeYAML []byte, newEnv *[]byte, gate bool, policy beforeUpdatePolicy) error {
-	_, err := a.pullAndApplyCopy(ctx, newComposeYAML, newEnv, gate, policy)
+	_, _, err := a.pullAndApplyCopy(ctx, newComposeYAML, newEnv, gate, policy)
 	return err
 }
 
 // pullAndApplyCopy is pullAndApply that also says which copy of the app's data it took: nil
-// for none. On a failure the copy has been put back already.
-func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte, newEnv *[]byte, gate bool, policy beforeUpdatePolicy) (copied *BeforeUpdateManifest, retErr error) {
+// for none. On a failure the copy has been put back already. nothingNew says the update
+// brought no new image, so compose recreated nothing.
+func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte, newEnv *[]byte, gate bool, policy beforeUpdatePolicy) (copied *BeforeUpdateManifest, nothingNew bool, retErr error) {
 	// an update takes over only a note it writes itself: one already there is for the next start
 	// or a go-back to act on
 	if policy != copyNone {
 		if n, err := readInterruptedNote(a.Name); err != nil || n != nil {
-			return copied, errors.Join(ErrInterruptedUpdate, err)
+			return copied, nothingNew, errors.Join(ErrInterruptedUpdate, err)
 		}
 	}
 
@@ -1153,21 +1155,21 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 
 	backupComposeFile := currentComposeFile + "." + "bak"
 	if err := file.CopySingleFile(currentComposeFile, backupComposeFile, ""); err != nil {
-		return copied, err
+		return copied, nothingNew, err
 	}
 
 	var oldEnv []byte // nil when there was none: WriteEnvFile(nil) removes
 	if newEnv != nil {
 		var err error
 		if oldEnv, err = a.EnvFileText(); err != nil {
-			return copied, err
+			return copied, nothingNew, err
 		}
 	}
 
 	// start compose app
 	service, dockerClient, err := applyDocker()
 	if err != nil {
-		return copied, err
+		return copied, nothingNew, err
 	}
 	defer dockerClient.Close()
 	// compose as the update and its recovery use it: keepContainers once the look found nothing
@@ -1179,7 +1181,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	var before map[string][]byte
 	if policy != copyNone {
 		if before, err = a.filesBeforeUpdate(); err != nil {
-			return copied, err
+			return copied, nothingNew, err
 		}
 	}
 
@@ -1264,12 +1266,12 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 
 	// save new compose file
 	if err := file.WriteToFullPath(newComposeYAML, currentComposeFile, 0o600); err != nil {
-		return copied, err
+		return copied, nothingNew, err
 	}
 
 	if newEnv != nil {
 		if err := a.WriteEnvFile(*newEnv); err != nil {
-			return copied, err
+			return copied, nothingNew, err
 		}
 	}
 
@@ -1277,11 +1279,11 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	// part of what docker runs
 	newComposeApp, err := LoadComposeAppFromConfigFile(a.Name, strings.Join(a.ComposeFiles, ","))
 	if err != nil {
-		return copied, err
+		return copied, nothingNew, err
 	}
 
 	if err := newComposeApp.Pull(ctx); err != nil {
-		return copied, err
+		return copied, nothingNew, err
 	}
 
 	// nothing new to run: no scan of what already runs, and no copy, so the app is not stopped
@@ -1289,7 +1291,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	copyPolicy := policy
 	if (gate || policy != copyNone) && bringsNoNewImage(ctx, dockerClient, a, newComposeApp) {
 		logger.Info("the update brings no new image: the app is neither scanned nor copied", zap.String("name", a.Name))
-		gate, copyPolicy = false, copyNone
+		gate, copyPolicy, nothingNew = false, copyNone, true
 		upService = keepContainers{service}
 	}
 
@@ -1297,7 +1299,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	if gate && ScanBeforeUpdate() {
 		if err := checkCandidates(ctx, dockerClient, a, newComposeApp); err != nil {
 			errors.As(err, &blocked)
-			return copied, err
+			return copied, nothingNew, err
 		}
 	}
 
@@ -1305,7 +1307,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	copied, err = a.takeCopyBeforeUpdate(ctx, service, dockerClient, newComposeApp, copyPolicy, heldByService, backupComposeFile, before)
 	if err != nil {
 		noRoom = errors.Is(err, ErrNoRoomForCopy) || errors.Is(err, ErrCopyRoomUnknown)
-		return copied, err
+		return copied, nothingNew, err
 	}
 
 	go publishEvent(ctx, common.EventTypeContainerStartBegin, nil)
@@ -1317,7 +1319,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	// previous app started from them, so disk and running state never diverge
 	err = newComposeApp.UpWithCheckRequire(ctx, upService)
 	success = keepNewDefinition(err)
-	return copied, err
+	return copied, nothingNew, err
 }
 
 // keepContainers is compose recreating no container, as `up --no-recreate`. The look found

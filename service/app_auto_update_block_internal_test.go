@@ -332,6 +332,28 @@ func TestSwitchOffSkipsTheGate(t *testing.T) {
 	heard("docker:container:start-begin")
 }
 
+// A check that cannot read what the registry publishes for the box answers "no update" too
+// (CasaOS#310). While the registry still publishes the image that was blocked, that answer
+// lifts no block; once it publishes another, it does.
+func TestNoUpdateKeepsABlockStillPublished(t *testing.T) {
+	box := nightWithABlock(t)
+	RunDueAutoUpdates(context.Background(), nightOne)
+
+	autoUpdateCheck = func(context.Context, string) (bool, codegen.ComposeAppUpdateRunAppState, string) {
+		return false, codegen.ComposeAppUpdateRunAppStateCurrent, ""
+	}
+	RunDueAutoUpdates(context.Background(), nightTwo)
+	state, err := readAutoUpdate()
+	assert.NilError(t, err)
+	assert.Equal(t, len(state.Blocked["jellyfin"].Images), 1)
+
+	box.digest = "sha256:bb"
+	RunDueAutoUpdates(context.Background(), nightTwo.AddDate(0, 0, 1))
+	state, err = readAutoUpdate()
+	assert.NilError(t, err)
+	assert.Equal(t, len(state.Blocked), 0)
+}
+
 // A check that failed says nothing of the image: the block stays, and the night that finds
 // the same block again does not tell it again.
 func TestFailedCheckKeepsTheBlock(t *testing.T) {

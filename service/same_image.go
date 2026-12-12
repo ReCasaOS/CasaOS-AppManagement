@@ -263,8 +263,10 @@ func bringsNoNewImage(ctx context.Context, cli imageTagger, running, next *Compo
 		if err != nil {
 			return false
 		}
+		// a stopped container is started by the update: what it does as it starts is what the copy is for
 		for _, c := range containers[name] {
-			if c.Labels[api.ConfigHashLabel] != hash || !attachedAsDefined(c, service, next) || !runsPulled(ctx, cli, c, service) {
+			if c.State != container.StateRunning || c.Labels[api.ConfigHashLabel] != hash ||
+				!attachedAsDefined(c, service, next) || !runsPulled(ctx, cli, c, service) {
 				return false
 			}
 		}
