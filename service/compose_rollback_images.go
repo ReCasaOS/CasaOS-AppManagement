@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/compose/v5/pkg/api"
@@ -190,6 +191,10 @@ func releaseBeforeUpdateImages(ctx context.Context, cli imageTagger, app, stamp 
 	suffix := "-" + notInATag.ReplaceAllString(stamp, "-")
 	return releaseBeforeUpdateTags(ctx, cli, app, func(tag string) bool { return strings.HasSuffix(tag, suffix) })
 }
+
+// beforeUpdateTagsMu keeps the copies of two apps that share a repository of held images from
+// removing each other's new tags between reading which copies are kept and removing the rest.
+var beforeUpdateTagsMu sync.Mutex
 
 // releaseStaleBeforeUpdateImages removes every tag of the app's repository that holds the
 // images of no copy kept: the previous copy's, and any a release could not take before -- Docker

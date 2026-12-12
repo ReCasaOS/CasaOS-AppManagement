@@ -12,6 +12,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/containerd/platforms"
 	units "github.com/docker/go-units"
 	"gotest.tools/v3/assert"
 )
@@ -300,6 +301,8 @@ func rolledBackNightOn(t *testing.T, from string) (updated *[]string, target, di
 	t.Cleanup(func() { updateTargetMainImage, registryDigestOf = wasTarget, wasDigest })
 	platform = map[string]string{}
 	stubPlatformManifests(t, platform)
+	host := platforms.DefaultSpec()
+	servicesOn(t, &host)
 	return updated, target, digest, platform
 }
 

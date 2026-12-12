@@ -12,6 +12,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/containerd/platforms"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"gotest.tools/v3/assert"
 )
 
@@ -47,6 +48,8 @@ func nightWithABlock(t *testing.T) *blockedBox {
 	t.Cleanup(func() { registryDigestOf = was })
 	box.platform = map[string]string{}
 	stubPlatformManifests(t, box.platform)
+	host := platforms.DefaultSpec()
+	servicesOn(t, &host)
 	_, err := SetAppAutoUpdate("jellyfin", true, afternoon)
 	assert.NilError(t, err)
 
@@ -127,6 +130,23 @@ func TestNightWaitsWhenTheIndexMovedForAnotherPlatformOnly(t *testing.T) {
 	// this box's image moved too: the night tries
 	box.platform[onThisBox("sha256:bb")] = "sha256:amd2"
 	RunDueAutoUpdates(context.Background(), nightTwo.AddDate(0, 0, 1))
+	assert.Equal(t, box.asked, 2)
+}
+
+// A service pulled for another platform (`platform:`) waits on that platform's image: its own
+// moved, so the night tries, though this box's stayed the same.
+func TestNightTriesWhenTheServicesOwnPlatformMoved(t *testing.T) {
+	box := nightWithABlock(t)
+	RunDueAutoUpdates(context.Background(), nightOne)
+
+	riscv := ocispec.Platform{OS: "linux", Architecture: "riscv64"}
+	servicesOn(t, &riscv)
+	box.digest = "sha256:bb"
+	box.platform[onThisBox("sha256:aa")] = "sha256:amd"
+	box.platform[onThisBox("sha256:bb")] = "sha256:amd"
+	box.platform["sha256:aa linux/riscv64"] = "sha256:rv"
+	box.platform["sha256:bb linux/riscv64"] = "sha256:rv2"
+	RunDueAutoUpdates(context.Background(), nightTwo)
 	assert.Equal(t, box.asked, 2)
 }
 

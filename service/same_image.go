@@ -2,16 +2,20 @@ package service
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/platforms"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/compose"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.uber.org/zap"
@@ -46,28 +50,31 @@ func platformMoved(image, published string, manifest *ocispec.Descriptor) (moved
 	return digest != manifest.Digest.String(), ""
 }
 
-// samePlatformImage says two digests a registry gave for image name the same manifest for this
-// box's platform. Any doubt says no: they are then two images, as their digests say.
-func samePlatformImage(image, a, b string) bool {
+// samePlatformImage says two digests a registry gave for image name the same manifest for
+// platform, the one the service's image is pulled for. Any doubt, a platform that cannot be told
+// included, says no: they are then two images, as their digests say.
+func samePlatformImage(image, a, b string, platform *ocispec.Platform) bool {
 	if a == b {
 		return true
 	}
+	if platform == nil {
+		return false
+	}
 
-	host := platforms.DefaultSpec()
-	pa, err := platformManifestOf(image, a, host)
+	pa, err := platformManifestOf(image, a, *platform)
 	if err != nil {
 		return false
 	}
-	pb, err := platformManifestOf(image, b, host)
+	pb, err := platformManifestOf(image, b, *platform)
 
 	return err == nil && pa == pb
 }
 
 // publishedStill says the registry still publishes, under published, the image one of
-// repoDigests names, for this box's platform.
-func publishedStill(image string, repoDigests []string, published string) bool {
+// repoDigests names, for platform.
+func publishedStill(image string, repoDigests []string, published string, platform *ocispec.Platform) bool {
 	for _, rd := range repoDigests {
-		if _, digest, found := strings.Cut(rd, "@"); found && samePlatformImage(image, digest, published) {
+		if _, digest, found := strings.Cut(rd, "@"); found && samePlatformImage(image, digest, published, platform) {
 			return true
 		}
 	}
@@ -75,17 +82,52 @@ func publishedStill(image string, repoDigests []string, published string) bool {
 	return false
 }
 
-// runsPulled says a container runs, for its platform, the very image ref holds now: the same
-// image, or the manifest the daemon recorded the container was created from (Docker 28 and its
-// containerd image store) among those ref holds. Any doubt says no.
-func runsPulled(ctx context.Context, cli imageTagger, c container.Summary, ref string) bool {
+// servicePlatform is the platform a service of an installed app is pulled for (platformOf);
+// service "" is the app's main one. nil when the app cannot be read. A variable so a test reads
+// no app.
+var servicePlatform = func(ctx context.Context, app, service string) *ocispec.Platform {
+	apps, err := MyService.Compose().List(ctx)
+	if err != nil {
+		return nil
+	}
+	running, ok := apps[app]
+	if !ok {
+		return nil
+	}
+	if service == "" {
+		service = mainService(running)
+	}
+
+	return platformOf(running.Services[service])
+}
+
+// platformOf is the platform compose pulls service for: its `platform:`, else this box's. nil
+// when its `platform:` cannot be read.
+func platformOf(service types.ServiceConfig) *ocispec.Platform {
+	if service.Platform == "" {
+		host := platforms.DefaultSpec()
+		return &host
+	}
+	p, err := platforms.Parse(service.Platform)
+	if err != nil {
+		return nil
+	}
+
+	return &p
+}
+
+// runsPulled says a container runs the very image service's tag holds now: the same image, or
+// the manifest the daemon recorded the container was created from (Docker 28 and its containerd
+// image store) among those the tag holds, for the platform compose takes for service. Any doubt
+// says no.
+func runsPulled(ctx context.Context, cli imageTagger, c container.Summary, service types.ServiceConfig) bool {
 	if c.ImageID == "" {
 		return false
 	}
-	inspected, err := cli.ImageInspect(ctx, ref, client.ImageInspectWithManifests(true))
+	inspected, err := cli.ImageInspect(ctx, service.Image, client.ImageInspectWithManifests(true))
 	if err != nil {
 		// an engine before API 1.48 gives no manifests: the image ID alone says it
-		if inspected, err = cli.ImageInspect(ctx, ref); err != nil {
+		if inspected, err = cli.ImageInspect(ctx, service.Image); err != nil {
 			return false
 		}
 	}
@@ -94,7 +136,8 @@ func runsPulled(ctx context.Context, cli imageTagger, c container.Summary, ref s
 	}
 
 	m := c.ImageManifestDescriptor
-	if m == nil || m.Digest == "" {
+	want := platformOf(service)
+	if m == nil || m.Digest == "" || m.Platform == nil || want == nil || !platforms.NewMatcher(*want).Match(*m.Platform) {
 		return false
 	}
 	for _, held := range inspected.Manifests {
@@ -106,15 +149,15 @@ func runsPulled(ctx context.Context, cli imageTagger, c container.Summary, ref s
 	return false
 }
 
-// bringsNoNewImage says an update leaves every container of the app on what it runs: next
-// defines every service as running does, and each container runs, for its platform, what its
-// service's tag holds after the pull. A copy before such an update would only stop the app and
-// start it again (CasaOS#310). Any doubt says no.
+// bringsNoNewImage says an update leaves every container of the app as it is: each container
+// was created from the configuration `up` gives its service now, and runs, for its platform, what
+// its service's tag holds after the pull. A copy before such an update would only stop the app
+// and start it again (CasaOS#310). Any doubt says no.
 func bringsNoNewImage(ctx context.Context, cli imageTagger, running, next *ComposeApp) bool {
-	// compose also recreates for a network or a volume defined anew
+	// compose also recreates for a network or a volume defined anew; a GPU is the box's to give
 	if len(next.Services) != len(running.Services) || !reflect.DeepEqual(next.Networks, running.Networks) ||
 		!reflect.DeepEqual(next.Volumes, running.Volumes) || !reflect.DeepEqual(next.Secrets, running.Secrets) ||
-		!reflect.DeepEqual(next.Configs, running.Configs) {
+		!reflect.DeepEqual(next.Configs, running.Configs) || next.wantsGPU() {
 		return false
 	}
 	listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
@@ -133,24 +176,63 @@ func bringsNoNewImage(ctx context.Context, cli imageTagger, running, next *Compo
 
 	for name, service := range next.Services {
 		// a service built on this box may be built anew as it comes up: its tag does not tell yet
-		was, ok := running.Services[name]
-		if !ok || service.Image == "" || service.Build != nil || len(containers[name]) == 0 {
+		if _, ok := running.Services[name]; !ok || service.Image == "" || service.Build != nil || len(containers[name]) == 0 {
 			return false
 		}
-		// what compose compares to recreate a container, its image named alike
-		nextHash, err := compose.ServiceHash(service)
+		// compose pulls again as it creates, or recreates for an image a volume holds
+		if policy, _, err := service.GetPullPolicy(); err != nil || (policy != types.PullPolicyMissing &&
+			policy != types.PullPolicyIfNotPresent && policy != types.PullPolicyNever) {
+			return false
+		}
+		for _, volume := range service.Volumes {
+			if volume.Type == types.VolumeTypeImage {
+				return false
+			}
+		}
+		// compose recreates a container whose configuration hash is not the one it is given
+		hash, err := createdConfigHash(name, service)
 		if err != nil {
 			return false
 		}
-		if wasHash, err := compose.ServiceHash(was); err != nil || wasHash != nextHash {
-			return false
-		}
 		for _, c := range containers[name] {
-			if !runsPulled(ctx, cli, c, service.Image) {
+			if c.Labels[api.ConfigHashLabel] != hash || !attachedAsDefined(c, service, next) || !runsPulled(ctx, cli, c, service) {
 				return false
 			}
 		}
 	}
 
 	return true
+}
+
+// attachedAsDefined says a container is on every network and mounts every named volume its
+// service defines in project: compose recreates one that is not.
+func attachedAsDefined(c container.Summary, service types.ServiceConfig, project *ComposeApp) bool {
+	for key := range service.Networks {
+		if c.NetworkSettings == nil || c.NetworkSettings.Networks[project.Networks[key].Name] == nil {
+			return false
+		}
+	}
+	for _, volume := range service.Volumes {
+		if volume.Type != types.VolumeTypeVolume || volume.Source == "" {
+			continue
+		}
+		if !slices.ContainsFunc(c.Mounts, func(m container.MountPoint) bool {
+			return m.Type == mount.TypeVolume && m.Name == project.Volumes[volume.Source].Name
+		}) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// createdConfigHash is the configuration hash compose labels a container of service with when
+// `up` creates it: the service with the global variables `up` adds. A global changed since
+// (its reapply failed) differs from what the container was made with.
+func createdConfigHash(name string, service types.ServiceConfig) (string, error) {
+	service.Environment = maps.Clone(service.Environment) // up's own adds to the map in place
+	given := &ComposeApp{Services: types.Services{name: service}}
+	given.injectEnvVariableToComposeApp()
+
+	return compose.ServiceHash(given.Services[name])
 }

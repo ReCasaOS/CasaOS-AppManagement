@@ -15,6 +15,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/logstore"
 	"github.com/ReCasaOS/CasaOS-Common/external"
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/containerd/platforms"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -81,16 +82,25 @@ func TestGateSkipsUnchangedImage(t *testing.T) {
 func TestGateSkipsAnIndexThatMovedForAnotherPlatformOnly(t *testing.T) {
 	calls := theGate(t, true, worse)
 	running := aContainer("web", "app", "sha256:388ac")
-	amd64 := ocispec.Platform{OS: "linux", Architecture: "amd64"}
-	running.ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:4c66", Platform: &amd64}
+	host := platforms.DefaultSpec()
+	running.ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:4c66", Platform: &host}
 	d := gateDaemon(map[string]string{"app:1": "sha256:e490f"}, running)
 	d.manifests = map[string][]image.ManifestSummary{"app:1": {
-		{ID: "sha256:4c66", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: amd64}},
+		{ID: "sha256:4c66", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}},
 	}}
 	app := gateApp(map[string]string{"app": "app:1"})
 
 	assert.NilError(t, checkCandidates(context.Background(), d, app, app))
 	assert.Equal(t, len(*calls), 0)
+
+	// the definition asks for another platform now: compose takes another image of the index
+	repinned := gateApp(map[string]string{"app": "app:1"})
+	service := repinned.Services["app"]
+	service.Platform = "linux/riscv64"
+	repinned.Services["app"] = service
+	assert.ErrorContains(t, checkCandidates(context.Background(), d, app, repinned), "more critical")
+	assert.Equal(t, len(*calls), 1)
+	*calls = nil
 
 	// this platform's image moved too: scanned
 	d.manifests["app:1"][0].ID = "sha256:0d0e"

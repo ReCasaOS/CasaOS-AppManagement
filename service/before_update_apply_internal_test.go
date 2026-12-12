@@ -12,7 +12,12 @@ import (
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
+	"github.com/containerd/platforms"
+	"github.com/docker/compose/v5/pkg/api"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"gotest.tools/v3/assert"
@@ -212,7 +217,10 @@ func TestTheTagsOfAnotherAppsCopyStay(t *testing.T) {
 func TestAnUpdateThatBringsNoNewImageNeitherStopsNorCopies(t *testing.T) {
 	for name, rig := range map[string]func(r copyRig){
 		"the index moved for another platform": movedForAnotherPlatform,
-		"nothing moved":                        func(r copyRig) { r.daemon.tags["app:latest"] = "sha256:old" },
+		"nothing moved": func(r copyRig) {
+			createdFrom(r, r.app)
+			r.daemon.tags["app:latest"] = "sha256:old"
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newCopyRig(t)
@@ -232,15 +240,32 @@ func TestAnUpdateThatBringsNoNewImageNeitherStopsNorCopies(t *testing.T) {
 }
 
 // movedForAnotherPlatform is redis' index as CasaOS#310 saw it: app:latest now names another index,
-// which holds for linux/amd64 the very image the container was created from.
+// which holds for this box's platform the very image the container was created from, as r.app
+// defines it.
 func movedForAnotherPlatform(r copyRig) {
-	amd64 := ocispec.Platform{OS: "linux", Architecture: "amd64"}
-	r.daemon.containers[0].ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:amd", Platform: &amd64}
+	createdFrom(r, r.app)
+	host := platforms.DefaultSpec()
+	r.daemon.containers[0].ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:amd", Platform: &host}
 	r.daemon.manifests = map[string][]image.ManifestSummary{"app:latest": {
 		{ID: "sha256:att", Kind: image.ManifestKindAttestation, Available: true},
 		{ID: "sha256:riscv", Kind: image.ManifestKindImage, ImageData: &image.ImageProperties{Platform: ocispec.Platform{OS: "linux", Architecture: "riscv64"}}},
-		{ID: "sha256:amd", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: amd64}},
+		{ID: "sha256:amd", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}},
 	}}
+}
+
+// createdFrom makes the app's container as `up` created it from app: labelled with the
+// configuration hash compose gave it, on the networks its service defines.
+func createdFrom(r copyRig, app *ComposeApp) {
+	hash, err := createdConfigHash("app", app.Services["app"])
+	if err != nil {
+		panic(err)
+	}
+	r.daemon.containers[0].Labels[api.ConfigHashLabel] = hash
+	networks := map[string]*network.EndpointSettings{}
+	for key := range app.Services["app"].Networks {
+		networks[app.Networks[key].Name] = &network.EndpointSettings{}
+	}
+	r.daemon.containers[0].NetworkSettings = &container.NetworkSettingsSummary{Networks: networks}
 }
 
 // The update of an app nothing changed in, the way the Update button goes: its compose file
@@ -260,19 +285,31 @@ func TestUpdatingAnAppWhoseIndexMovedForAnotherPlatformOnly(t *testing.T) {
 }
 
 // What compose may still make anew keeps the copy: a service built on this box, a network
-// defined anew.
+// defined anew, an image pulled again as compose creates, an image a volume holds, a global
+// variable changed since the container was made (its reapply failed: `up` gives the new value).
 func TestAnUpdateThatMayBuildOrRenetworkStillCopies(t *testing.T) {
-	for name, c := range map[string]struct{ running, next func(copyRig) string }{
-		"a service built here": {
-			func(r copyRig) string { return r.oldCompose + "    build: .\n" },
-			func(r copyRig) string { return r.oldCompose + "    build: .\n" },
+	same := func(text string) func(copyRig) string { return func(r copyRig) string { return r.oldCompose + text } }
+	for name, c := range map[string]struct {
+		running, next func(copyRig) string
+		meanwhile     func(*testing.T, copyRig)
+	}{
+		"a service built here": {running: same("    build: .\n"), next: same("    build: .\n")},
+		"a network defined anew": {running: same(""), next: same(
+			"networks:\n  default:\n    driver_opts:\n      com.docker.network.driver.mtu: \"1400\"\n")},
+		"pulled again as it is created": {running: same("    pull_policy: always\n"), next: same("    pull_policy: always\n")},
+		"pulled again once a day":       {running: same("    pull_policy: daily\n"), next: same("    pull_policy: daily\n")},
+		"a volume from an image": {
+			running: same("      - type: image\n        source: app:latest\n        target: /img\n"),
+			next:    same("      - type: image\n        source: app:latest\n        target: /img\n"),
 		},
-		"a network defined anew": {
-			func(r copyRig) string { return r.oldCompose },
-			func(r copyRig) string {
-				return r.oldCompose + "networks:\n  default:\n    driver_opts:\n      com.docker.network.driver.mtu: \"1400\"\n"
-			},
-		},
+		"a container off a network of its service": {running: same(""), next: same(""), meanwhile: func(_ *testing.T, r copyRig) {
+			r.daemon.containers[0].NetworkSettings = nil
+		}},
+		"a global variable changed": {running: same(""), next: same(""), meanwhile: func(t *testing.T, _ copyRig) {
+			global := config.Global
+			config.Global = map[string]string{"TZ": "Europe/Paris"}
+			t.Cleanup(func() { config.Global = global })
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newCopyRig(t)
@@ -281,6 +318,9 @@ func TestAnUpdateThatMayBuildOrRenetworkStillCopies(t *testing.T) {
 			assert.NilError(t, err)
 			r.app = app
 			movedForAnotherPlatform(r)
+			if c.meanwhile != nil {
+				c.meanwhile(t, r)
+			}
 
 			assert.NilError(t, r.app.pullAndApply(context.Background(), []byte(c.next(r)), nil, true, copyRequired))
 
@@ -295,9 +335,9 @@ func TestAnUpdateThatMayBuildOrRenetworkStillCopies(t *testing.T) {
 // What tells no new image from one: this box's manifest moved, the definition changed, a
 // container runs no manifest the daemon recorded. Each takes the copy as before.
 func TestAnUpdateThatBringsANewImageStillCopies(t *testing.T) {
-	amd64 := ocispec.Platform{OS: "linux", Architecture: "amd64"}
-	moved := []image.ManifestSummary{{ID: "sha256:amd2", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: amd64}}}
-	same := []image.ManifestSummary{{ID: "sha256:amd", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: amd64}}}
+	host := platforms.DefaultSpec()
+	moved := []image.ManifestSummary{{ID: "sha256:amd2", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}}}
+	same := []image.ManifestSummary{{ID: "sha256:amd", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}}}
 	for name, c := range map[string]struct {
 		manifests  []image.ManifestSummary
 		descriptor bool
@@ -310,8 +350,9 @@ func TestAnUpdateThatBringsANewImageStillCopies(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newCopyRig(t)
+			createdFrom(r, r.app)
 			if c.descriptor {
-				r.daemon.containers[0].ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:amd", Platform: &amd64}
+				r.daemon.containers[0].ImageManifestDescriptor = &ocispec.Descriptor{Digest: "sha256:amd", Platform: &host}
 			}
 			r.daemon.manifests = map[string][]image.ManifestSummary{"app:latest": c.manifests}
 

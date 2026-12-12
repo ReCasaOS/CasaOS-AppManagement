@@ -100,6 +100,14 @@ func stubPlatformManifests(t *testing.T, held map[string]string) *[]string {
 	return &asked
 }
 
+// servicesOn makes every service of every app pulled for platform; nil is an app that cannot be read.
+func servicesOn(t *testing.T, platform *ocispec.Platform) {
+	t.Helper()
+	was := servicePlatform
+	t.Cleanup(func() { servicePlatform = was })
+	servicePlatform = func(context.Context, string, string) *ocispec.Platform { return platform }
+}
+
 // CasaOS#310: redis' index moved because its riscv64 image did, while the box runs linux/amd64,
 // whose manifest stayed the same. Pulling it recreates nothing, so it is no update, and an
 // update offered for it stopped and restarted the app for nothing, every time.

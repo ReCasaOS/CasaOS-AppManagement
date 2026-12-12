@@ -177,7 +177,7 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 		old := ctr.ImageID
 		inspected, err := cli.ImageInspect(ctx, ref)
 		// the same image for its platform is no candidate, whatever its index says (CasaOS#310)
-		if err != nil || inspected.ID == "" || inspected.ID == old || runsPulled(ctx, cli, ctr, ref) {
+		if err != nil || inspected.ID == "" || inspected.ID == old || runsPulled(ctx, cli, ctr, next.Services[name]) {
 			continue
 		}
 
