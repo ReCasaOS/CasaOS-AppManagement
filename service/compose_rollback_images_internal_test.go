@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"testing"
 
@@ -29,6 +30,7 @@ type fakeTagger struct {
 	manifests map[string][]image.ManifestSummary
 	// removing a tag goes as Docker's does: the last name of an image a container uses stays
 	dockerRules bool
+	tagErr      error // what tagging answers, nothing tagged
 }
 
 func (d *fakeTagger) ContainerList(_ context.Context, options client.ContainerListOptions) (client.ContainerListResult, error) {
@@ -70,6 +72,9 @@ func (d *fakeTagger) ImageInspect(_ context.Context, ref string, _ ...client.Ima
 }
 
 func (d *fakeTagger) ImageTag(_ context.Context, options client.ImageTagOptions) (client.ImageTagResult, error) {
+	if d.tagErr != nil {
+		return client.ImageTagResult{}, d.tagErr
+	}
 	d.tagged = append(d.tagged, options)
 	d.calls = append(d.calls, "tag "+options.Target+" "+options.Source)
 	d.tags[options.Target] = options.Source
@@ -104,17 +109,26 @@ func (d *fakeTagger) ImageRemove(_ context.Context, id string, options client.Im
 	return client.ImageRemoveResult{}, errors.New("image is being used by a stopped container") // the outcome is ignored
 }
 
-// ImageList answers the "reference" filter, a prefix and a star, from the tags it holds.
+// ImageList answers the "reference" filter, a prefix and a star, from the tags it holds: one
+// summary per image, with the tags that match, as Docker lists them.
 func (d *fakeTagger) ImageList(_ context.Context, options client.ImageListOptions) (client.ImageListResult, error) {
 	prefix := ""
 	for pattern := range options.Filters["reference"] {
 		prefix = strings.TrimSuffix(pattern, "*")
 	}
+	byID := map[string]*image.Summary{}
 	items := []image.Summary{}
 	for tag, id := range d.tags {
 		if strings.HasPrefix(tag, prefix) {
-			items = append(items, image.Summary{ID: id, RepoTags: []string{tag}})
+			if byID[id] == nil {
+				byID[id] = &image.Summary{ID: id}
+			}
+			byID[id].RepoTags = append(byID[id].RepoTags, tag)
 		}
+	}
+	for _, summary := range byID {
+		sort.Strings(summary.RepoTags)
+		items = append(items, *summary)
 	}
 
 	return client.ImageListResult{Items: items}, nil

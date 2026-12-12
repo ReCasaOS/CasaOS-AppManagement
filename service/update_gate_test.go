@@ -78,6 +78,35 @@ func TestGateSkipsUnchangedImage(t *testing.T) {
 	assert.Equal(t, len(*calls), 0)
 }
 
+// Compose recreates every replica of a service, and no `compose run` leftover: the candidate is
+// skipped only when each replica runs it.
+func TestGateComparesWhenAReplicaRunsAnotherImage(t *testing.T) {
+	host := platforms.DefaultSpec()
+	labelled := func(digest string) container.Summary {
+		c := aContainer("web", "app", "sha256:388ac")
+		c.Labels[api.ImageDigestLabel] = digest
+		return c
+	}
+	oneoff := labelled("sha256:4c66")
+	oneoff.Labels[api.OneoffLabel] = "True"
+	for name, containers := range map[string][]container.Summary{
+		"a replica on an older image":          {labelled("sha256:0ld0"), labelled("sha256:4c66")},
+		"a `compose run` leftover listed last": {labelled("sha256:0ld0"), oneoff},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := theGate(t, true, worse)
+			d := gateDaemon(map[string]string{"app:1": "sha256:e490f"}, containers...)
+			d.manifests = map[string][]image.ManifestSummary{"app:1": {
+				{ID: "sha256:4c66", Kind: image.ManifestKindImage, Available: true, ImageData: &image.ImageProperties{Platform: host}},
+			}}
+			app := gateApp(map[string]string{"app": "app:1"})
+
+			assert.ErrorContains(t, checkCandidates(context.Background(), d, app, app), "more critical")
+			assert.Equal(t, len(*calls), 1)
+		})
+	}
+}
+
 // CasaOS#310: the pull brought an index pushed again for another platform; for this one it holds
 // the very image the container runs, and scanning it would compare it with itself.
 func TestGateSkipsAnIndexThatMovedForAnotherPlatformOnly(t *testing.T) {

@@ -185,6 +185,34 @@ func TestAnImageTheAppStillRunsKeepsOnlyTheNewCopysTag(t *testing.T) {
 	}
 }
 
+// A copy whose images could not be tagged keeps them by the previous copy's tags until a later
+// copy tags them: they may be the images' only names once no container uses them.
+func TestTheTagsOfAnImageAKeptCopyNeedsStayUntilItHasItsOwn(t *testing.T) {
+	r := newCopyRig(t)
+	r.daemon.dockerRules = true // no container runs sha256:x
+	ctx := context.Background()
+	covered := []BackupEntry{{Kind: BackupKindBind, Path: filepath.Dir(r.db)}}
+	held := map[string]string{"app": "sha256:x"}
+	previous, err := takeBeforeUpdateCopy(ctx, r.daemon, r.app, covered, nil, "", "", held, false, "")
+	assert.NilError(t, err)
+	assert.NilError(t, holdBeforeUpdateImages(ctx, r.daemon, "web", held, previous.Stamp))
+	wasClock := backupClock
+	t.Cleanup(func() { backupClock = wasClock })
+	backupClock = func() time.Time { return previous.TakenAt.Add(time.Second) }
+	taken, err := takeBeforeUpdateCopy(ctx, r.daemon, r.app, covered, nil, "", "", held, false, "")
+	assert.NilError(t, err)
+
+	r.daemon.tagErr = errors.New("no space left on device")
+	assert.Assert(t, holdBeforeUpdateImages(ctx, r.daemon, "web", held, taken.Stamp) != nil)
+	assert.NilError(t, releaseStaleBeforeUpdateImages(ctx, r.daemon, "web", previous.Stamp))
+	assert.DeepEqual(t, heldTags(r.daemon), []string{"recasaos-before-update/web:app-" + previous.Stamp})
+
+	r.daemon.tagErr = nil
+	assert.NilError(t, holdBeforeUpdateImages(ctx, r.daemon, "web", held, taken.Stamp))
+	assert.NilError(t, releaseStaleBeforeUpdateImages(ctx, r.daemon, "web", previous.Stamp))
+	assert.DeepEqual(t, heldTags(r.daemon), []string{"recasaos-before-update/web:app-" + taken.Stamp})
+}
+
 // Another app whose name gives the same repository keeps its copy's tags.
 func TestTheTagsOfAnotherAppsCopyStay(t *testing.T) {
 	r := newCopyRig(t)

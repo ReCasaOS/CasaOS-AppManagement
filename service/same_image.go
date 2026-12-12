@@ -82,9 +82,8 @@ func publishedStill(image string, repoDigests []string, published string, platfo
 	return false
 }
 
-// servicePlatform is the platform a service of an installed app is pulled for (platformOf);
-// service "" is the app's main one. nil when the app cannot be read. A variable so a test reads
-// no app.
+// servicePlatform is the platform a service of an installed app is pulled for (pulledPlatform).
+// nil when the app cannot be read. A variable so a test reads no app.
 var servicePlatform = func(ctx context.Context, app, service string) *ocispec.Platform {
 	apps, err := MyService.Compose().List(ctx)
 	if err != nil {
@@ -94,11 +93,28 @@ var servicePlatform = func(ctx context.Context, app, service string) *ocispec.Pl
 	if !ok {
 		return nil
 	}
+
+	return pulledPlatform(running, service)
+}
+
+// pulledPlatform is the platform compose pulls a service of app for: its `platform:`, else the
+// project's DOCKER_DEFAULT_PLATFORM, else this box's. Service "" is the app's main one. nil when
+// the platform cannot be read.
+func pulledPlatform(app *ComposeApp, service string) *ocispec.Platform {
 	if service == "" {
-		service = mainService(running)
+		service = mainService(app)
+	}
+	if _, ok := app.Services[service]; !ok && len(app.Services) == 1 {
+		for name := range app.Services {
+			service = name
+		}
+	}
+	s := app.Services[service]
+	if s.Platform == "" {
+		s.Platform = app.Environment["DOCKER_DEFAULT_PLATFORM"]
 	}
 
-	return platformOf(running.Services[service])
+	return platformOf(s)
 }
 
 // platformOf is the platform compose pulls service for: its `platform:`, else this box's. nil
@@ -173,6 +189,18 @@ func composeImageDigest(inspected client.ImageInspectResult, platform string) (d
 	}
 
 	return inspected.ID, platform == ""
+}
+
+// allRunPulled says every container of a service runs what its tag holds now (runsPulled). None
+// says no.
+func allRunPulled(ctx context.Context, cli imageTagger, containers []container.Summary, service types.ServiceConfig) bool {
+	for _, c := range containers {
+		if !runsPulled(ctx, cli, c, service) {
+			return false
+		}
+	}
+
+	return len(containers) > 0
 }
 
 // bringsNoNewImage says an update leaves every container of the app as it is: each container

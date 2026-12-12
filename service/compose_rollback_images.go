@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/compose/v5/pkg/api"
+	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
 	"go.uber.org/zap"
 )
@@ -189,7 +191,7 @@ func holdBeforeUpdateImages(ctx context.Context, cli imageTagger, app string, he
 // still uses, or another tag still names, stays.
 func releaseBeforeUpdateImages(ctx context.Context, cli imageTagger, app, stamp string) error {
 	suffix := "-" + notInATag.ReplaceAllString(stamp, "-")
-	return releaseBeforeUpdateTags(ctx, cli, app, func(tag string) bool { return strings.HasSuffix(tag, suffix) })
+	return releaseBeforeUpdateTags(ctx, cli, app, func(tag string, _ image.Summary) bool { return strings.HasSuffix(tag, suffix) })
 }
 
 // beforeUpdateTagsMu keeps apps whose names give the same repository (beforeUpdateRepo) from
@@ -205,27 +207,38 @@ var beforeUpdateTagsMu sync.Mutex
 func releaseStaleBeforeUpdateImages(ctx context.Context, cli imageTagger, app, previous string) error {
 	beforeUpdateTagsMu.Lock()
 	defer beforeUpdateTagsMu.Unlock()
-	kept, err := keptCopyStamps(app)
+	kept, needed, err := keptCopies(app)
 	if err != nil {
 		if previous == "" {
 			return err
 		}
 		return errors.Join(err, releaseBeforeUpdateImages(ctx, cli, app, previous))
 	}
-
-	return releaseBeforeUpdateTags(ctx, cli, app, func(tag string) bool {
+	keeps := func(tag string) bool {
 		for stamp := range kept {
 			if strings.HasSuffix(tag, "-"+notInATag.ReplaceAllString(stamp, "-")) {
-				return false
+				return true
 			}
 		}
-		return true
+		return false
+	}
+	repo := beforeUpdateRepo(app) + ":"
+
+	return releaseBeforeUpdateTags(ctx, cli, app, func(tag string, img image.Summary) bool {
+		if keeps(tag) {
+			return false
+		}
+		// an image a kept copy needs keeps its older names until one of that copy's names it:
+		// holding the copy's images may have failed
+		return !needed[img.ID] || slices.ContainsFunc(img.RepoTags, func(t string) bool {
+			return strings.HasPrefix(t, repo) && keeps(t)
+		})
 	})
 }
 
 // releaseBeforeUpdateTags removes the tags of the app's repository that release says, never
 // forced: Docker then keeps an image a container uses (running or stopped) or another tag names.
-func releaseBeforeUpdateTags(ctx context.Context, cli imageTagger, app string, release func(tag string) bool) error {
+func releaseBeforeUpdateTags(ctx context.Context, cli imageTagger, app string, release func(tag string, img image.Summary) bool) error {
 	repo := beforeUpdateRepo(app) + ":"
 	listed, err := cli.ImageList(ctx, client.ImageListOptions{Filters: make(client.Filters).Add("reference", repo+"*")})
 	if err != nil {
@@ -235,7 +248,7 @@ func releaseBeforeUpdateTags(ctx context.Context, cli imageTagger, app string, r
 	var errs []error
 	for _, img := range listed.Items {
 		for _, tag := range img.RepoTags {
-			if !strings.HasPrefix(tag, repo) || !release(tag) {
+			if !strings.HasPrefix(tag, repo) || !release(tag, img) {
 				continue
 			}
 			if _, err := cli.ImageRemove(ctx, tag, client.ImageRemoveOptions{}); err != nil {

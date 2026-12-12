@@ -11,6 +11,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/containerd/platforms"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"gotest.tools/v3/assert"
@@ -148,6 +149,25 @@ func TestNightTriesWhenTheServicesOwnPlatformMoved(t *testing.T) {
 	box.platform["sha256:bb linux/riscv64"] = "sha256:rv2"
 	RunDueAutoUpdates(context.Background(), nightTwo)
 	assert.Equal(t, box.asked, 2)
+}
+
+// The night compares the image compose pulls: for the service's `platform:`, else the project's
+// DOCKER_DEFAULT_PLATFORM, else this box's.
+func TestTheNightComparesThePlatformComposePullsFor(t *testing.T) {
+	host := platforms.DefaultSpec()
+	arm64 := ocispec.Platform{OS: "linux", Architecture: "arm64"}
+	riscv := ocispec.Platform{OS: "linux", Architecture: "riscv64"}
+	app := func(platform, fallback string) *ComposeApp {
+		a := &ComposeApp{Services: types.Services{"app": {Name: "app", Image: "app:1", Platform: platform}}}
+		if fallback != "" {
+			a.Environment = types.Mapping{"DOCKER_DEFAULT_PLATFORM": fallback}
+		}
+		return a
+	}
+	assert.DeepEqual(t, pulledPlatform(app("", ""), ""), &host)
+	assert.DeepEqual(t, pulledPlatform(app("", "linux/arm64"), "app"), &arm64)
+	assert.DeepEqual(t, pulledPlatform(app("linux/riscv64", "linux/arm64"), ""), &riscv)
+	assert.Assert(t, pulledPlatform(app("not a platform", ""), "app") == nil)
 }
 
 // onThisBox is the key stubPlatformManifests answers for a digest on this box's platform.

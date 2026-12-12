@@ -143,6 +143,7 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 	defer cancel()
 
 	current := map[string]container.Summary{}
+	replicas := map[string][]container.Summary{} // what compose may recreate: no `compose run` leftover
 	if listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+running.Name),
@@ -150,6 +151,9 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 		for _, c := range listed.Items {
 			if service := c.Labels[api.ServiceLabel]; service != "" && c.ImageID != "" {
 				current[service] = c
+				if c.Labels[api.OneoffLabel] != "True" {
+					replicas[service] = append(replicas[service], c)
+				}
 			}
 		}
 	}
@@ -177,7 +181,7 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 		old := ctr.ImageID
 		inspected, err := cli.ImageInspect(ctx, ref)
 		// the same image for its platform is no candidate, whatever its index says (CasaOS#310)
-		if err != nil || inspected.ID == "" || inspected.ID == old || runsPulled(ctx, cli, ctr, next.Services[name]) {
+		if err != nil || inspected.ID == "" || inspected.ID == old || allRunPulled(ctx, cli, replicas[name], next.Services[name]) {
 			continue
 		}
 
