@@ -239,3 +239,29 @@ func TestASocketOrAPipeIsSkippedNotCopied(t *testing.T) {
 	assert.Assert(t, ok)
 	assert.Assert(t, strings.Contains(e.Skip, "not a file or a folder"), e.Skip)
 }
+
+// The Cloudflare token of the domains is never in a backup of the box, so neither a restore nor a clone carries
+// it: the owner saves it again. The rest of the domains is the box's, and comes back.
+func TestTheCloudflareTokenStaysOutOfTheBoxBackup(t *testing.T) {
+	atTheDefaultDataRoot(t)
+
+	fs := boxFS(map[string][]systemChild{
+		"/var/lib/casaos":         {{Name: "domains"}},
+		"/var/lib/casaos/domains": {{Name: "domains.json"}, {Name: "acme-account.json"}, {Name: "dns.json"}},
+	}, nil)
+	entries, err := SystemBackupInventory(fs)
+	assert.NilError(t, err)
+
+	for _, p := range []string{"/var/lib/casaos/domains/domains.json", "/var/lib/casaos/domains/acme-account.json"} {
+		e, ok := entryFor(entries, p)
+		assert.Assert(t, ok && e.Skip == "", "%s is in the backup", p)
+		assert.Assert(t, systemRestorable(p), "%s is put back", p)
+	}
+	for _, p := range []string{"/var/lib/casaos/domains/dns.json", "/var/lib/casaos/domains"} {
+		_, ok := entryFor(entries, p)
+		assert.Assert(t, !ok, "%s has no entry at all", p)
+	}
+	assert.Assert(t, !systemRestorable("/var/lib/casaos/domains/dns.json"), "a manifest naming the token puts nothing there")
+	// a backup made before the split holds the folder whole: it comes back
+	assert.Assert(t, systemRestorable("/var/lib/casaos/domains"))
+}

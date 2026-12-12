@@ -29,7 +29,7 @@ const systemEntryCap int64 = 50 << 20
 
 // systemSplit are the data folders whose children are listed one by one,
 // because they hold both state and what must stay out.
-var systemSplit = []string{"backups", "gateway", "git_apps"}
+var systemSplit = []string{"backups", "gateway", "git_apps", "domains"}
 
 // systemExclusions are left out of the box backup, relative to the data folder
 // (path.Match), each with the reason.
@@ -67,6 +67,8 @@ var systemExclusions = []struct{ pattern, reason string }{
 	{"rebuild-destination.conf", "the destination a rebuild under way keeps, keys included"},
 	{"git_apps/work", "build worktrees, made again at the next deployment"},
 	{"gateway/guard-state.json", "bans in progress, rewritten by the gateway from memory"},
+	// the core names this file in pkg/share (DNSFile), and the two must agree
+	{"domains/dns.json", "the Cloudflare token of the domains: saved again by the owner after a restore"},
 }
 
 // systemExcludedReason is why rel (relative to the data folder) is not backed
@@ -289,7 +291,9 @@ func systemRestorable(target string) bool {
 		return false
 	}
 	parts := strings.Split(rel, "/")
-	if len(parts) > 2 || (len(parts) == 2 && !slices.Contains(systemSplit, parts[0])) || slices.Contains(systemSplit, rel) {
+	// a backup made before domains was split holds it whole: it never held the token, and its mirror takes this
+	// box's away, as a restore of a newer backup leaves it out
+	if len(parts) > 2 || (len(parts) == 2 && !slices.Contains(systemSplit, parts[0])) || (slices.Contains(systemSplit, rel) && rel != "domains") {
 		return false
 	}
 	for p := rel; p != "."; p = path.Dir(p) {

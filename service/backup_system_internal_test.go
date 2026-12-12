@@ -906,6 +906,27 @@ func fileHolds(t *testing.T, file, want string) {
 	}
 }
 
+// A restore or a clone of a manifest that names the Cloudflare token (none the box
+// makes does) writes nothing there, and says so; the domains themselves come back.
+func TestARestoreOrACloneNeverWritesTheCloudflareToken(t *testing.T) {
+	for _, clone := range []bool{false, true} {
+		data, _ := cloneBox(t)
+		list, token := path.Join(data, "domains", "domains.json"), path.Join(data, "domains", "dns.json")
+		restorer := cloneBackup(t, list, token)
+
+		report, err := restoreAsClone(restorer, &fakeUnits{}, clone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(restorer.restored) != 1 || restorer.restored[0].host != list {
+			t.Fatalf("clone %v: asked for %+v", clone, restorer.restored)
+		}
+		if len(report.Missing) != 1 || report.Missing[0].Target != token {
+			t.Fatalf("clone %v: the token is said missing: %+v", clone, report.Missing)
+		}
+	}
+}
+
 // A clone leaves the box's identity where it is: what the backup holds of it is
 // not asked for, and said so.
 func TestCloneRestoreSkipsIdentity(t *testing.T) {
