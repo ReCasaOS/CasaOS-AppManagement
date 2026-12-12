@@ -207,6 +207,15 @@ func TestTheReportSaysHowMuchOfTheBuildCacheImagesShare(t *testing.T) {
 	assert.Equal(t, report.BuildCache, int64(4120))
 	assert.Assert(t, report.BuildCacheShared != nil)
 	assert.Equal(t, *report.BuildCacheShared, int64(4096))
+
+	// nothing shared is said as 0, not left out: left out is a box older than the field
+	daemon.usage.BuildCache = []*build.CacheRecord{{Size: 24}}
+	report, err = dockerCleanup(context.Background(), daemon)
+	assert.NilError(t, err)
+
+	assert.Equal(t, report.BuildCache, int64(24))
+	assert.Assert(t, report.BuildCacheShared != nil)
+	assert.Equal(t, *report.BuildCacheShared, int64(0))
 }
 
 // fakeCleanupDaemon answers a disk usage and records what it was asked to delete: what
