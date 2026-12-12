@@ -83,6 +83,31 @@ func systemExcludedReason(rel string) string {
 	return ""
 }
 
+// dropExcludedUnder removes what the exclusions name under dir, a folder a restore put back whole: a backup
+// made before the folder was split, by an older version on a box that already had such a file, could hold it.
+func dropExcludedUnder(dir string) error {
+	rel, under := strings.CutPrefix(path.Clean(dir), path.Clean(systemDataRoot)+"/")
+	if !under {
+		return nil
+	}
+	for _, e := range systemExclusions {
+		if !strings.HasPrefix(e.pattern, rel+"/") {
+			continue
+		}
+		found, err := filepath.Glob(filepath.Join(systemDataRoot, filepath.FromSlash(e.pattern)))
+		if err != nil {
+			return err
+		}
+		for _, f := range found {
+			if err := os.RemoveAll(f); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
 // systemClass says what a path is for, by its top-level folder under the data
 // folder: "identity" is what makes this box this box, "machine" what belongs to
 // this machine's disks, "config" the rest.
@@ -291,8 +316,8 @@ func systemRestorable(target string) bool {
 		return false
 	}
 	parts := strings.Split(rel, "/")
-	// a backup made before domains was split holds it whole: it never held the token, and its mirror takes this
-	// box's away, as a restore of a newer backup leaves it out
+	// a backup made before domains was split holds it whole: the restore takes the token out of it
+	// (dropExcludedUnder), and the mirror takes this box's away, as a restore of a newer backup leaves it out
 	if len(parts) > 2 || (len(parts) == 2 && !slices.Contains(systemSplit, parts[0])) || (slices.Contains(systemSplit, rel) && rel != "domains") {
 		return false
 	}

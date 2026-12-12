@@ -927,6 +927,32 @@ func TestARestoreOrACloneNeverWritesTheCloudflareToken(t *testing.T) {
 	}
 }
 
+// A backup made before domains was split holds the folder whole, and, from a box whose core already saved a
+// token, the token with it: a restore or a clone puts the domains back, never the token.
+func TestAnOlderBackupOfTheWholeDomainsFolderGivesNoTokenBack(t *testing.T) {
+	for _, clone := range []bool{false, true} {
+		data, _ := cloneBox(t)
+		domains := path.Join(data, "domains")
+		if err := os.MkdirAll(domains, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		restorer := cloneBackup(t, domains)
+		restorer.folders = map[string]map[string]string{domains: {"domains.json": `{"domains":[]}`, "dns.json": `{"cloudflare":{"token":"old"}}`}}
+
+		report, err := restoreAsClone(restorer, &fakeUnits{}, clone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Restored) != 1 || report.Restored[0].Target != domains {
+			t.Fatalf("clone %v: restored %+v, missing %+v", clone, report.Restored, report.Missing)
+		}
+		fileHolds(t, path.Join(domains, "domains.json"), `{"domains":[]}`)
+		if _, err := os.Stat(path.Join(domains, "dns.json")); !os.IsNotExist(err) {
+			t.Fatalf("clone %v: the token came back (%v)", clone, err)
+		}
+	}
+}
+
 // A clone leaves the box's identity where it is: what the backup holds of it is
 // not asked for, and said so.
 func TestCloneRestoreSkipsIdentity(t *testing.T) {
