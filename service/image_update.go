@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -475,6 +476,16 @@ func verdict(ctx context.Context, cli dockerDaemon, composeApp *ComposeApp, cont
 			reason(image, registry.reason)
 			continue
 		}
+		if registry.notPublished {
+			// in no registry, held on this box: a tag made here has nothing to update to, and it
+			// does not stop the check of the app's other images (CasaOS#322)
+			if digests, _ := runningDigests(ctx, cli, containers[name], image); len(digests) > 0 {
+				answered = true
+				continue
+			}
+			reason(image, "no registry publishes it, and this box does not hold it")
+			continue
+		}
 
 		digests, fromDisk := runningDigests(ctx, cli, containers[name], image)
 		if len(digests) == 0 {
@@ -546,6 +557,9 @@ func publishesNothing(composeApp *ComposeApp) bool {
 type registryDigest struct {
 	digest string
 	reason string
+	// the registry answered that it has no such image (docker.ErrNotPublished): a tag made on
+	// this box, a copy kept to go back to (CasaOS#322)
+	notPublished bool
 }
 
 func distinctImages(composeApps map[string]*ComposeApp) []string {
@@ -585,9 +599,16 @@ func checkRegistries(ctx context.Context, images []string) map[string]registryDi
 
 			if err := groupCtx.Err(); err != nil {
 				answer.reason = "the check was cancelled before its registry was asked"
-			} else if digest, err := docker.RegistryDigest(image); err != nil {
+			} else if digest, err := docker.RegistryDigest(image); errors.Is(err, docker.ErrNotPublished) {
+				logger.Info("no registry publishes the image", zap.String("image", image), zap.Error(err))
+				answer.notPublished = true
+			} else if err != nil {
 				logger.Info("cannot reach registry for image, skipping", zap.String("image", image), zap.Error(err))
 				answer.reason = "its registry could not be reached"
+				var status *docker.RegistryStatusError
+				if errors.As(err, &status) {
+					answer.reason = "its registry answered " + status.Status
+				}
 			} else {
 				answer.digest = digest
 			}

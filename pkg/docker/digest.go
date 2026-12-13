@@ -48,7 +48,48 @@ func RegistryDigest(imageName string) (string, error) {
 		return "", err
 	}
 
-	return GetDigest(url, token)
+	digest, err := GetDigest(url, token)
+	return digest, notPublishedOr(err, imageName)
+}
+
+// ErrNotPublished is a registry's answer that it has no such image, or none it shows a box that
+// holds no credentials for it (CasaOS#322): Docker Hub answers 401 for a repository that does not
+// exist, GHCR 403, both 404 for a tag that does not. That is an answer, not a registry that could
+// not be reached: a tag made on this box is in no registry at all.
+var ErrNotPublished = errors.New("the registry does not publish it")
+
+// RegistryStatusError is a registry that answered a manifest HEAD with another status than 200.
+type RegistryStatusError struct {
+	Status string // "401 Unauthorized"
+	Code   int
+	Auth   string // its www-authenticate header
+}
+
+func (e *RegistryStatusError) Error() string {
+	return fmt.Sprintf("registry responded to head request with %q, auth: %q", e.Status, e.Auth)
+}
+
+// notPublishedOr is err, or ErrNotPublished when err is the registry saying it has no such image
+// for this box.
+func notPublishedOr(err error, imageName string) error {
+	var status *RegistryStatusError
+	if !errors.As(err, &status) {
+		return err // never answered: not evidence of anything
+	}
+
+	switch status.Code {
+	case http.StatusNotFound:
+	case http.StatusUnauthorized, http.StatusForbidden:
+		// refused while this box holds credentials for it: a login that stopped working, and the
+		// image may well have moved behind it
+		if auth, _ := EncodedAuth(imageName); auth != "" {
+			return err
+		}
+	default:
+		return err // 429, 5xx: the registry could not say
+	}
+
+	return fmt.Errorf("%w (%s)", ErrNotPublished, status.Status)
 }
 
 // ContainsDigest reports whether a local image's RepoDigests include one digest.
@@ -200,7 +241,7 @@ func GetDigest(url string, token string) (string, error) {
 		if wwwAuthHeader == "" {
 			wwwAuthHeader = "not present"
 		}
-		return "", fmt.Errorf("registry responded to head request with %q, auth: %q", res.Status, wwwAuthHeader)
+		return "", &RegistryStatusError{Status: res.Status, Code: res.StatusCode, Auth: wwwAuthHeader}
 	}
 	return res.Header.Get(ContentDigestHeader), nil
 }

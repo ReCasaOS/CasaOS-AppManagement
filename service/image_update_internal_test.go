@@ -700,3 +700,76 @@ func TestASaveThatCannotLandLeavesNothingBehind(t *testing.T) {
 	assert.Equal(t, len(entries), 1)
 	assert.Equal(t, entries[0].Name(), "image_updates.json")
 }
+
+// CasaOS#322: a tag made on this box (a copy kept to go back to) is in no registry. Docker Hub
+// answers 401 for it, which is an answer: the box holds the image, it has nothing to update
+// to, and the app's other image is still checked.
+func TestVerdictTakesAnImageNoRegistryPublishesAsLocal(t *testing.T) {
+	app := appWith(map[string]string{
+		"main":     "acme/main:1.0",
+		"rollback": "main-rollback:2026-11-08",
+	})
+	cli := fakeDaemon{repoDigests: map[string][]string{
+		"sha256:main": {"acme/main@sha256:stale"},
+		// a retag keeps the repo digest of the image it was made from
+		"sha256:copy": {"acme/main@sha256:older"},
+	}}
+	containers := map[string][]dockertypes.Container{
+		"main":     {containerOf("main", "sha256:main")},
+		"rollback": {containerOf("rollback", "sha256:copy")},
+	}
+	published := map[string]registryDigest{
+		"acme/main:1.0":            {digest: "sha256:published"},
+		"main-rollback:2026-11-08": {notPublished: true},
+	}
+
+	updatable, reason := verdict(context.Background(), cli, app, containers, published)
+	assert.Equal(t, reason, "")
+	assert.Assert(t, updatable)
+
+	// and up to date when the registry image did not move
+	published["acme/main:1.0"] = registryDigest{digest: "sha256:stale"}
+	updatable, reason = verdict(context.Background(), cli, app, containers, published)
+	assert.Equal(t, reason, "")
+	assert.Assert(t, !updatable)
+
+	// held only as a tag on disk, no container: still local
+	cli.repoDigests["main-rollback:2026-11-08"] = []string{}
+	updatable, reason = verdict(context.Background(), cli, app, map[string][]dockertypes.Container{
+		"main": {containerOf("main", "sha256:main")},
+	}, published)
+	assert.Equal(t, reason, "")
+	assert.Assert(t, !updatable)
+}
+
+// An app that runs nothing but a tag of its own is up to date, not unchecked on every sweep.
+func TestVerdictAnAppOfLocalImagesOnlyHasNoUpdate(t *testing.T) {
+	app := appWith(map[string]string{"main": "main-rollback:2026-11-08"})
+	cli := fakeDaemon{repoDigests: map[string][]string{"sha256:copy": {}}}
+	containers := map[string][]dockertypes.Container{"main": {containerOf("main", "sha256:copy")}}
+
+	updatable, reason := verdict(context.Background(), cli, app, containers,
+		map[string]registryDigest{"main-rollback:2026-11-08": {notPublished: true}})
+
+	assert.Equal(t, reason, "")
+	assert.Assert(t, !updatable)
+}
+
+// In no registry and not on this box either: nothing says what the app would run, so it is
+// unchecked, and the message says that rather than an unreachable registry.
+func TestVerdictAnImageInNoRegistryAndNotHereIsUnchecked(t *testing.T) {
+	app := appWith(map[string]string{
+		"main": "acme/main:1.0",
+		"gone": "typo/imgae:1.0",
+	})
+	cli := fakeDaemon{repoDigests: map[string][]string{"sha256:main": {"acme/main@sha256:current"}}}
+	containers := map[string][]dockertypes.Container{"main": {containerOf("main", "sha256:main")}}
+
+	updatable, reason := verdict(context.Background(), cli, app, containers, map[string]registryDigest{
+		"acme/main:1.0":  {digest: "sha256:current"},
+		"typo/imgae:1.0": {notPublished: true},
+	})
+
+	assert.Assert(t, !updatable)
+	assert.Equal(t, reason, "typo/imgae:1.0: no registry publishes it, and this box does not hold it")
+}
