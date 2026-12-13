@@ -478,8 +478,9 @@ func verdict(ctx context.Context, cli dockerDaemon, composeApp *ComposeApp, cont
 		}
 		if registry.notPublished {
 			// in no registry, held on this box: a tag made here has nothing to update to, and it
-			// does not stop the check of the app's other images (CasaOS#322)
-			if digests, _ := runningDigests(ctx, cli, containers[name], image); len(digests) > 0 {
+			// does not stop the check of the app's other images (CasaOS#322). The reference itself
+			// is asked: a container of the service may run what an earlier compose file named
+			if _, _, err := cli.ImageInspectWithRaw(ctx, image); err == nil {
 				answered = true
 				continue
 			}

@@ -712,7 +712,8 @@ func TestVerdictTakesAnImageNoRegistryPublishesAsLocal(t *testing.T) {
 	cli := fakeDaemon{repoDigests: map[string][]string{
 		"sha256:main": {"acme/main@sha256:stale"},
 		// a retag keeps the repo digest of the image it was made from
-		"sha256:copy": {"acme/main@sha256:older"},
+		"sha256:copy":              {"acme/main@sha256:older"},
+		"main-rollback:2026-11-08": {"acme/main@sha256:older"},
 	}}
 	containers := map[string][]dockertypes.Container{
 		"main":     {containerOf("main", "sha256:main")},
@@ -734,7 +735,6 @@ func TestVerdictTakesAnImageNoRegistryPublishesAsLocal(t *testing.T) {
 	assert.Assert(t, !updatable)
 
 	// held only as a tag on disk, no container: still local
-	cli.repoDigests["main-rollback:2026-11-08"] = []string{}
 	updatable, reason = verdict(context.Background(), cli, app, map[string][]dockertypes.Container{
 		"main": {containerOf("main", "sha256:main")},
 	}, published)
@@ -742,10 +742,24 @@ func TestVerdictTakesAnImageNoRegistryPublishesAsLocal(t *testing.T) {
 	assert.Assert(t, !updatable)
 }
 
+// The service's container runs what an earlier compose file named; the reference the file names
+// now is in no registry and not on this box. The container is no evidence for that reference.
+func TestVerdictALocalImageIsTheReferenceNotTheServicesContainer(t *testing.T) {
+	app := appWith(map[string]string{"main": "acme/mian:1.0"})
+	cli := fakeDaemon{repoDigests: map[string][]string{"sha256:old": {"acme/main@sha256:old"}}}
+	containers := map[string][]dockertypes.Container{"main": {containerOf("main", "sha256:old")}}
+
+	updatable, reason := verdict(context.Background(), cli, app, containers,
+		map[string]registryDigest{"acme/mian:1.0": {notPublished: true}})
+
+	assert.Assert(t, !updatable)
+	assert.Equal(t, reason, "acme/mian:1.0: no registry publishes it, and this box does not hold it")
+}
+
 // An app that runs nothing but a tag of its own is up to date, not unchecked on every sweep.
 func TestVerdictAnAppOfLocalImagesOnlyHasNoUpdate(t *testing.T) {
 	app := appWith(map[string]string{"main": "main-rollback:2026-11-08"})
-	cli := fakeDaemon{repoDigests: map[string][]string{"sha256:copy": {}}}
+	cli := fakeDaemon{repoDigests: map[string][]string{"sha256:copy": {}, "main-rollback:2026-11-08": {}}}
 	containers := map[string][]dockertypes.Container{"main": {containerOf("main", "sha256:copy")}}
 
 	updatable, reason := verdict(context.Background(), cli, app, containers,

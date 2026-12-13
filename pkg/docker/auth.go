@@ -102,6 +102,12 @@ func GetBearerHeader(challenge string, img string, registryAuth string) (string,
 	}
 	defer authResponse.Body.Close()
 
+	// a token service that could not answer is no answer: without a token the manifest is
+	// refused, and that refusal must not read as an image the registry does not have (CasaOS#322)
+	if code := authResponse.StatusCode; code == http.StatusTooManyRequests || code >= http.StatusInternalServerError {
+		return "", fmt.Errorf("the token service answered %q", authResponse.Status)
+	}
+
 	tokenResponse := &TokenResponse{}
 
 	body, err := io.ReadAll(authResponse.Body)

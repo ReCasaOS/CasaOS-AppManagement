@@ -43,13 +43,18 @@ const ContentDigestHeader = "Docker-Content-Digest"
 // running container of a service, say -- has to compare each of them against the
 // registry, and a yes/no about one set of digests cannot say which of them matched.
 func RegistryDigest(imageName string) (string, error) {
+	// read before the request it classifies: a login removed meanwhile must not turn a refusal of
+	// it into "not published"; a login that cannot be read is not "none"
+	auth, authErr := EncodedAuth(imageName)
+	anonymous := auth == "" && authErr == nil
+
 	token, url, err := tokenAndURL(imageName)
 	if err != nil {
 		return "", err
 	}
 
 	digest, err := GetDigest(url, token)
-	return digest, notPublishedOr(err, imageName)
+	return digest, notPublishedOr(err, anonymous)
 }
 
 // ErrNotPublished is a registry's answer that it has no such image, or none it shows a box that
@@ -70,8 +75,8 @@ func (e *RegistryStatusError) Error() string {
 }
 
 // notPublishedOr is err, or ErrNotPublished when err is the registry saying it has no such image
-// for this box.
-func notPublishedOr(err error, imageName string) error {
+// for this box. anonymous: the request carried no credentials of the box's.
+func notPublishedOr(err error, anonymous bool) error {
 	var status *RegistryStatusError
 	if !errors.As(err, &status) {
 		return err // never answered: not evidence of anything
@@ -82,7 +87,7 @@ func notPublishedOr(err error, imageName string) error {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		// refused while this box holds credentials for it: a login that stopped working, and the
 		// image may well have moved behind it
-		if auth, _ := EncodedAuth(imageName); auth != "" {
+		if !anonymous {
 			return err
 		}
 	default:

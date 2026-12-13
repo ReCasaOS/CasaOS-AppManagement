@@ -2,6 +2,7 @@ package docker
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,16 +25,13 @@ func headAnswering(t *testing.T, code int) error {
 // CasaOS#322: a registry that says it has no such image answered; one that cannot be reached,
 // or that answers it cannot say, did not.
 func TestARegistryThatHasNoSuchImageAnswered(t *testing.T) {
-	t.Setenv("REPO_USER", "")
-	t.Setenv("DOCKER_CONFIG", t.TempDir()) // no credentials for any registry
-
 	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
-		err := notPublishedOr(headAnswering(t, code), "main-rollback:2026-11-08")
+		err := notPublishedOr(headAnswering(t, code), true)
 		assert.Assert(t, errors.Is(err, ErrNotPublished), "status %d: %v", code, err)
 	}
 
 	for _, code := range []int{http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway} {
-		err := notPublishedOr(headAnswering(t, code), "main-rollback:2026-11-08")
+		err := notPublishedOr(headAnswering(t, code), true)
 		assert.Assert(t, err != nil && !errors.Is(err, ErrNotPublished), "status %d: %v", code, err)
 		var status *RegistryStatusError
 		assert.Assert(t, errors.As(err, &status))
@@ -48,7 +46,7 @@ func TestARegistryThatCannotBeReachedSaysNothing(t *testing.T) {
 	listener.Close()
 
 	_, err = GetDigest("http://"+addr+"/v2/acme/main/manifests/1.0", "Bearer x")
-	err = notPublishedOr(err, "acme/main:1.0")
+	err = notPublishedOr(err, true)
 	assert.Assert(t, err != nil && !errors.Is(err, ErrNotPublished), "%v", err)
 	var status *RegistryStatusError
 	assert.Assert(t, !errors.As(err, &status))
@@ -57,14 +55,35 @@ func TestARegistryThatCannotBeReachedSaysNothing(t *testing.T) {
 // A refusal while the box holds credentials for the registry is a login that stopped working,
 // not an image that is nowhere: the image may have moved behind it.
 func TestARefusalWithCredentialsIsNoAnswer(t *testing.T) {
-	t.Setenv("REPO_USER", "someone")
-	t.Setenv("REPO_PASS", "secret")
-
 	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
-		err := notPublishedOr(headAnswering(t, code), "private.example/main:1.0")
+		err := notPublishedOr(headAnswering(t, code), false)
 		assert.Assert(t, err != nil && !errors.Is(err, ErrNotPublished), "status %d: %v", code, err)
 	}
 	// a tag that does not exist is not found whoever asks
-	err := notPublishedOr(headAnswering(t, http.StatusNotFound), "private.example/main:1.0")
+	err := notPublishedOr(headAnswering(t, http.StatusNotFound), false)
 	assert.Assert(t, errors.Is(err, ErrNotPublished))
+}
+
+// A token service that cannot answer leaves the manifest refused for want of a token: that
+// refusal is no "not published" (CasaOS#322).
+func TestATokenServiceThatCannotAnswerIsNoAnswer(t *testing.T) {
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(`{"errors":[{"code":"UNAVAILABLE"}]}`))
+		}))
+		_, err := GetBearerHeader(fmt.Sprintf(`bearer realm="%s/token",service="registry"`, server.URL), "main-rollback:2026-11-08", "")
+		server.Close()
+		assert.Assert(t, err != nil, "status %d", code)
+	}
+
+	// a token service that refuses still gives way to the manifest's own answer, as before
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"errors":[{"code":"DENIED"}]}`))
+	}))
+	defer server.Close()
+	token, err := GetBearerHeader(fmt.Sprintf(`bearer realm="%s/token",service="registry"`, server.URL), "main-rollback:2026-11-08", "")
+	assert.NilError(t, err)
+	assert.Equal(t, token, "Bearer ")
 }
