@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"gotest.tools/v3/assert"
@@ -86,4 +88,26 @@ func TestATokenServiceThatCannotAnswerIsNoAnswer(t *testing.T) {
 	token, err := GetBearerHeader(fmt.Sprintf(`bearer realm="%s/token",service="registry"`, server.URL), "main-rollback:2026-11-08", "")
 	assert.NilError(t, err)
 	assert.Equal(t, token, "Bearer ")
+}
+
+// A credential helper that cannot run is no "no login": the update check would read the refusal
+// that follows as an image the registry lacks. A pull still goes on anonymously, as before.
+func TestABrokenCredentialHelperIsNotNoLogin(t *testing.T) {
+	dir := t.TempDir()
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"credsStore":"casaos-322-missing-helper"}`), 0o600))
+	t.Setenv("DOCKER_CONFIG", dir)
+	t.Setenv("REPO_USER", "")
+
+	auth, err := loginOf("main-rollback:2026-11-08")
+	assert.Assert(t, err != nil, "auth %q", auth)
+
+	auth, err = EncodedAuth("main-rollback:2026-11-08")
+	assert.NilError(t, err)
+	assert.Equal(t, auth, "")
+
+	// a config with no login at all is "none", not a failure
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{}`), 0o600))
+	auth, err = loginOf("main-rollback:2026-11-08")
+	assert.NilError(t, err)
+	assert.Equal(t, auth, "")
 }

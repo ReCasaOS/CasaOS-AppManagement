@@ -52,6 +52,22 @@ func EncodedEnvAuth(ref string) (string, error) {
 // (~/.docker/config.json, the home of the user this process runs as when it has no HOME), then
 // the root of the file system, where a container that had the config mounted found it.
 func EncodedConfigAuth(ref string) (string, error) {
+	return configAuth(ref, false)
+}
+
+// loginOf is EncodedAuth that also fails when a credential helper cannot be asked: "no login" must
+// mean none was found, for the update check reads a refusal without one as an image the registry
+// lacks (CasaOS#322). Pulls keep EncodedAuth, which goes on anonymously.
+func loginOf(ref string) (string, error) {
+	if auth, err := EncodedEnvAuth(ref); err == nil {
+		return auth, nil
+	}
+	return configAuth(ref, true)
+}
+
+// configAuth is EncodedConfigAuth; strict returns a credential helper's failure instead of
+// reading it as no login.
+func configAuth(ref string, strict bool) (string, error) {
 	server, err := loginServerOf(ref)
 	if err != nil {
 		return "", err
@@ -71,7 +87,10 @@ func EncodedConfigAuth(ref string) (string, error) {
 			continue
 		}
 		credStore := CredentialsStore(*configFile)
-		auth, _ := credStore.Get(server) // returns (types.AuthConfig{}) if server not in credStore
+		auth, err := credStore.Get(server) // returns (types.AuthConfig{}) if server not in credStore
+		if err != nil && strict {
+			return "", err
+		}
 
 		if auth != (types.AuthConfig{}) {
 			return EncodeAuth(auth)

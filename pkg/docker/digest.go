@@ -45,10 +45,11 @@ const ContentDigestHeader = "Docker-Content-Digest"
 func RegistryDigest(imageName string) (string, error) {
 	// read before the request it classifies: a login removed meanwhile must not turn a refusal of
 	// it into "not published"; a login that cannot be read is not "none"
-	auth, authErr := EncodedAuth(imageName)
+	auth, authErr := loginOf(imageName)
 	anonymous := auth == "" && authErr == nil
 
-	token, url, err := tokenAndURL(imageName)
+	// the request carries the login just read, not one read again
+	token, url, err := tokenAndURLWith(imageName, auth)
 	if err != nil {
 		return "", err
 	}
@@ -307,7 +308,12 @@ func tokenAndURL(imageName string) (string, string, error) {
 		return "", "", err
 	}
 
-	registryAuth := TransformAuth(opts.RegistryAuth)
+	return tokenAndURLWith(imageName, opts.RegistryAuth)
+}
+
+// tokenAndURL with the box's login for the image already read (EncodedAuth's form).
+func tokenAndURLWith(imageName, auth string) (string, string, error) {
+	registryAuth := TransformAuth(auth)
 	challenge, err := GetChallenge(imageName)
 	if err != nil {
 		return "", "", err
