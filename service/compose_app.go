@@ -1912,14 +1912,14 @@ func (a *ComposeApp) UpdateEventPropertiesFromStoreInfo(eventProperties map[stri
 }
 
 func healthCheckURL(scheme, hostname, port, index string) string {
-	// JoinHostPort brackets a bare IPv6 address and leaves IPv4 and names alone; a hostname given with its
-	// brackets loses them first, so it gets one pair.
-	hostname = strings.TrimSuffix(strings.TrimPrefix(hostname, "["), "]")
-	// a link-local zone ("fe80::1%eth0") is written %25 in a URL
-	if !strings.Contains(hostname, "%25") {
-		hostname = strings.Replace(hostname, "%", "%25", 1)
+	// A hostname given with its brackets is already written as in a URL. A bare one goes through JoinHostPort,
+	// which brackets an IPv6 address and leaves IPv4 and names alone; its link-local zone ("fe80::1%eth0") is
+	// written %25 in a URL.
+	host := hostname + ":" + port
+	if !strings.HasPrefix(hostname, "[") {
+		host = net.JoinHostPort(strings.Replace(hostname, "%", "%25", 1), port)
 	}
-	return fmt.Sprintf("%s://%s/%s", scheme, net.JoinHostPort(hostname, port), strings.TrimLeft(index, "/"))
+	return fmt.Sprintf("%s://%s/%s", scheme, host, strings.TrimLeft(index, "/"))
 }
 
 func (a *ComposeApp) HealthCheck() (bool, error) {

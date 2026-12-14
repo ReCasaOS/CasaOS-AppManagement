@@ -11,6 +11,7 @@ func TestHealthCheckURL(t *testing.T) {
 		{"bracketed IPv6", "[fd00::5]", "/", "http://[fd00::5]:8080/"},
 		{"link-local zone", "fe80::1%eth0", "/", "http://[fe80::1%25eth0]:8080/"},
 		{"encoded zone", "[fe80::1%25eth0]", "/", "http://[fe80::1%25eth0]:8080/"},
+		{"zone named 25", "fe80::1%25", "/", "http://[fe80::1%2525]:8080/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := healthCheckURL("http", tc.hostname, "8080", tc.index); got != tc.want {
