@@ -1917,7 +1917,11 @@ func healthCheckURL(scheme, hostname, port, index string) string {
 	// written %25 in a URL.
 	host := hostname + ":" + port
 	if !strings.HasPrefix(hostname, "[") {
-		host = net.JoinHostPort(strings.Replace(hostname, "%", "%25", 1), port)
+		bare := hostname
+		if strings.Contains(bare, ":") { // an IPv6 literal: a name keeps its own escapes
+			bare = strings.Replace(bare, "%", "%25", 1)
+		}
+		host = net.JoinHostPort(bare, port)
 	}
 	return fmt.Sprintf("%s://%s/%s", scheme, host, strings.TrimLeft(index, "/"))
 }
