@@ -12,6 +12,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/utils"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/errdefs"
+	"github.com/docker/go-connections/nat"
 	"github.com/labstack/echo/v4"
 )
 
@@ -189,17 +190,7 @@ func describeContainer(ctx context.Context, inspected *types.ContainerJSON) code
 		}
 		sort.Strings(networks)
 
-		for port, bindings := range inspected.NetworkSettings.Ports {
-			for _, binding := range bindings {
-				host, container, protocol := binding.HostPort, port.Port(), port.Proto()
-				ports = append(ports, codegen.ContainerPortMapping{
-					Host: &host, Container: &container, Protocol: &protocol,
-				})
-			}
-		}
-		// Docker answers in no order, and a panel that reshuffles between two
-		// refreshes cannot be read.
-		sort.Slice(ports, func(i, j int) bool { return *ports[i].Container < *ports[j].Container })
+		ports = containerPorts(inspected.NetworkSettings.Ports)
 	}
 	detail.Networks = &networks
 	detail.Ports = &ports
@@ -229,4 +220,27 @@ func describeContainer(ctx context.Context, inspected *types.ContainerJSON) code
 	detail.Volumes = &volumes
 
 	return detail
+}
+
+// containerPorts lists the published ports of a container.
+func containerPorts(published nat.PortMap) []codegen.ContainerPortMapping {
+	ports := []codegen.ContainerPortMapping{}
+	for port, bindings := range published {
+		// A dual-stack Docker binds each port on 0.0.0.0 and on ::.
+		seen := map[string]bool{}
+		for _, binding := range bindings {
+			if seen[binding.HostPort] {
+				continue
+			}
+			seen[binding.HostPort] = true
+			host, container, protocol := binding.HostPort, port.Port(), port.Proto()
+			ports = append(ports, codegen.ContainerPortMapping{
+				Host: &host, Container: &container, Protocol: &protocol,
+			})
+		}
+	}
+	// Docker answers in no order, and a panel that reshuffles between two
+	// refreshes cannot be read.
+	sort.Slice(ports, func(i, j int) bool { return *ports[i].Container < *ports[j].Container })
+	return ports
 }

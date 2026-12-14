@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1910,6 +1911,11 @@ func (a *ComposeApp) UpdateEventPropertiesFromStoreInfo(eventProperties map[stri
 	return nil
 }
 
+func healthCheckURL(scheme, hostname, port, index string) string {
+	// JoinHostPort brackets a bare IPv6 address and leaves IPv4 and names alone.
+	return fmt.Sprintf("%s://%s/%s", scheme, net.JoinHostPort(hostname, port), strings.TrimLeft(index, "/"))
+}
+
 func (a *ComposeApp) HealthCheck() (bool, error) {
 	storeInfo, err := a.StoreInfo(false)
 	if err != nil {
@@ -1926,13 +1932,7 @@ func (a *ComposeApp) HealthCheck() (bool, error) {
 		hostname = *storeInfo.Hostname
 	}
 
-	url := fmt.Sprintf(
-		"%s://%s:%s/%s",
-		scheme,
-		hostname,
-		storeInfo.PortMap,
-		strings.TrimLeft(storeInfo.Index, "/"),
-	)
+	url := healthCheckURL(scheme, hostname, storeInfo.PortMap, storeInfo.Index)
 
 	logger.Info("checking compose app health at the specified web port...", zap.String("name", a.Name), zap.Any("url", url))
 
