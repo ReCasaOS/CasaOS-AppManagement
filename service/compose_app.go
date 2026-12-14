@@ -1912,7 +1912,9 @@ func (a *ComposeApp) UpdateEventPropertiesFromStoreInfo(eventProperties map[stri
 }
 
 func healthCheckURL(scheme, hostname, port, index string) string {
-	// JoinHostPort brackets a bare IPv6 address and leaves IPv4 and names alone.
+	// JoinHostPort brackets a bare IPv6 address and leaves IPv4 and names alone; a hostname given with its
+	// brackets loses them first, so it gets one pair.
+	hostname = strings.TrimSuffix(strings.TrimPrefix(hostname, "["), "]")
 	return fmt.Sprintf("%s://%s/%s", scheme, net.JoinHostPort(hostname, port), strings.TrimLeft(index, "/"))
 }
 
