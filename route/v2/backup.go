@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
@@ -435,14 +437,29 @@ func (a *AppManagement) SetBackupSchedules(ctx echo.Context, params codegen.SetB
 	}
 
 	lastRuns := map[string]time.Time{}
+	names := map[string]string{}
 	for _, schedule := range existing {
-		lastRuns[schedule.App+"\x00"+schedule.Destination] = schedule.LastRun
+		key := schedule.App + "\x00" + schedule.Destination
+		lastRuns[key] = schedule.LastRun
+		names[key] = schedule.Name
 	}
 
 	schedules := make([]service.BackupSchedule, 0, len(incoming))
 	for _, item := range incoming {
 		schedule := fromCodegenSchedule(item)
 		schedule.LastRun = lastRuns[schedule.App+"\x00"+schedule.Destination]
+
+		// A name left out of the body is kept, like LastRun: a screen or a Fleet
+		// master from before names would otherwise wipe every one. Sent empty,
+		// it clears.
+		if item.Name == nil {
+			schedule.Name = names[schedule.App+"\x00"+schedule.Destination]
+		} else if name, err := cleanScheduleName(*item.Name); err != nil {
+			message := err.Error()
+			return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
+		} else {
+			schedule.Name = name
+		}
 
 		if _, err := service.IsDue(schedule, time.Now()); err != nil {
 			message := err.Error()
@@ -560,13 +577,30 @@ func runsFor(ctx echo.Context, records []service.BackupRunRecord) []codegen.Back
 	return out
 }
 
+// maxScheduleName is how long a schedule's name may be, in characters.
+const maxScheduleName = 60
+
+// cleanScheduleName trims a name and refuses what would not sit on one line of a
+// card: longer than the limit, or holding a line break or other control character.
+func cleanScheduleName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if utf8.RuneCountInString(name) > maxScheduleName {
+		return "", fmt.Errorf("a schedule name is at most %d characters", maxScheduleName)
+	}
+	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return "", errors.New("a schedule name is one line of text")
+	}
+
+	return name, nil
+}
+
 func toCodegenSchedule(schedule service.BackupSchedule, now time.Time) codegen.BackupSchedule {
 	weekday := int(schedule.Weekday)
 	every := string(schedule.Every)
 	lastRun := schedule.LastRun
 
 	out := codegen.BackupSchedule{
-		App: schedule.App, Destination: schedule.Destination,
+		Name: &schedule.Name, App: schedule.App, Destination: schedule.Destination,
 		Every: codegen.BackupScheduleEvery(every), At: schedule.At,
 		Weekday: &weekday, Keep: &schedule.Keep,
 		HoldStill: &schedule.HoldStill, Enabled: &schedule.Enabled,

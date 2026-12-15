@@ -28,6 +28,9 @@ const (
 // BackupSchedule is one standing arrangement: this app, to this destination, at
 // this time.
 type BackupSchedule struct {
+	// Name is what the person calls this schedule. Optional; the same text sits on
+	// every row the screen groups into one card.
+	Name        string        `json:"name,omitempty"`
 	App         string        `json:"app"`
 	Destination string        `json:"destination"`
 	Every       ScheduleEvery `json:"every"`

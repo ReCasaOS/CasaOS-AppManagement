@@ -6297,6 +6297,14 @@ components:
         - every
         - at
       properties:
+        name:
+          type: string
+          maxLength: 60
+          description: |-
+            Optional name the person gave this schedule, at most 60 characters, one
+            line. The same name is stored on every row of one card. Left out of a PUT
+            it keeps the name on disk; sent empty it clears it.
+          example: "Jellyfin Daily Backup"
         app:
           type: string
           example: "nextcloud"
