@@ -54,7 +54,9 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	// a node written by hand (renderD128) at its usual place in the container is enough: the whole
 	// directory is not added next to it. A single node given another path is not enough; the whole
 	// directory mapped anywhere is, as it always was.
-	if !slices.ContainsFunc(s.Devices, func(d types.DeviceMapping) bool { return d.Source == gpu.DevDRI || underDRI(d.Target) }) {
+	if !slices.ContainsFunc(s.Devices, func(d types.DeviceMapping) bool {
+		return d.Source == gpu.DevDRI || (underDRI(d.Source) && underDRI(d.Target))
+	}) {
 		devices := make([]types.DeviceMapping, 0, len(s.Devices)+1)
 		devices = append(devices, s.Devices...)
 		// "rwm" is what compose-go sets for a device written in a file; the daemon takes the field
@@ -329,6 +331,23 @@ var GPUInspectServices = inspectGPUServices
 
 // inspectGPUServices inspects the containers of the services that ask for the GPU or map /dev/dri, by service name.
 func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+	return inspectServicesWhere(ctx, a, gpuWanted)
+}
+
+// GPUInspectManual is a seam for tests: inspectManualServices.
+var GPUInspectManual = inspectManualServices
+
+// inspectManualServices inspects the containers of the services that only map /dev/dri by hand,
+// for the status of one app. Never an error: what it cannot read hides nothing of the others.
+func inspectManualServices(ctx context.Context, a *ComposeApp) map[string][]dockertypes.ContainerJSON {
+	out, err := inspectServicesWhere(ctx, a, func(s types.ServiceConfig) bool { return !gpuWanted(s) && mapsDRI(s) })
+	if err != nil {
+		logger.Error("failed to inspect the containers of an app that maps /dev/dri by hand", zap.Error(err), zap.String("name", a.Name))
+	}
+	return out
+}
+
+func inspectServicesWhere(ctx context.Context, a *ComposeApp, keep func(types.ServiceConfig) bool) (map[string][]dockertypes.ContainerJSON, error) {
 	apiService, dockerClient, err := apiService()
 	if err != nil {
 		return nil, err
@@ -341,15 +360,11 @@ func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]docker
 	}
 
 	out := map[string][]dockertypes.ContainerJSON{}
-	for name, ids := range gpuContainerIDs(a, summaries) {
+	for name, ids := range containerIDsWhere(a, summaries, keep) {
 		for _, id := range ids {
 			c, err := MyService.Docker().DescribeContainer(ctx, id)
 			if err != nil {
-				// a service that only maps /dev/dri by hand must not hide what the others have
-				if !gpuWanted(a.Services[name]) {
-					continue
-				}
-				return nil, err
+				return out, err
 			}
 			out[name] = append(out[name], *c)
 		}
@@ -359,9 +374,13 @@ func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]docker
 
 // gpuContainerIDs keeps the containers that belong to a service asking for the GPU, by service name.
 func gpuContainerIDs(a *ComposeApp, summaries []api.ContainerSummary) map[string][]string {
+	return containerIDsWhere(a, summaries, gpuWanted)
+}
+
+func containerIDsWhere(a *ComposeApp, summaries []api.ContainerSummary, keep func(types.ServiceConfig) bool) map[string][]string {
 	ids := map[string][]string{}
 	for _, summary := range summaries {
-		if svc, ok := a.Services[summary.Service]; ok && (gpuWanted(svc) || mapsDRI(svc)) {
+		if svc, ok := a.Services[summary.Service]; ok && keep(svc) {
 			ids[summary.Service] = append(ids[summary.Service], summary.ID)
 		}
 	}
@@ -373,11 +392,19 @@ func gpuContainerIDs(a *ComposeApp, summaries []api.ContainerSummary) map[string
 // it fails the answer is logged and the states are those of an app with no container.
 func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[string]string {
 	var containers map[string][]dockertypes.ContainerJSON
-	if a.wantsGPU() || a.mapsDRI() {
+	if a.wantsGPU() {
 		var err error
 		if containers, err = GPUInspectServices(ctx, a); err != nil {
 			logger.Error("failed to inspect the containers of an app for its GPU state", zap.Error(err), zap.String("name", a.Name))
 			containers = nil
+		}
+	}
+	if a.mapsDRI() {
+		if containers == nil {
+			containers = map[string][]dockertypes.ContainerJSON{}
+		}
+		for name, list := range GPUInspectManual(ctx, a) {
+			containers[name] = append(containers[name], list...)
 		}
 	}
 

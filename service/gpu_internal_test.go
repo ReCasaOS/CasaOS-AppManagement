@@ -16,6 +16,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/docker/compose/v5/pkg/api"
 	dockertypes "github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 )
@@ -75,6 +76,11 @@ func TestWithGPU(t *testing.T) {
 				s.Devices = []types.DeviceMapping{{Source: "/dev/dri", Target: "/dev/gpu", Permissions: "r"}}
 			}),
 			wantDevices: []types.DeviceMapping{{Source: "/dev/dri", Target: "/dev/gpu", Permissions: "r"}}, wantGroups: []string{"104"}},
+		{name: "another device given a path under /dev/dri", host: hostWith(104),
+			svc: gpuSvc(true, func(s *types.ServiceConfig) {
+				s.Devices = []types.DeviceMapping{{Source: "/dev/video0", Target: "/dev/dri/video0"}}
+			}),
+			wantDevices: []types.DeviceMapping{{Source: "/dev/video0", Target: "/dev/dri/video0"}, dri}, wantGroups: []string{"104"}},
 		{name: "groups merged", host: hostWith(104, 44),
 			svc: gpuSvc(true, func(s *types.ServiceConfig) {
 				s.GroupAdd = []string{"render", "104"}
@@ -1247,8 +1253,8 @@ func TestGPUServiceStatesSurvivesADockerError(t *testing.T) {
 // A file that maps a node under /dev/dri by hand and does not ask for the GPU reads `manual` when
 // a container runs; the same file without a running container, or without such a device, reads off.
 func TestGPUServiceStatesManualDevice(t *testing.T) {
-	old := GPUInspectServices
-	t.Cleanup(func() { GPUInspectServices = old })
+	old := GPUInspectManual
+	t.Cleanup(func() { GPUInspectManual = old })
 	run := func(running bool, devices ...string) dockertypes.ContainerJSON {
 		hc := &container.HostConfig{}
 		for _, d := range devices {
@@ -1258,12 +1264,12 @@ func TestGPUServiceStatesManualDevice(t *testing.T) {
 			State: &dockertypes.ContainerState{Running: running}, HostConfig: hc,
 		}}
 	}
-	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+	GPUInspectManual = func(context.Context, *ComposeApp) map[string][]dockertypes.ContainerJSON {
 		return map[string][]dockertypes.ContainerJSON{
 			"hand": {run(true, "/dev/dri/renderD128")}, "stopped": {run(false, "/dev/dri")}, "other": {run(true, "/dev/video0")},
 			// the file says it, the daemon did not apply it (the node was missing at the start)
 			"dropped": {run(true)},
-		}, nil
+		}
 	}
 	withDev := func(src string) types.ServiceConfig {
 		return gpuSvc(false, func(s *types.ServiceConfig) { s.Devices = []types.DeviceMapping{{Source: src, Target: src}} })
@@ -1281,16 +1287,15 @@ func TestGPUServiceStatesManualDevice(t *testing.T) {
 	}
 }
 
-func TestGPURecoveryLeavesAManualServiceAlone(t *testing.T) {
-	failed := dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{State: &dockertypes.ContainerState{Error: "no such device"}}}
+func TestGPUContainerIDsLeaveAManualServiceOut(t *testing.T) {
 	app := &ComposeApp{Services: types.Services{
 		"gpu": gpuSvc(true, nil),
 		"hand": gpuSvc(false, func(s *types.ServiceConfig) {
 			s.Devices = []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/dri/renderD128"}}
 		}),
 	}}
-	got := gpuAskingContainers(app, map[string][]dockertypes.ContainerJSON{"gpu": {failed}, "hand": {failed, failed}})
-	if len(got) != 1 {
-		t.Errorf("containers = %d, want the one of the service that asks", len(got))
+	got := gpuContainerIDs(app, []api.ContainerSummary{{ID: "a", Service: "gpu"}, {ID: "b", Service: "hand"}})
+	if want := map[string][]string{"gpu": {"a"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ids = %v, want %v", got, want)
 	}
 }
