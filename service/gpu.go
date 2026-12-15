@@ -50,13 +50,8 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 		return s
 	}
 
-	hasDRI := false
-	for _, d := range s.Devices {
-		if d.Source == gpu.DevDRI {
-			hasDRI = true
-		}
-	}
-	if !hasDRI {
+	// a node written by hand (renderD128) is enough: the whole directory is not added next to it
+	if !mapsDRI(s) {
 		devices := make([]types.DeviceMapping, 0, len(s.Devices)+1)
 		devices = append(devices, s.Devices...)
 		// "rwm" is what compose-go sets for a device written in a file; the daemon takes the field
@@ -81,6 +76,13 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	}
 	s.GroupAdd = groups
 	return s
+}
+
+// mapsDRI reports whether s maps /dev/dri or a node under it.
+func mapsDRI(s types.ServiceConfig) bool {
+	return slices.ContainsFunc(s.Devices, func(d types.DeviceMapping) bool {
+		return d.Source == gpu.DevDRI || strings.HasPrefix(d.Source, gpu.DevDRI+"/")
+	})
 }
 
 var nvidiaCDIDevice = types.DeviceMapping{Source: gpu.NvidiaCDIAll, Target: gpu.NvidiaCDIAll, Permissions: "rwm"}
@@ -155,6 +157,16 @@ func keepsDevice(s types.ServiceConfig, d types.DeviceMapping) bool {
 func (a *ComposeApp) wantsGPU() bool {
 	for _, s := range a.Services {
 		if gpuWanted(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// mapsDRI reports whether a service maps /dev/dri by hand without asking for the GPU.
+func (a *ComposeApp) mapsDRI() bool {
+	for _, s := range a.Services {
+		if !gpuWanted(s) && mapsDRI(s) {
 			return true
 		}
 	}
@@ -261,7 +273,8 @@ func (a *ComposeApp) throughCreate(ctx context.Context, service composeStopCreat
 // GPUHost reads the host's GPUs; a variable so route tests can replace it.
 var GPUHost = func() gpu.Host { return detectGPU() }
 
-// gpuState is what one service has of the GPU: off if it does not ask. A running container is
+// gpuState is what one service has of the GPU: off if it does not ask (GPUServiceStates says `manual`
+// for one that maps /dev/dri by hand and runs). A running container is
 // active when it has a gpu device request or a cdi one for an NVIDIA device, or when its file asks
 // NVIDIA itself; one with /dev/dri only is active too, unless the host's NVIDIA is ready: then a
 // restart would add the card, and it is pending. Else (no container, one not running, or one with neither) pending when the host can
@@ -299,7 +312,7 @@ func gpuState(wanted, asksNVIDIA bool, host gpu.Host, c *dockertypes.ContainerJS
 // GPUInspectServices is a seam for tests: inspectGPUServices.
 var GPUInspectServices = inspectGPUServices
 
-// inspectGPUServices inspects the containers of the services that ask for the GPU, by service name.
+// inspectGPUServices inspects the containers of the services that ask for the GPU or map /dev/dri, by service name.
 func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
 	apiService, dockerClient, err := apiService()
 	if err != nil {
@@ -329,7 +342,7 @@ func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]docker
 func gpuContainerIDs(a *ComposeApp, summaries []api.ContainerSummary) map[string][]string {
 	ids := map[string][]string{}
 	for _, summary := range summaries {
-		if svc, ok := a.Services[summary.Service]; ok && gpuWanted(svc) {
+		if svc, ok := a.Services[summary.Service]; ok && (gpuWanted(svc) || mapsDRI(svc)) {
 			ids[summary.Service] = append(ids[summary.Service], summary.ID)
 		}
 	}
@@ -341,7 +354,7 @@ func gpuContainerIDs(a *ComposeApp, summaries []api.ContainerSummary) map[string
 // it fails the answer is logged and the states are those of an app with no container.
 func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[string]string {
 	var containers map[string][]dockertypes.ContainerJSON
-	if a.wantsGPU() {
+	if a.wantsGPU() || a.mapsDRI() {
 		var err error
 		if containers, err = GPUInspectServices(ctx, a); err != nil {
 			logger.Error("failed to inspect the containers of an app for its GPU state", zap.Error(err), zap.String("name", a.Name))
@@ -356,6 +369,8 @@ func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[str
 		for i := range containers[name] {
 			if s := gpuState(wanted, asks, host, &containers[name][i]); s == "active" {
 				state = s
+			} else if !wanted && mapsDRI(svc) && containers[name][i].ContainerJSONBase != nil && containers[name][i].State != nil && containers[name][i].State.Running {
+				state = "manual"
 			}
 		}
 		states[name] = state

@@ -5360,13 +5360,14 @@ components:
       properties:
         state:
           type: string
-          enum: [off, active, pending, unavailable]
+          enum: [off, active, pending, unavailable, manual]
           description: |
             `off`: the service does not ask for the GPU. `active`: its container is running with an NVIDIA device request (`gpus` or the CDI device `nvidia.com/gpu=…`), with
             /dev/dri while the host's NVIDIA is not `ready`, or at all when its file asks for the NVIDIA card itself.
             `pending`: it asks, the host can serve it, the container does not have it yet (with the NVIDIA card `ready`, a running
             container that has /dev/dri but not the card: a restart gives it).
             `unavailable`: it asks, the host cannot serve it.
+            `manual`: it does not ask, but its file maps /dev/dri or a node under it and a container runs: the GPU is given by the file, not by the switch.
 
     GPUNvidia:
       type: object

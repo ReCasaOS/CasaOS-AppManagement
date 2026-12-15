@@ -62,7 +62,7 @@ func TestWithGPU(t *testing.T) {
 			svc: gpuSvc(true, func(s *types.ServiceConfig) {
 				s.Devices = []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/dri/renderD128"}}
 			}),
-			wantDevices: []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/dri/renderD128"}, dri},
+			wantDevices: []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/dri/renderD128"}},
 			wantGroups:  []string{"104"}},
 		{name: "groups merged", host: hostWith(104, 44),
 			svc: gpuSvc(true, func(s *types.ServiceConfig) {
@@ -1230,5 +1230,34 @@ func TestGPUServiceStatesSurvivesADockerError(t *testing.T) {
 	}
 	if got := GPUServiceStates(context.Background(), app, gpu.Host{}); got["gpu"] != "unavailable" {
 		t.Errorf("unusable host: %v", got)
+	}
+}
+
+// A file that maps a node under /dev/dri by hand and does not ask for the GPU reads `manual` when
+// a container runs; the same file without a running container, or without such a device, reads off.
+func TestGPUServiceStatesManualDevice(t *testing.T) {
+	old := GPUInspectServices
+	t.Cleanup(func() { GPUInspectServices = old })
+	run := func(running bool) dockertypes.ContainerJSON {
+		return dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+			State: &dockertypes.ContainerState{Running: running}, HostConfig: &container.HostConfig{},
+		}}
+	}
+	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		return map[string][]dockertypes.ContainerJSON{"hand": {run(true)}, "stopped": {run(false)}, "other": {run(true)}}, nil
+	}
+	withDev := func(src string) types.ServiceConfig {
+		return gpuSvc(false, func(s *types.ServiceConfig) { s.Devices = []types.DeviceMapping{{Source: src, Target: src}} })
+	}
+	app := &ComposeApp{Services: types.Services{
+		"hand": withDev("/dev/dri/renderD128"), "stopped": withDev("/dev/dri"), "other": withDev("/dev/video0"), "plain": gpuSvc(false, nil),
+	}}
+	got := GPUServiceStates(context.Background(), app, gpu.Host{})
+	if want := map[string]string{"hand": "manual", "stopped": "off", "other": "off", "plain": "off"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("states = %v, want %v", got, want)
+	}
+	// "/dev/drivers" is not under /dev/dri
+	if mapsDRI(withDev("/dev/drivers")) || !mapsDRI(withDev("/dev/dri")) || !mapsDRI(withDev("/dev/dri/card0")) {
+		t.Error("mapsDRI must match /dev/dri and what is under it, nothing else")
 	}
 }
