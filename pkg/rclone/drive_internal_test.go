@@ -2,6 +2,7 @@ package rclone
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -200,5 +201,62 @@ func TestADestinationElsewhereIsNotAskedAboutDrives(t *testing.T) {
 	client, seen := localDestination(t, "", "", 0)
 	if err := client.DriveReady("nas", true); err != nil || len(*seen) != 1 {
 		t.Fatalf("%v, %d calls", err, len(*seen))
+	}
+}
+
+// CasaOS#352: a drive mounted with x-systemd.automount, findmnt's answer as reported on Debian 13.
+const automounted = `{
+  "filesystems": [
+    {
+      "target": "/DATA/Backups/QNAPHomesHDD",
+      "source": "systemd-1",
+      "fstype": "autofs",
+      "uuid": null
+    },
+    {
+      "target": "/DATA/Backups/QNAPHomesHDD",
+      "source": "/dev/sdb1",
+      "fstype": "ext4",
+      "uuid": "<filesystem UUID redacted>"
+    }
+  ]
+}`
+
+func TestFindmntsAnswerIsTheDriveOnTop(t *testing.T) {
+	got, err := topMount("/DATA/Backups/QNAPHomesHDD/nucbox", []byte(automounted))
+	if err != nil || got.Source != "/dev/sdb1" || got.UUID != "<filesystem UUID redacted>" {
+		t.Fatalf("an automounted drive is the one on top of autofs: %+v %v", got, err)
+	}
+	plain := `{"filesystems": [{"target": "/media/usb", "source": "/dev/sdc1", "fstype": "exfat", "uuid": "A1B2"}]}`
+	if got, err = topMount("/media/usb", []byte(plain)); err != nil || got.UUID != "A1B2" {
+		t.Fatalf("a drive mounted plainly: %+v %v", got, err)
+	}
+	idle := `{"filesystems": [{"target": "/media/usb", "source": "systemd-1", "fstype": "autofs", "uuid": null}]}`
+	if got, err = topMount("/media/usb", []byte(idle)); err != nil || got.FSType != "autofs" {
+		t.Fatalf("autofs alone: %+v %v", got, err)
+	}
+	for _, bad := range []string{`{"filesystems": []}`, `not json`} {
+		if _, err := topMount("/media/usb", []byte(bad)); err == nil {
+			t.Errorf("%s was read as a drive", bad)
+		}
+	}
+}
+
+func TestADriveNotAutomountedYetIsNotThere(t *testing.T) {
+	root := driveBox(t, mount{Target: "ROOT/media/usb", Source: "systemd-1", FSType: "autofs"})
+	folder := root + "/media/usb/backups"
+
+	if _, _, err := withDrive(folder, nil); !errors.Is(err, errNotMounted) {
+		t.Fatalf("a destination was saved on an autofs placeholder: %v", err)
+	}
+	client, calls := localDestination(t, folder, "uuid:A1B2", 50<<30)
+	err := client.DriveReady("usb", true)
+	if err == nil || !strings.Contains(err.Error(), "is not mounted at "+root+"/media/usb, so nothing was copied") {
+		t.Fatalf("a drive not mounted yet was taken: %v", err)
+	}
+	for _, r := range *calls {
+		if r.URL.Path == "/operations/about" {
+			t.Fatal("the room of the disk under autofs was asked")
+		}
 	}
 }

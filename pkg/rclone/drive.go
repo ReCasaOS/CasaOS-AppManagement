@@ -50,11 +50,28 @@ var findMount = func(p string) (mount, error) {
 	if err != nil {
 		return mount{}, fmt.Errorf("the drive under %s could not be found: %w", p, err)
 	}
+
+	return topMount(p, out)
+}
+
+// errNotMounted is a drive mounted on demand (x-systemd.automount) that is not mounted yet: only
+// its autofs placeholder is there, on top of the system disk.
+var errNotMounted = errors.New("the drive is not mounted")
+
+// topMount reads findmnt's answer. A drive mounted on demand is two filesystems at one target,
+// autofs first and the drive on top (CasaOS#352): the last one that is not autofs is the drive.
+// autofs alone is a drive not mounted yet, answered as such, never as a place to write.
+func topMount(p string, out []byte) (mount, error) {
 	var parsed struct {
 		Filesystems []mount `json:"filesystems"`
 	}
-	if err := json.Unmarshal(out, &parsed); err != nil || len(parsed.Filesystems) != 1 {
+	if err := json.Unmarshal(out, &parsed); err != nil || len(parsed.Filesystems) == 0 {
 		return mount{}, fmt.Errorf("the drive under %s could not be read from findmnt", p)
+	}
+	for i := len(parsed.Filesystems) - 1; i >= 0; i-- {
+		if parsed.Filesystems[i].FSType != "autofs" {
+			return parsed.Filesystems[i], nil
+		}
 	}
 
 	return parsed.Filesystems[0], nil
@@ -125,6 +142,8 @@ func driveOf(folder string) (identity, target string, err error) {
 		return "", "", err
 	}
 	switch {
+	case m.FSType == "autofs":
+		return "", m.Target, fmt.Errorf("%w at %s yet: open the folder or plug the drive in, then try again", errNotMounted, m.Target)
 	case m.UUID != "":
 		return "uuid:" + m.UUID, m.Target, nil
 	case strings.HasPrefix(m.Source, "/dev/"):
@@ -198,6 +217,9 @@ func (c *Client) DriveReady(name string, writing bool) error {
 		return fmt.Errorf("destination %q does not say which drive it is on: save it again, with its drive plugged in", name)
 	}
 	got, target, err := driveOf(folder)
+	if errors.Is(err, errNotMounted) {
+		return fmt.Errorf("the drive of destination %q is not mounted at %s, so nothing was copied. Plug the drive in or mount it, then try again", name, target)
+	}
 	if err != nil {
 		return fmt.Errorf("the drive of destination %q could not be checked, so nothing was copied: %w", name, err)
 	}
