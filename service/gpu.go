@@ -331,7 +331,7 @@ var GPUInspectServices = inspectGPUServices
 
 // inspectGPUServices inspects the containers of the services that ask for the GPU or map /dev/dri, by service name.
 func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
-	return inspectServicesWhere(ctx, a, gpuWanted)
+	return inspectServicesWhere(ctx, a, gpuWanted, false)
 }
 
 // GPUInspectManual is a seam for tests: inspectManualServices.
@@ -340,14 +340,16 @@ var GPUInspectManual = inspectManualServices
 // inspectManualServices inspects the containers of the services that only map /dev/dri by hand,
 // for the status of one app. Never an error: what it cannot read hides nothing of the others.
 func inspectManualServices(ctx context.Context, a *ComposeApp) map[string][]dockertypes.ContainerJSON {
-	out, err := inspectServicesWhere(ctx, a, func(s types.ServiceConfig) bool { return !gpuWanted(s) && mapsDRI(s) })
+	out, err := inspectServicesWhere(ctx, a, func(s types.ServiceConfig) bool { return !gpuWanted(s) && mapsDRI(s) }, true)
 	if err != nil {
 		logger.Error("failed to inspect the containers of an app that maps /dev/dri by hand", zap.Error(err), zap.String("name", a.Name))
 	}
 	return out
 }
 
-func inspectServicesWhere(ctx context.Context, a *ComposeApp, keep func(types.ServiceConfig) bool) (map[string][]dockertypes.ContainerJSON, error) {
+// inspectServicesWhere inspects the containers of the services keep accepts. With lenient, a container
+// that cannot be inspected is logged and left out, and the others are still read.
+func inspectServicesWhere(ctx context.Context, a *ComposeApp, keep func(types.ServiceConfig) bool, lenient bool) (map[string][]dockertypes.ContainerJSON, error) {
 	apiService, dockerClient, err := apiService()
 	if err != nil {
 		return nil, err
@@ -364,7 +366,11 @@ func inspectServicesWhere(ctx context.Context, a *ComposeApp, keep func(types.Se
 		for _, id := range ids {
 			c, err := MyService.Docker().DescribeContainer(ctx, id)
 			if err != nil {
-				return out, err
+				if lenient {
+					logger.Error("failed to inspect a container that maps /dev/dri by hand", zap.Error(err), zap.String("name", a.Name), zap.String("container", id))
+					continue
+				}
+				return nil, err
 			}
 			out[name] = append(out[name], *c)
 		}
