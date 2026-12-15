@@ -64,6 +64,12 @@ func TestWithGPU(t *testing.T) {
 			}),
 			wantDevices: []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/dri/renderD128"}},
 			wantGroups:  []string{"104"}},
+		{name: "render node at another path in the container", host: hostWith(104),
+			svc: gpuSvc(true, func(s *types.ServiceConfig) {
+				s.Devices = []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/render"}}
+			}),
+			wantDevices: []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/render"}, dri},
+			wantGroups:  []string{"104"}},
 		{name: "groups merged", host: hostWith(104, 44),
 			svc: gpuSvc(true, func(s *types.ServiceConfig) {
 				s.GroupAdd = []string{"render", "104"}
@@ -1267,5 +1273,19 @@ func TestGPUServiceStatesManualDevice(t *testing.T) {
 	// "/dev/drivers" is not under /dev/dri
 	if mapsDRI(withDev("/dev/drivers")) || !mapsDRI(withDev("/dev/dri")) || !mapsDRI(withDev("/dev/dri/card0")) {
 		t.Error("mapsDRI must match /dev/dri and what is under it, nothing else")
+	}
+}
+
+func TestGPURecoveryLeavesAManualServiceAlone(t *testing.T) {
+	failed := dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{State: &dockertypes.ContainerState{Error: "no such device"}}}
+	app := &ComposeApp{Services: types.Services{
+		"gpu": gpuSvc(true, nil),
+		"hand": gpuSvc(false, func(s *types.ServiceConfig) {
+			s.Devices = []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/dri/renderD128"}}
+		}),
+	}}
+	got := gpuAskingContainers(app, map[string][]dockertypes.ContainerJSON{"gpu": {failed}, "hand": {failed, failed}})
+	if len(got) != 1 {
+		t.Errorf("containers = %d, want the one of the service that asks", len(got))
 	}
 }

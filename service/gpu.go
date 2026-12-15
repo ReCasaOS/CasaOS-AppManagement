@@ -51,8 +51,9 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 		return s
 	}
 
-	// a node written by hand (renderD128) is enough: the whole directory is not added next to it
-	if !mapsDRI(s) {
+	// a node written by hand (renderD128) at its usual place in the container is enough: the whole
+	// directory is not added next to it. One given another path (the source says nothing of it) is not.
+	if !slices.ContainsFunc(s.Devices, func(d types.DeviceMapping) bool { return underDRI(d.Target) }) {
 		devices := make([]types.DeviceMapping, 0, len(s.Devices)+1)
 		devices = append(devices, s.Devices...)
 		// "rwm" is what compose-go sets for a device written in a file; the daemon takes the field
@@ -86,15 +87,16 @@ func runsWithDRI(c *dockertypes.ContainerJSON) bool {
 		return false
 	}
 	return slices.ContainsFunc(c.HostConfig.Devices, func(d container.DeviceMapping) bool {
-		return d.PathOnHost == gpu.DevDRI || strings.HasPrefix(d.PathOnHost, gpu.DevDRI+"/")
+		return underDRI(d.PathOnHost)
 	})
 }
 
-// mapsDRI reports whether s maps /dev/dri or a node under it.
+// underDRI reports whether p is /dev/dri or a node under it.
+func underDRI(p string) bool { return p == gpu.DevDRI || strings.HasPrefix(p, gpu.DevDRI+"/") }
+
+// mapsDRI reports whether s maps /dev/dri or a node under it from the host.
 func mapsDRI(s types.ServiceConfig) bool {
-	return slices.ContainsFunc(s.Devices, func(d types.DeviceMapping) bool {
-		return d.Source == gpu.DevDRI || strings.HasPrefix(d.Source, gpu.DevDRI+"/")
-	})
+	return slices.ContainsFunc(s.Devices, func(d types.DeviceMapping) bool { return underDRI(d.Source) })
 }
 
 var nvidiaCDIDevice = types.DeviceMapping{Source: gpu.NvidiaCDIAll, Target: gpu.NvidiaCDIAll, Permissions: "rwm"}

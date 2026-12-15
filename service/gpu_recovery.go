@@ -33,11 +33,19 @@ func inspectGPUContainers(ctx context.Context, a *ComposeApp) ([]dockertypes.Con
 		return nil, err
 	}
 
+	return gpuAskingContainers(a, byService), nil
+}
+
+// gpuAskingContainers keeps the containers of the services that ask for the GPU: not one that only
+// maps /dev/dri by hand, whose failure is not the GPU's.
+func gpuAskingContainers(a *ComposeApp, byService map[string][]dockertypes.ContainerJSON) []dockertypes.ContainerJSON {
 	var out []dockertypes.ContainerJSON
-	for _, containers := range byService {
-		out = append(out, containers...)
+	for name, containers := range byService {
+		if gpuWanted(a.Services[name]) {
+			out = append(out, containers...)
+		}
 	}
-	return out, nil
+	return out
 }
 
 // RecoverGPUApps re-creates, once per app and process life, an app that asks for the GPU and
