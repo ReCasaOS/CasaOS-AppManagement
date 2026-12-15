@@ -70,6 +70,11 @@ func TestWithGPU(t *testing.T) {
 			}),
 			wantDevices: []types.DeviceMapping{{Source: "/dev/dri/renderD128", Target: "/dev/render"}, dri},
 			wantGroups:  []string{"104"}},
+		{name: "whole directory at another path in the container", host: hostWith(104),
+			svc: gpuSvc(true, func(s *types.ServiceConfig) {
+				s.Devices = []types.DeviceMapping{{Source: "/dev/dri", Target: "/dev/gpu", Permissions: "r"}}
+			}),
+			wantDevices: []types.DeviceMapping{{Source: "/dev/dri", Target: "/dev/gpu", Permissions: "r"}}, wantGroups: []string{"104"}},
 		{name: "groups merged", host: hostWith(104, 44),
 			svc: gpuSvc(true, func(s *types.ServiceConfig) {
 				s.GroupAdd = []string{"render", "104"}

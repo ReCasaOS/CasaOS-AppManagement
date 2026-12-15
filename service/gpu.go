@@ -52,8 +52,9 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	}
 
 	// a node written by hand (renderD128) at its usual place in the container is enough: the whole
-	// directory is not added next to it. One given another path (the source says nothing of it) is not.
-	if !slices.ContainsFunc(s.Devices, func(d types.DeviceMapping) bool { return underDRI(d.Target) }) {
+	// directory is not added next to it. A single node given another path is not enough; the whole
+	// directory mapped anywhere is, as it always was.
+	if !slices.ContainsFunc(s.Devices, func(d types.DeviceMapping) bool { return d.Source == gpu.DevDRI || underDRI(d.Target) }) {
 		devices := make([]types.DeviceMapping, 0, len(s.Devices)+1)
 		devices = append(devices, s.Devices...)
 		// "rwm" is what compose-go sets for a device written in a file; the daemon takes the field
