@@ -17,6 +17,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/compose/v5/pkg/api"
 	dockertypes "github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
 	"go.uber.org/zap"
 )
 
@@ -76,6 +77,17 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	}
 	s.GroupAdd = groups
 	return s
+}
+
+// runsWithDRI reports whether a running container was given /dev/dri or a node under it: what
+// Docker has applied, not what the file says (a missing device is filtered out at the start).
+func runsWithDRI(c *dockertypes.ContainerJSON) bool {
+	if c == nil || c.ContainerJSONBase == nil || c.State == nil || !c.State.Running || c.HostConfig == nil {
+		return false
+	}
+	return slices.ContainsFunc(c.HostConfig.Devices, func(d container.DeviceMapping) bool {
+		return d.PathOnHost == gpu.DevDRI || strings.HasPrefix(d.PathOnHost, gpu.DevDRI+"/")
+	})
 }
 
 // mapsDRI reports whether s maps /dev/dri or a node under it.
@@ -330,6 +342,10 @@ func inspectGPUServices(ctx context.Context, a *ComposeApp) (map[string][]docker
 		for _, id := range ids {
 			c, err := MyService.Docker().DescribeContainer(ctx, id)
 			if err != nil {
+				// a service that only maps /dev/dri by hand must not hide what the others have
+				if !gpuWanted(a.Services[name]) {
+					continue
+				}
 				return nil, err
 			}
 			out[name] = append(out[name], *c)
@@ -369,7 +385,7 @@ func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[str
 		for i := range containers[name] {
 			if s := gpuState(wanted, asks, host, &containers[name][i]); s == "active" {
 				state = s
-			} else if !wanted && mapsDRI(svc) && containers[name][i].ContainerJSONBase != nil && containers[name][i].State != nil && containers[name][i].State.Running {
+			} else if !wanted && runsWithDRI(&containers[name][i]) {
 				state = "manual"
 			}
 		}

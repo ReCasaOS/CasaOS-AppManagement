@@ -1238,22 +1238,30 @@ func TestGPUServiceStatesSurvivesADockerError(t *testing.T) {
 func TestGPUServiceStatesManualDevice(t *testing.T) {
 	old := GPUInspectServices
 	t.Cleanup(func() { GPUInspectServices = old })
-	run := func(running bool) dockertypes.ContainerJSON {
+	run := func(running bool, devices ...string) dockertypes.ContainerJSON {
+		hc := &container.HostConfig{}
+		for _, d := range devices {
+			hc.Devices = append(hc.Devices, container.DeviceMapping{PathOnHost: d})
+		}
 		return dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
-			State: &dockertypes.ContainerState{Running: running}, HostConfig: &container.HostConfig{},
+			State: &dockertypes.ContainerState{Running: running}, HostConfig: hc,
 		}}
 	}
 	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
-		return map[string][]dockertypes.ContainerJSON{"hand": {run(true)}, "stopped": {run(false)}, "other": {run(true)}}, nil
+		return map[string][]dockertypes.ContainerJSON{
+			"hand": {run(true, "/dev/dri/renderD128")}, "stopped": {run(false, "/dev/dri")}, "other": {run(true, "/dev/video0")},
+			// the file says it, the daemon did not apply it (the node was missing at the start)
+			"dropped": {run(true)},
+		}, nil
 	}
 	withDev := func(src string) types.ServiceConfig {
 		return gpuSvc(false, func(s *types.ServiceConfig) { s.Devices = []types.DeviceMapping{{Source: src, Target: src}} })
 	}
 	app := &ComposeApp{Services: types.Services{
-		"hand": withDev("/dev/dri/renderD128"), "stopped": withDev("/dev/dri"), "other": withDev("/dev/video0"), "plain": gpuSvc(false, nil),
+		"hand": withDev("/dev/dri/renderD128"), "stopped": withDev("/dev/dri"), "other": withDev("/dev/video0"), "dropped": withDev("/dev/dri/renderD128"), "plain": gpuSvc(false, nil),
 	}}
 	got := GPUServiceStates(context.Background(), app, gpu.Host{})
-	if want := map[string]string{"hand": "manual", "stopped": "off", "other": "off", "plain": "off"}; !reflect.DeepEqual(got, want) {
+	if want := map[string]string{"hand": "manual", "stopped": "off", "other": "off", "dropped": "off", "plain": "off"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("states = %v, want %v", got, want)
 	}
 	// "/dev/drivers" is not under /dev/dri

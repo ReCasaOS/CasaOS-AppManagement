@@ -5367,7 +5367,7 @@ components:
             `pending`: it asks, the host can serve it, the container does not have it yet (with the NVIDIA card `ready`, a running
             container that has /dev/dri but not the card: a restart gives it).
             `unavailable`: it asks, the host cannot serve it.
-            `manual`: it does not ask, but its file maps /dev/dri or a node under it and a container runs: the GPU is given by the file, not by the switch.
+            `manual`: it does not ask, but a running container has /dev/dri or a node under it (as its file maps it): the GPU is given by the file, not by the switch.
 
     GPUNvidia:
       type: object
