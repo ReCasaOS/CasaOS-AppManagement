@@ -437,12 +437,15 @@ func (a *AppManagement) SetBackupSchedules(ctx echo.Context, params codegen.SetB
 	}
 
 	lastRuns := map[string]time.Time{}
-	names := map[string]string{}
+	// Names by row, not by pair: a daily and a weekly row of one app and destination
+	// keep a name each when an older client sends both without one.
+	names := map[string][]string{}
 	for _, schedule := range existing {
 		key := schedule.App + "\x00" + schedule.Destination
 		lastRuns[key] = schedule.LastRun
-		names[key] = schedule.Name
+		names[key] = append(names[key], schedule.Name)
 	}
+	seen := map[string]int{}
 
 	schedules := make([]service.BackupSchedule, 0, len(incoming))
 	for _, item := range incoming {
@@ -452,8 +455,13 @@ func (a *AppManagement) SetBackupSchedules(ctx echo.Context, params codegen.SetB
 		// A name left out of the body is kept, like LastRun: a screen or a Fleet
 		// master from before names would otherwise wipe every one. Sent empty,
 		// it clears.
+		key := schedule.App + "\x00" + schedule.Destination
+		nth := seen[key]
+		seen[key]++
 		if item.Name == nil {
-			schedule.Name = names[schedule.App+"\x00"+schedule.Destination]
+			if kept := names[key]; len(kept) > 0 {
+				schedule.Name = kept[min(nth, len(kept)-1)]
+			}
 		} else if name, err := cleanScheduleName(*item.Name); err != nil {
 			message := err.Error()
 			return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
@@ -587,7 +595,8 @@ func cleanScheduleName(name string) (string, error) {
 	if utf8.RuneCountInString(name) > maxScheduleName {
 		return "", fmt.Errorf("a schedule name is at most %d characters", maxScheduleName)
 	}
-	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
+	// U+2028 and U+2029 are not control characters, and break a line all the same.
+	if strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) }) >= 0 {
 		return "", errors.New("a schedule name is one line of text")
 	}
 

@@ -66,9 +66,24 @@ func TestAScheduleNameTooLongOrOnTwoLinesIsRefused(t *testing.T) {
 	assert.Equal(t, putSchedules(t, strings.Replace(namedRow, "%s", `,"name":"`+strings.Repeat("é", 61)+`"`, 1)).Code, http.StatusBadRequest)
 	assert.Equal(t, putSchedules(t, strings.Replace(namedRow, "%s", `,"name":"`+strings.Repeat("é", 60)+`"`, 1)).Code, http.StatusOK)
 
-	for _, name := range []string{`one\ntwo`, `one\rtwo`, `tab\there`} {
+	for _, name := range []string{`one\ntwo`, `one\rtwo`, `tab\there`, `one\u2028two`, `one\u2029two`} {
 		assert.Equal(t, putSchedules(t, strings.Replace(namedRow, "%s", `,"name":"`+name+`"`, 1)).Code, http.StatusBadRequest, name)
 	}
+}
+
+func TestTwoRowsOfOneAppAndDestinationEachKeepTheirName(t *testing.T) {
+	schedulesIn(t, []service.BackupSchedule{
+		{Name: "Daily", App: "jellyfin", Destination: "offsite", Every: service.ScheduleDaily, At: "03:00"},
+		{Name: "Weekly", App: "jellyfin", Destination: "offsite", Every: service.ScheduleWeekly, At: "04:00"},
+	})
+
+	body := `[{"app":"jellyfin","destination":"offsite","every":"daily","at":"03:00"},{"app":"jellyfin","destination":"offsite","every":"weekly","at":"04:00"}]`
+	assert.Equal(t, putSchedules(t, body).Code, http.StatusOK)
+
+	saved, err := service.BackupSchedules()
+	assert.NilError(t, err)
+	assert.Equal(t, len(saved), 2)
+	assert.Equal(t, saved[0].Name+"/"+saved[1].Name, "Daily/Weekly")
 }
 
 func TestTheNameReachesTheListing(t *testing.T) {
