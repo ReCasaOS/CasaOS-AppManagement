@@ -243,6 +243,10 @@ func (r Rebuilder) RecoverAtStart() {
 	if err := putKeptBackFrom(moduleKeptDir); err != nil {
 		logger.Error("the module fiches of this machine could not be put back", zap.Error(err))
 	}
+	// so do this box's fleet files a restore cut short held aside: the backup's may name a master that is no more
+	if err := putKeptBackFrom(fleetKeptDir); err != nil {
+		logger.Error("this box's fleet files could not be put back", zap.Error(err))
+	}
 	revived := false
 	if _, err := os.Stat(keptList()); err == nil {
 		for _, unit := range systemUnits {

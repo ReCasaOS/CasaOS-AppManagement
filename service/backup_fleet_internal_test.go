@@ -104,3 +104,48 @@ func TestARestoreKeepsTheFleetFilesOfALaterChangeOfMaster(t *testing.T) {
 	assert.Assert(t, kept)
 	assert.Equal(t, read("member.json"), `{"master_url":"https://100.64.0.9","gen":2}`)
 }
+
+// A restore killed between keeping the fleet files aside and settling them: the
+// backup's older files are live, this box's newer ones in fleet-kept. The next
+// start puts them back, and so does the next restore when that start could not.
+func TestFleetFilesHeldByACutRestoreComeBack(t *testing.T) {
+	base := t.TempDir()
+	was, wasKept := fleetDir, fleetKeptDir
+	fleetDir, fleetKeptDir = filepath.Join(base, "fleet"), filepath.Join(base, "fleet-kept")
+	t.Cleanup(func() { fleetDir, fleetKeptDir = was, wasKept })
+	write := func(body string) {
+		assert.NilError(t, os.RemoveAll(fleetDir))
+		assert.NilError(t, os.MkdirAll(fleetDir, 0o700))
+		assert.NilError(t, os.WriteFile(filepath.Join(fleetDir, "member.json"), []byte(body), 0o600))
+	}
+	read := func() string { b, _ := os.ReadFile(filepath.Join(fleetDir, "member.json")); return string(b) }
+	own, backups := `{"master_url":"https://100.64.0.8","gen":2}`, `{"master_url":"https://100.64.0.7","gen":1}`
+	cut := func() {
+		write(own)
+		gen, err := keepFleetAside()
+		assert.NilError(t, err)
+		assert.Equal(t, gen, 2)
+		write(backups) // the restore copied the backup's, then was killed
+	}
+
+	// the next start
+	moduleDirs(t)
+	useRebuildFile(t)
+	cut()
+	Rebuilder{Units: &fakeUnits{}}.RecoverAtStart()
+	assert.Equal(t, read(), own)
+	_, err := os.Stat(fleetKeptDir)
+	assert.Assert(t, os.IsNotExist(err))
+
+	// the next restore, the start's put-back missed: the gen it keeps is this box's, not the backup's
+	cut()
+	gen, err := keepFleetAside()
+	assert.NilError(t, err)
+	assert.Equal(t, gen, 2)
+	assert.Equal(t, read(), own)
+	write(backups)
+	kept, err := settleFleet(gen, nil)
+	assert.NilError(t, err)
+	assert.Assert(t, kept)
+	assert.Equal(t, read(), own)
+}

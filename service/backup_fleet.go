@@ -105,6 +105,10 @@ func dropKept(dir string) {
 // backup's in their place, when they have seen a change of master: their gen,
 // 0 when nothing was kept.
 func keepFleetAside() (int, error) {
+	// copies a cut restore left are this box's own: back first, so that the gen below is theirs
+	if err := putKeptBackFrom(fleetKeptDir); err != nil {
+		return 0, fmt.Errorf("putting this box's fleet files back from a restore cut short: %w", err)
+	}
 	gen := fleetGen(fleetDir)
 	if gen == 0 {
 		return 0, nil
