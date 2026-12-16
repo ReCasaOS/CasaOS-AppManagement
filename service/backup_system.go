@@ -596,14 +596,14 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 
 		return nil
 	}()
-	if err != nil {
-		publishBackupError(ctx, err)
-		return report, err
-	}
-
+	// said even when a later step failed: the fleet folder is back all the same
 	if asOf, ok := masterCameBack(report.Restored, opts.Stamp); ok {
 		report.FleetAsOf = asOf
 		report.Notes = append(report.Notes, masterAsOfNote(asOf))
+	}
+	if err != nil {
+		publishBackupError(ctx, err)
+		return report, err
 	}
 
 	if !opts.Rebuild {

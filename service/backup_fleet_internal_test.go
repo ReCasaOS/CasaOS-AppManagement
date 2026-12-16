@@ -33,6 +33,10 @@ func TestARestoredMasterIsSaidToBeAsOfTheBackup(t *testing.T) {
 	assert.Equal(t, asOf, time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
 	assert.Assert(t, strings.Contains(masterAsOfNote(asOf), "as it was on 2026-12-01"))
 
+	// a fleet folder empty at backup brought no master back: the one here stayed
+	_, ok = masterCameBack([]BackupOperation{{Target: fleetDir, Directory: true, Empty: true}}, "2026-12-01T10-00-00Z")
+	assert.Assert(t, !ok)
+
 	// a stamp of another shape still gives the note, without a date
 	asOf, ok = masterCameBack(fleetOp, "odd")
 	assert.Assert(t, ok && asOf.IsZero())

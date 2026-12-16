@@ -17,7 +17,8 @@ const backupStampLayout = "2006-01-02T15-04-05Z"
 func masterCameBack(restored []BackupOperation, stamp string) (time.Time, bool) {
 	back := false
 	for _, op := range restored {
-		if filepath.Clean(op.Target) == filepath.Clean(fleetDir) {
+		// a folder empty at backup brought no master back: what is there now stayed
+		if filepath.Clean(op.Target) == filepath.Clean(fleetDir) && !op.Empty {
 			back = true
 		}
 	}
