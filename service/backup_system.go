@@ -534,6 +534,14 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 
 				continue
 			}
+			// a box that took part in a change of master after the backup keeps its place in
+			// the fleet: the backup's would make it follow, or be, a master that is no more
+			genHere := 0
+			if !opts.Clone && filepath.Clean(operation.Target) == filepath.Clean(fleetDir) {
+				if genHere, err = keepFleetAside(); err != nil {
+					return err
+				}
+			}
 			switch {
 			case operation.Directory && operation.Empty:
 				err = restoreMarkedFolder(ctx, restorer, opts.Destination, remote, operation.Source)
@@ -562,6 +570,18 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 			if operation.Directory {
 				// a copy that failed halfway may have written what is left out already
 				err = errors.Join(err, dropExcludedUnder(operation.Source))
+			}
+			if genHere > 0 {
+				kept, keepErr := settleFleet(genHere, err)
+				if keepErr != nil {
+					return errors.Join(err, keepErr)
+				}
+				if kept && err == nil {
+					report.Skipped = append(report.Skipped, BackupEntry{Path: operation.Target, Skip: fleetNewerHere})
+					report.Notes = append(report.Notes, "this box's place in its fleet was left as it is: "+fleetNewerHere)
+
+					continue
+				}
 			}
 			if err != nil {
 				return fmt.Errorf("restoring %s: %w", operation.Source, err)

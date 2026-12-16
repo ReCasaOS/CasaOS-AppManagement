@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,4 +42,65 @@ func TestARestoredMasterIsSaidToBeAsOfTheBackup(t *testing.T) {
 	asOf, ok = masterCameBack(fleetOp, "odd")
 	assert.Assert(t, ok && asOf.IsZero())
 	assert.Assert(t, strings.Contains(masterAsOfNote(asOf), "the day of this backup"))
+}
+
+// A restore of a backup older than the box's last change of master keeps the
+// box's fleet files; a newer one, or a box that never changed master, takes the
+// backup's.
+func TestARestoreKeepsTheFleetFilesOfALaterChangeOfMaster(t *testing.T) {
+	base := t.TempDir()
+	was, wasKept := fleetDir, fleetKeptDir
+	fleetDir, fleetKeptDir = filepath.Join(base, "fleet"), filepath.Join(base, "fleet-kept")
+	t.Cleanup(func() { fleetDir, fleetKeptDir = was, wasKept })
+	write := func(name, body string) {
+		assert.NilError(t, os.MkdirAll(fleetDir, 0o700))
+		assert.NilError(t, os.WriteFile(filepath.Join(fleetDir, name), []byte(body), 0o600))
+	}
+	restore := func(files map[string]string) { // what a mirror leaves: the backup's files only
+		assert.NilError(t, os.RemoveAll(fleetDir))
+		for name, body := range files {
+			write(name, body)
+		}
+	}
+	read := func(name string) string { b, _ := os.ReadFile(filepath.Join(fleetDir, name)); return string(b) }
+
+	// no change of master here: nothing kept, the backup's files stay
+	write("member.json", `{"master_url":"https://100.64.0.7"}`)
+	gen, err := keepFleetAside()
+	assert.NilError(t, err)
+	assert.Equal(t, gen, 0)
+
+	// the old master (now a member of gen 1) restored from a backup where it was the master
+	write("member.json", `{"master_url":"https://100.64.0.8","gen":1}`)
+	gen, err = keepFleetAside()
+	assert.NilError(t, err)
+	assert.Equal(t, gen, 1)
+	restore(map[string]string{"master.json": `{"enabled":true}`, "relay.json": `{"secret":"s"}`})
+	kept, err := settleFleet(gen, nil)
+	assert.NilError(t, err)
+	assert.Assert(t, kept)
+	assert.Equal(t, read("member.json"), `{"master_url":"https://100.64.0.8","gen":1}`)
+	assert.Equal(t, read("master.json")+read("relay.json"), "")
+	_, statErr := os.Stat(fleetKeptDir)
+	assert.Assert(t, os.IsNotExist(statErr))
+
+	// a backup taken after the change: the backup's files
+	gen, err = keepFleetAside()
+	assert.NilError(t, err)
+	restore(map[string]string{"member.json": `{"master_url":"https://100.64.0.9","gen":2}`})
+	kept, err = settleFleet(gen, nil)
+	assert.NilError(t, err)
+	assert.Assert(t, !kept)
+	assert.Equal(t, read("member.json"), `{"master_url":"https://100.64.0.9","gen":2}`)
+	_, statErr = os.Stat(fleetKeptDir)
+	assert.Assert(t, os.IsNotExist(statErr))
+
+	// a restore that failed halfway: this box's files back
+	gen, err = keepFleetAside()
+	assert.NilError(t, err)
+	restore(map[string]string{"member.json": `{"master_url":"https://half`})
+	kept, err = settleFleet(gen, errors.New("cut"))
+	assert.NilError(t, err)
+	assert.Assert(t, kept)
+	assert.Equal(t, read("member.json"), `{"master_url":"https://100.64.0.9","gen":2}`)
 }

@@ -2,9 +2,15 @@ package service
 
 import (
 	stdjson "encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/ReCasaOS/CasaOS-Common/utils/constants"
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"go.uber.org/zap"
 )
 
 // backupStampLayout is how a backup run names its folder (backup_scheduler.go).
@@ -53,4 +59,75 @@ func masterAsOfNote(asOf time.Time) string {
 
 	return "this box is a fleet's master again, with its list of boxes as it was on " + day +
 		": check the list on the Fleet page (a box removed since may be back, a box added since is missing, a box given a new code since needs one again)"
+}
+
+// fleetKeptDir holds this box's fleet files while a restore puts the backup's in
+// their place, to be put back when the backup's are older (fleetGen).
+var fleetKeptDir = filepath.Join(constants.DefaultDataPath, "fleet-kept")
+
+// fleetNewerHere says why a restore left the fleet files as they were.
+const fleetNewerHere = "the fleet changed master after this backup, and this box took part: the backup's files would make it follow, or be, a master that is no more"
+
+// fleetGen is how many changes of master the fleet files in dir have seen: the
+// higher gen of master.json and member.json (the core counts them); 0 for files
+// of a core that does not count, or none.
+func fleetGen(dir string) int {
+	gen := 0
+	for _, name := range []string{"master.json", "member.json"} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		var f struct {
+			Gen int `json:"gen"`
+		}
+		if stdjson.Unmarshal(raw, &f) == nil && f.Gen > gen {
+			gen = f.Gen
+		}
+	}
+
+	return gen
+}
+
+// dropKept removes copies no longer needed: the list first, as putKeptBackFrom does.
+func dropKept(dir string) {
+	if err := os.Remove(keptListIn(dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logger.Error("the list of the fleet files kept aside could not be removed", zap.Error(err))
+
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		logger.Error("the fleet files kept aside could not be removed", zap.Error(err))
+	}
+}
+
+// keepFleetAside copies this box's fleet files aside before a restore puts the
+// backup's in their place, when they have seen a change of master: their gen,
+// 0 when nothing was kept.
+func keepFleetAside() (int, error) {
+	gen := fleetGen(fleetDir)
+	if gen == 0 {
+		return 0, nil
+	}
+	if err := keepAsideIn(fleetKeptDir, []string{fleetDir}); err != nil {
+		return 0, fmt.Errorf("keeping this box's fleet files aside: %w", err)
+	}
+
+	return gen, nil
+}
+
+// settleFleet ends what keepFleetAside began: this box's files go back when the
+// restored ones have seen fewer changes of master (kept), or when the restore
+// failed; else the copies go.
+func settleFleet(genHere int, restoreErr error) (kept bool, err error) {
+	if restoreErr == nil && fleetGen(fleetDir) >= genHere {
+		dropKept(fleetKeptDir)
+
+		return false, nil
+	}
+	if err := putKeptBackFrom(fleetKeptDir); err != nil {
+		return false, fmt.Errorf("putting this box's fleet files back: %w", err)
+	}
+
+	return true, nil
 }
