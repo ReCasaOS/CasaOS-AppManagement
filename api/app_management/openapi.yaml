@@ -3536,6 +3536,22 @@ paths:
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
+  /host/devices:
+    get:
+      summary: The host's devices an app can be given, one by one
+      description: |-
+        Owner only. A closed list of character devices: DRM render and card nodes, V4L2 video and
+        media nodes, DMA heaps, known accelerators and USB serial ports. Never a disk, never
+        memory, never /dev as a whole; a link is listed only when its target is itself one of them.
+      operationId: getHostDevices
+      tags:
+        - Compose methods
+      responses:
+        "200":
+          $ref: "#/components/responses/HostDevicesOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+
   /before-update/{app}:
     get:
       summary: The copy of an app taken before its last update, and room for the next one
@@ -4329,6 +4345,19 @@ components:
               - properties:
                   data:
                     $ref: "#/components/schemas/GPU"
+
+    HostDevicesOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/HostDevice"
 
     VisibilityOK:
       description: OK
@@ -5418,6 +5447,29 @@ components:
         title:
           type: string
           description: The app's title in English, its id if it has none.
+
+    HostDevice:
+      type: object
+      required: [path, kind, driver, gid]
+      properties:
+        path:
+          type: string
+          description: The path on the host, under /dev; a link (/dev/serial/by-id/...) keeps its own path.
+        kind:
+          type: string
+          enum: [render, card, video, media, dma_heap, hwaccel, serial]
+        driver:
+          type: string
+          description: The bound driver read in sysfs, empty if none.
+        gid:
+          type: integer
+          description: The group that owns the node, -1 if it cannot be read.
+        group:
+          type: string
+          description: The name of that group on the host, absent when it has none.
+        name:
+          type: string
+          description: A readable name when sysfs gives one (the V4L2 name of a video node).
 
     UpdateChecks:
       type: object
