@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -42,11 +43,11 @@ func (f *fake) link(rel, target string) {
 	}
 }
 
-// class adds /sys/class/<class>/<base>, with a driver link unless driver is "", and a name file
+// class adds /sys/<class>/<base> (class is "class/drm", "bus/media/devices"...), with a driver link unless driver is "", and a name file
 // unless name is "".
 func (f *fake) class(class, base, driver, name string) {
 	f.t.Helper()
-	dir := filepath.Join(f.sys, "class", class, base)
+	dir := filepath.Join(f.sys, filepath.FromSlash(class), base)
 	if err := os.MkdirAll(filepath.Join(dir, "device"), 0o755); err != nil {
 		f.t.Fatal(err)
 	}
@@ -97,8 +98,10 @@ func TestListEachKind(t *testing.T) {
 		"rga", "mpp_service", "vpu_service", "hailo0", "apex_0", "ttyUSB0", "ttyACM0"} {
 		f.node(n)
 	}
-	f.class("drm", "renderD128", "panthor", "")
-	f.class("video4linux", "video0", "mvx", "linlon-video")
+	f.class("class/drm", "renderD128", "panthor", "")
+	f.class("class/video4linux", "video0", "mvx", "linlon-video")
+	f.class("bus/media/devices", "media0", "mvx", "")
+	f.class("class/hailo_chardev", "hailo0", "hailo", "")
 
 	got := f.host().List()
 
@@ -122,12 +125,16 @@ func TestListEachKind(t *testing.T) {
 	if got[2].Driver != "mvx" || got[2].Name != "linlon-video" {
 		t.Errorf("video: %+v, want driver mvx, name linlon-video", got[2])
 	}
+	if got[3].Driver != "mvx" || got[8].Driver != "hailo" {
+		t.Errorf("media %+v, hailo %+v: want drivers mvx, hailo", got[3], got[8])
+	}
 }
 
 func TestListNeverDisksMemoryOrOthers(t *testing.T) {
 	f := newFake(t)
 	for _, n := range []string{"sda", "sda1", "nvme0n1", "mapper/data", "md0", "loop0", "mem", "kmem", "port",
-		"null", "tty0", "ttyS0", "snd/controlC0", "input/event0", "dri/by-path/x"} {
+		"null", "tty0", "ttyS0", "snd/controlC0", "input/event0", "dri/by-path/x",
+		"sg0", "nvme0", "ng0n1", "mtd0", "bsg/0", "kmsg"} {
 		f.node(n)
 	}
 	if got := f.host().List(); len(got) != 0 {
@@ -153,16 +160,19 @@ func TestListLinks(t *testing.T) {
 	f.node("ttyUSB0")
 	f.node("sda")
 	f.node("video0")
-	f.class("tty", "ttyUSB0", "ftdi_sio", "")
+	f.class("class/tty", "ttyUSB0", "ftdi_sio", "")
 	f.link("serial/by-id/usb-FTDI_FT232R-if00-port0", "../../ttyUSB0")
 	f.link("serial/by-id/usb-Disk-0", "../../sda")    // a disk behind a by-id link
 	f.link("video9", filepath.Join(t.TempDir(), "x")) // out of the dev root, and dangling
-	outside := filepath.Join(t.TempDir(), "outside")
+	outside := filepath.Join(t.TempDir(), "video0")   // a name on the list, out of the dev root
 	if err := os.WriteFile(outside, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	f.link("video8", outside) // a regular file out of the dev root
 	f.link("video-cam", "video0")
+	if runtime.GOOS != "windows" { // no colon in a Windows name
+		f.link("serial/by-id/usb-Espressif_JTAG_F4:12:FA-if00", "../../ttyUSB0") // no compose row can hold it
+	}
 
 	got := f.host().List()
 
@@ -179,8 +189,8 @@ func TestListMissingSysfsAndGID(t *testing.T) {
 	f := newFake(t)
 	f.node("dri/renderD128")
 	f.node("other")
-	f.class("drm", "renderD128", "", "") // the class entry, no driver link
-	f.link("video0", "other")            // its target is no listed node: refused
+	f.class("class/drm", "renderD128", "", "") // the class entry, no driver link
+	f.link("video0", "other")                  // its target is no listed node: refused
 
 	got := f.host().List()
 

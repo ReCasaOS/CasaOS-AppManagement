@@ -21,28 +21,28 @@ type Device struct {
 	Name   string // the V4L2 name, "" elsewhere
 }
 
-// pattern is a glob under the dev root and the sysfs class its nodes are found in ("*": any).
-type pattern struct{ glob, kind, class string }
+// pattern is a glob under the dev root and the sysfs folder that holds its nodes (a glob too).
+type pattern struct{ glob, kind, sys string }
 
 // nodes is the closed list a node itself must match. Disks, memory and /dev as a whole are
 // never in it.
 var nodes = []pattern{
-	{"dri/renderD*", "render", "drm"},
-	{"dri/card*", "card", "drm"},
-	{"video*", "video", "video4linux"},
-	{"media*", "media", "media"},
-	{"dma_heap/*", "dma_heap", "dma_heap"},
-	{"rga", "hwaccel", "*"},
-	{"mpp_service", "hwaccel", "*"},
-	{"vpu*", "hwaccel", "*"},
-	{"hailo*", "hwaccel", "*"},
-	{"apex_*", "hwaccel", "*"},
-	{"ttyUSB*", "serial", "tty"},
-	{"ttyACM*", "serial", "tty"},
+	{"dri/renderD*", "render", "class/drm"},
+	{"dri/card*", "card", "class/drm"},
+	{"video*", "video", "class/video4linux"},
+	{"media*", "media", "bus/media/devices"},
+	{"dma_heap/*", "dma_heap", "class/dma_heap"},
+	{"rga", "hwaccel", "class/*"},
+	{"mpp_service", "hwaccel", "class/*"},
+	{"vpu*", "hwaccel", "class/*"},
+	{"hailo*", "hwaccel", "class/*"},
+	{"apex_*", "hwaccel", "class/*"},
+	{"ttyUSB*", "serial", "class/tty"},
+	{"ttyACM*", "serial", "class/tty"},
 }
 
 // byID links are listed under their own stable name, only when their target is in nodes.
-var byID = pattern{"serial/by-id/*", "serial", "tty"}
+var byID = pattern{"serial/by-id/*", "serial", "class/tty"}
 
 type Host struct {
 	Dev, Sys string
@@ -85,15 +85,15 @@ func (h Host) List() []Device {
 		return nil
 	}
 	var out []Device
-	seen := map[string]bool{}
 	for _, p := range append(nodes[:len(nodes):len(nodes)], byID) {
 		found, _ := filepath.Glob(filepath.Join(dev, filepath.FromSlash(p.glob)))
 		for _, f := range found {
 			rel := filepath.ToSlash(strings.TrimPrefix(f, dev+string(filepath.Separator)))
-			if seen[rel] {
+			// a compose row is host:container[:permissions]: a name with a colon cannot be written
+			// as one. Its target is listed under its own name.
+			if strings.Contains(rel, ":") {
 				continue
 			}
-			seen[rel] = true
 			// the target must itself be on the list: a by-id link to a disk, or a node that is a
 			// link out of the dev root, is refused
 			real, err := filepath.EvalSymlinks(f)
@@ -112,21 +112,23 @@ func (h Host) List() []Device {
 			if g, err := h.GID(f); err == nil {
 				d.GID, d.Group = g, h.Group(g)
 			}
-			d.Driver, d.Name = h.sysfs(node.class, filepath.Base(real))
+			d.Driver, d.Name = h.sysfs(node, filepath.Base(real))
 			out = append(out, d)
 		}
 	}
 	return out
 }
 
-// sysfs reads the node's bound driver and, for a V4L2 node, its name.
-func (h Host) sysfs(class, base string) (driver, name string) {
-	dirs, _ := filepath.Glob(filepath.Join(h.Sys, "class", class, base))
+// sysfs reads the node's bound driver and, for a V4L2 node, its name. The node's name is joined
+// as it is, never read as a glob.
+func (h Host) sysfs(node pattern, base string) (driver, name string) {
+	dirs, _ := filepath.Glob(filepath.Join(h.Sys, filepath.FromSlash(node.sys)))
 	for _, dir := range dirs {
+		dir = filepath.Join(dir, base)
 		if target, err := os.Readlink(filepath.Join(dir, "device", "driver")); err == nil {
 			driver = filepath.Base(target)
 		}
-		if class == "video4linux" {
+		if node.kind == "video" && name == "" {
 			b, _ := os.ReadFile(filepath.Join(dir, "name"))
 			name = strings.TrimSpace(string(b))
 		}
