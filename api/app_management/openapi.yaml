@@ -6512,6 +6512,12 @@ components:
             Set on a backup that finished and holds none of the app's data, only its compose file: every folder
             and volume of the app was left out (by the box's backup settings, or because Docker could not say
             where a volume lives). Says why. Such a run does not count for retention.
+        fleet_as_of:
+          type: string
+          format: date-time
+          description: >-
+            Set on a restore of the box that made it a fleet's master again: the day of the backup. The list of
+            boxes the master came back with is the one of that day.
 
     BackupDestinationInfo:
       required:

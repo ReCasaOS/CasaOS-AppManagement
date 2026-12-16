@@ -132,6 +132,9 @@ type RestoreReport struct {
 	Modules []string
 	// VMs are the virtual machines the backup of a box holds the definitions of.
 	VMs []heldVM
+	// FleetAsOf is when the backup was taken, set when the restore brought this
+	// box's fleet master role back: its list of boxes is the one of that day.
+	FleetAsOf time.Time
 }
 
 var (

@@ -601,6 +601,11 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 		return report, err
 	}
 
+	if asOf, ok := masterCameBack(report.Restored, opts.Stamp); ok {
+		report.FleetAsOf = asOf
+		report.Notes = append(report.Notes, masterAsOfNote(asOf))
+	}
+
 	if !opts.Rebuild {
 		if note := modulesNotHere(report.Modules); note != "" {
 			report.Notes = append(report.Notes, note)
@@ -643,6 +648,7 @@ func SystemRestoreOnDemand(ctx context.Context, restorer BackupRestorer, units u
 	record.FinishedAt = time.Now()
 	record.Copied = len(report.Restored)
 	record.SkippedCount = len(report.Missing)
+	record.FleetAsOf = report.FleetAsOf
 	if err != nil {
 		record.Error = err.Error()
 	}

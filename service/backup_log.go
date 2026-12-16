@@ -42,6 +42,9 @@ type BackupRunRecord struct {
 	// that took a backup. Same log, because a person looking for what happened
 	// to an app wants both in one place, newest first.
 	Restore bool `json:"restore,omitempty"`
+	// FleetAsOf is set on a restore that made this box a fleet's master again: the
+	// day of the backup, which is the day its list of boxes is from.
+	FleetAsOf time.Time `json:"fleet_as_of,omitzero"`
 }
 
 // Succeeded reports whether this run finished.

@@ -784,7 +784,17 @@ func backupRunOut(record service.BackupRunRecord) codegen.BackupRunRecord {
 		Scheduled: &record.Scheduled, ContainersStopped: &record.ContainersStopped,
 		Copied: &record.Copied, SkippedCount: &record.SkippedCount, Bytes: &record.Bytes,
 		Error: &record.Error, Restore: &record.Restore, Warning: &record.Warning,
+		FleetAsOf: timeOrNil(record.FleetAsOf),
 	}
+}
+
+// timeOrNil leaves a zero time out of the answer.
+func timeOrNil(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+
+	return &t
 }
 
 // BackupDestinationRuns is what a destination holds: the apps it has backups
