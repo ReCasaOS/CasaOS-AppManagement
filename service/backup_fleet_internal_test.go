@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -148,4 +149,62 @@ func TestFleetFilesHeldByACutRestoreComeBack(t *testing.T) {
 	assert.NilError(t, err)
 	assert.Assert(t, kept)
 	assert.Equal(t, read(), own)
+}
+
+// The list of the kept copies cannot be removed once the restored files are the
+// newer ones: settling says so, since the next start would put the older back.
+func TestSettlingSaysWhenTheKeptListStays(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes the list from a read-only folder")
+	}
+	base := t.TempDir()
+	was, wasKept := fleetDir, fleetKeptDir
+	fleetDir, fleetKeptDir = filepath.Join(base, "fleet"), filepath.Join(base, "fleet-kept")
+	t.Cleanup(func() { fleetDir, fleetKeptDir = was, wasKept })
+	write := func(body string) {
+		assert.NilError(t, os.RemoveAll(fleetDir))
+		assert.NilError(t, os.MkdirAll(fleetDir, 0o700))
+		assert.NilError(t, os.WriteFile(filepath.Join(fleetDir, "member.json"), []byte(body), 0o600))
+	}
+	write(`{"master_url":"https://100.64.0.7","gen":1}`)
+	gen, err := keepFleetAside()
+	assert.NilError(t, err)
+	write(`{"master_url":"https://100.64.0.8","gen":2}`)
+	assert.NilError(t, os.Chmod(fleetKeptDir, 0o500))
+	t.Cleanup(func() { os.Chmod(fleetKeptDir, 0o700) })
+
+	kept, err := settleFleet(gen, nil)
+	assert.Assert(t, err != nil)
+	assert.Assert(t, !kept)
+}
+
+// Two restores of the box asked at once run one after the other: the second
+// starts copying only once the first is over.
+func TestRestoresOfTheBoxRunOneAtATime(t *testing.T) {
+	moduleDirs(t)
+	release, entered := make(chan struct{}), make(chan string, 2)
+	first := boxBackupWith(t, map[string]string{"mcp.json": "A"}, etcOperation)
+	first.onDir = func(string) { entered <- "first"; <-release }
+	second := boxBackupWith(t, map[string]string{"mcp.json": "B"}, etcOperation)
+	second.onDir = func(string) { entered <- "second" }
+
+	done := make(chan error, 2)
+	go func() {
+		_, err := RestoreSystemBackup(context.Background(), first, &fakeUnits{}, boxRestore)
+		done <- err
+	}()
+	assert.Equal(t, <-entered, "first")
+	go func() {
+		_, err := RestoreSystemBackup(context.Background(), second, &fakeUnits{}, boxRestore)
+		done <- err
+	}()
+	select {
+	case who := <-entered:
+		t.Fatalf("%s restore copied while the first ran", who)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	assert.NilError(t, <-done)
+	assert.Equal(t, <-entered, "second")
+	assert.NilError(t, <-done)
 }

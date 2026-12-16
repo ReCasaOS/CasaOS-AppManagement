@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -373,6 +374,9 @@ type SystemRestoreOptions struct {
 	Rebuild bool
 }
 
+// systemRestoreMu makes restores of the box run one after the other.
+var systemRestoreMu sync.Mutex
+
 // RestoreSystemBackup puts the box's own state back the way the backup had it.
 //
 // The manifest says what to put back and this box says where it may go: each
@@ -388,6 +392,10 @@ type SystemRestoreOptions struct {
 // configuration came back, and then the gateway, if its certificates or its own
 // files did.
 func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units unitControl, opts SystemRestoreOptions) (RestoreReport, error) {
+	// one at a time, whoever asks (the route, a rebuild): the folders that hold this box's own
+	// files aside while a restore runs (fleet-kept, modules-kept) are shared
+	systemRestoreMu.Lock()
+	defer systemRestoreMu.Unlock()
 	report := RestoreReport{Restored: []BackupOperation{}, Missing: []BackupOperation{}, Skipped: []BackupEntry{}}
 	// the VMs this machine had before its copy of the definitions was set aside
 	var vmsHere []heldVM

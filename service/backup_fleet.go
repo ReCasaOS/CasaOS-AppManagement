@@ -89,16 +89,18 @@ func fleetGen(dir string) int {
 	return gen
 }
 
-// dropKept removes copies no longer needed: the list first, as putKeptBackFrom does.
-func dropKept(dir string) {
+// dropKept removes copies no longer needed: the list first, as putKeptBackFrom
+// does. A list left behind would have the next start put the copies back over
+// the files now in place: that is an error; copies left without a list are not.
+func dropKept(dir string) error {
 	if err := os.Remove(keptListIn(dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		logger.Error("the list of the fleet files kept aside could not be removed", zap.Error(err))
-
-		return
+		return err
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		logger.Error("the fleet files kept aside could not be removed", zap.Error(err))
 	}
+
+	return nil
 }
 
 // keepFleetAside copies this box's fleet files aside before a restore puts the
@@ -125,7 +127,9 @@ func keepFleetAside() (int, error) {
 // failed; else the copies go.
 func settleFleet(genHere int, restoreErr error) (kept bool, err error) {
 	if restoreErr == nil && fleetGen(fleetDir) >= genHere {
-		dropKept(fleetKeptDir)
+		if err := dropKept(fleetKeptDir); err != nil {
+			return false, fmt.Errorf("dropping the copy of this box's older fleet files: %w", err)
+		}
 
 		return false, nil
 	}
