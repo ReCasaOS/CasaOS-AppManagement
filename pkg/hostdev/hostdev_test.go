@@ -67,6 +67,29 @@ func (f *fake) class(class, base, driver, name string) {
 	}
 }
 
+// busNode adds a node of a bus as the kernel lays it out: /sys/bus/<bus>/devices/<base> links to
+// the node under its parent device, and only the parent has a driver link.
+func (f *fake) busNode(bus, base, driver string) {
+	f.t.Helper()
+	parent := filepath.Join(f.sys, "devices", "platform", "codec")
+	if err := os.MkdirAll(filepath.Join(parent, base), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	target := filepath.Join(f.sys, "bus", "platform", "drivers", driver)
+	devices := filepath.Join(f.sys, "bus", bus, "devices")
+	for _, dir := range []string{target, devices} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, filepath.Join(parent, "driver")); err != nil {
+		f.t.Skipf("no symlinks here: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(parent, base), filepath.Join(devices, base)); err != nil {
+		f.t.Skipf("no symlinks here: %v", err)
+	}
+}
+
 func (f *fake) host() Host {
 	return Host{
 		Dev: f.dev, Sys: f.sys,
@@ -100,7 +123,7 @@ func TestListEachKind(t *testing.T) {
 	}
 	f.class("class/drm", "renderD128", "panthor", "")
 	f.class("class/video4linux", "video0", "mvx", "linlon-video")
-	f.class("bus/media/devices", "media0", "mvx", "")
+	f.busNode("media", "media0", "mvx")
 	f.class("class/hailo_chardev", "hailo0", "hailo", "")
 
 	got := f.host().List()

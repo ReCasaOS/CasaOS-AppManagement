@@ -127,6 +127,11 @@ func (h Host) sysfs(node pattern, base string) (driver, name string) {
 		dir = filepath.Join(dir, base)
 		if target, err := os.Readlink(filepath.Join(dir, "device", "driver")); err == nil {
 			driver = filepath.Base(target)
+		} else if real, err := filepath.EvalSymlinks(dir); err == nil {
+			// a bus device (a media node) has no "device" link: its parent in /sys/devices holds the driver
+			if target, err := os.Readlink(filepath.Join(filepath.Dir(real), "driver")); err == nil {
+				driver = filepath.Base(target)
+			}
 		}
 		if node.kind == "video" && name == "" {
 			b, _ := os.ReadFile(filepath.Join(dir, "name"))
