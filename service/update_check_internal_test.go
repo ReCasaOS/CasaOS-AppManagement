@@ -11,27 +11,36 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
 	"gotest.tools/v3/assert"
 )
 
+const (
+	newDigest   = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	otherDigest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+)
+
 // checkRig is the app of the gate's tests before any pull: its tag and its container are on
-// sha256:old, and a pull moves the tag to sha256:new.
+// sha256:old, and its registry publishes sha256:new, which a pull by digest brings.
 func checkRig(t *testing.T, answer func(current, candidate string) (imageComparison, error)) *gateRig {
 	t.Helper()
 	r := newGateRig(t, nil)
 	r.daemon.tags["app:latest"] = "sha256:old"
-	wasPull, wasCompare := pullForCheck, compareWithModule
+	r.daemon.dockerRules = true
+	wasPull, wasCompare, wasDigest := pullForCheck, compareWithModule, registryDigestOf
 	t.Cleanup(func() {
-		pullForCheck, compareWithModule = wasPull, wasCompare
+		pullForCheck, compareWithModule, registryDigestOf = wasPull, wasCompare, wasDigest
 		forgetUpdateCheck("web")
 	})
+	registryDigestOf = func(string) (string, error) { return newDigest, nil }
 	pullForCheck = func(_ context.Context, ref string) error {
+		assert.Assert(t, strings.Contains(ref, "@"), "a pull by tag moves the tag: %s", ref)
 		r.daemon.tags[ref] = "sha256:new"
 		return nil
 	}
 	compareWithModule = func(_ context.Context, current, candidate string) (imageComparison, error) {
-		// the scans take minutes: no tag may point at the candidate meanwhile
 		assert.Equal(t, r.daemon.tags["app:latest"], "sha256:old")
+		assert.Equal(t, r.daemon.tags["app@"+newDigest], "sha256:new", "the candidate is gone before it is compared")
 		return answer(current, candidate)
 	}
 
@@ -55,8 +64,8 @@ func TestUpdateCheckSaysWhatIsFixedAndTouchesNothing(t *testing.T) {
 	}})
 	assert.DeepEqual(t, check.view.UnchangedIds, []string{})
 	// the image is kept for the update that likely follows
-	assert.DeepEqual(t, check.pulled, []string{"sha256:new"})
-	assert.Equal(t, len(r.daemon.removed), 0)
+	assert.DeepEqual(t, check.pulled, []string{"app@" + newDigest})
+	assert.Equal(t, len(r.daemon.calls), 0)
 
 	assert.Equal(t, len(r.compose.calls), 0)
 	onDisk, err := os.ReadFile(r.composeFile)
@@ -70,11 +79,58 @@ func TestUpdateCheckSaysWhatIsFixedAndTouchesNothing(t *testing.T) {
 func TestUpdateCheckRemovesAnImageThatFixesNothing(t *testing.T) {
 	r := checkRig(t, parted([]string{}, []string{"CVE-1"}))
 
-	check := r.app.lookAtUpdate(context.Background(), []byte(gatedNext), []string{"sha256:earlier"})
+	r.daemon.tags["app@"+otherDigest] = "sha256:earlier"
+	check := r.app.lookAtUpdate(context.Background(), []byte(gatedNext), []string{"app@" + otherDigest})
 	assert.Equal(t, check.view.State, updateCheckDone)
 	assert.Equal(t, len(check.pulled), 0)
-	// what an earlier check left goes too, and nothing before the tag is back
-	assert.DeepEqual(t, r.daemon.calls, []string{"tag app:latest sha256:old", "remove sha256:earlier", "remove sha256:new"})
+	// what an earlier check left goes too
+	assert.DeepEqual(t, r.daemon.calls, []string{"remove app@" + otherDigest, "remove app@" + newDigest})
+}
+
+// Checked again, the image kept the first time is compared, not removed, and still ours.
+func TestUpdateCheckAgainKeepsTheSameImage(t *testing.T) {
+	r := checkRig(t, parted([]string{"CVE-1"}, nil))
+	for _, next := range []string{gatedNext, strings.Replace(gatedNext, "app:latest", "app:2", 1)} {
+		first := r.app.lookAtUpdate(context.Background(), []byte(next), nil)
+		again := r.app.lookAtUpdate(context.Background(), []byte(next), first.pulled)
+		assert.Equal(t, again.view.State, updateCheckDone)
+		assert.DeepEqual(t, again.view.Images, first.view.Images)
+		assert.DeepEqual(t, again.pulled, first.pulled)
+		assert.Equal(t, len(r.daemon.calls), 0)
+		delete(r.daemon.tags, "app@"+newDigest)
+	}
+
+	// the registry is down: what is kept stays kept
+	registryDigestOf = func(string) (string, error) { return "", errors.New("no route to host") }
+	down := r.app.lookAtUpdate(context.Background(), []byte(gatedNext), []string{"app@" + newDigest})
+	assert.Equal(t, down.view.State, updateCheckFailed)
+	assert.DeepEqual(t, down.pulled, []string{"app@" + newDigest})
+}
+
+// An image that has a tag is somebody's: the box had it, or an update took it since.
+func TestUpdateCheckNeverRemovesWhatItDidNotBring(t *testing.T) {
+	for name, setup := range map[string]func(*gateRig){
+		"it was here already":     func(r *gateRig) { r.daemon.tags["app@"+newDigest] = "sha256:new" },
+		"another tag holds it":    func(r *gateRig) { r.daemon.tags["app:2.1"] = "sha256:new" },
+		"something holds the app": func(*gateRig) { end, err := Begin("web", "update"); assert.NilError(t, err); t.Cleanup(end) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := checkRig(t, parted([]string{}, []string{"CVE-1"}))
+			setup(r)
+			check := r.app.lookAtUpdate(context.Background(), []byte(gatedNext), nil)
+			assert.Equal(t, check.view.State, updateCheckDone)
+			assert.Equal(t, len(r.daemon.calls), 0)
+		})
+	}
+}
+
+// An image made on this box is in no registry: the update leaves it as it is.
+func TestUpdateCheckOfAnImageNoRegistryHas(t *testing.T) {
+	r := checkRig(t, parted(nil, nil))
+	registryDigestOf = func(string) (string, error) { return "", docker.ErrNotPublished }
+	check := r.app.lookAtUpdate(context.Background(), []byte(gatedNext), nil)
+	assert.Equal(t, check.view.State, updateCheckDone)
+	assert.DeepEqual(t, check.view.UnchangedIds, []string{"sha256:old"})
 }
 
 // Not knowing is never "it fixes nothing": no list is filled, and the verdict says unknown.
@@ -113,25 +169,27 @@ func TestUpdateCheckFailsWhenTheImageCannotBeDownloaded(t *testing.T) {
 func TestUpdateCheckTellsUnchangedFromDropped(t *testing.T) {
 	r := checkRig(t, parted([]string{"CVE-1"}, nil))
 	r.daemon.tags["redis:7"] = "sha256:redis"
-	r.daemon.containers = append(r.daemon.containers, aContainer("web", "cache", "sha256:redis"), aContainer("web", "gone", "sha256:gone"))
-	pullForCheck = func(_ context.Context, ref string) error {
-		if ref == "app:latest" {
-			r.daemon.tags[ref] = "sha256:new"
+	registryDigestOf = func(ref string) (string, error) {
+		if ref == "redis:7" {
+			return otherDigest, nil
 		}
-		return nil
+		return newDigest, nil
 	}
-
+	r.daemon.tags["redis@"+otherDigest] = "sha256:redis"
+	r.daemon.containers = append(r.daemon.containers, aContainer("web", "cache", "sha256:redis"), aContainer("web", "gone", "sha256:gone"))
 	check := r.app.lookAtUpdate(context.Background(), []byte(gatedNext+"  cache:\n    image: redis:7\n"), nil)
 	assert.Equal(t, len(check.view.Images), 1)
 	assert.DeepEqual(t, check.view.UnchangedIds, []string{"sha256:redis"})
 }
 
-// The tag of another version had no image here: there is nothing to point it back at.
+// The tag of another version had no image here, and has none after.
 func TestUpdateCheckOfANewTag(t *testing.T) {
 	r := checkRig(t, parted([]string{}, []string{"CVE-1"}))
 	check := r.app.lookAtUpdate(context.Background(), []byte(strings.Replace(gatedNext, "app:latest", "app:2", 1)), nil)
 	assert.Equal(t, check.view.Images[0].CandidateId, "sha256:new")
-	assert.DeepEqual(t, r.daemon.calls, []string{"remove sha256:new"})
+	assert.DeepEqual(t, r.daemon.calls, []string{"remove app@" + newDigest})
+	_, tagged := r.daemon.tags["app:2"]
+	assert.Assert(t, !tagged)
 }
 
 func TestUpdateCheckIsRefusedWithoutTheModuleOrOnABusyApp(t *testing.T) {
@@ -156,6 +214,32 @@ func TestUpdateCheckRunsInTheBackgroundAndIsForgottenInTime(t *testing.T) {
 	}
 	assert.Equal(t, UpdateCheckOf("web").State, updateCheckDone)
 
+	// the app is free while its images are compared, and only one check runs at a time
+	release := make(chan struct{})
+	compareWithModule = func(context.Context, string, string) (imageComparison, error) {
+		<-release
+		return imageComparison{}, nil
+	}
+	waitMarkGone := func() {
+		for i := 0; appOperationRunning("web", "update-check-scan") && i < 500; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitMarkGone()
+	assert.NilError(t, r.app.StartUpdateCheck())
+	assert.Assert(t, errors.As(r.app.StartUpdateCheck(), new(ErrAppBusy)))
+	end, err := Begin("web", "update")
+	assert.NilError(t, err)
+	end()
+	// the app is updated meanwhile: what the check finds is about images it no longer runs
+	forgetUpdateCheck("web")
+	close(release)
+	waitMarkGone()
+	assert.Equal(t, UpdateCheckOf("web").State, updateCheckNone)
+
+	compareWithModule = func(context.Context, string, string) (imageComparison, error) { return imageComparison{}, nil }
+	assert.NilError(t, r.app.StartUpdateCheck())
+	waitMarkGone()
 	updateChecks.Lock()
 	check := updateChecks.byApp["web"]
 	old := time.Now().Add(-updateCheckKept - time.Minute)

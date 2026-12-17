@@ -17,9 +17,12 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/distribution/reference"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/docker/pkg/jsonmessage"
 	"github.com/moby/moby/client"
+	"github.com/opencontainers/go-digest"
 	"go.uber.org/zap"
 )
 
@@ -27,13 +30,14 @@ import (
 // with those the app runs, and the owner is told which vulnerabilities would be gone. A fix
 // published for a package says nothing of the image: only the image itself tells.
 //
-// The app is not touched: no file of it changes, no container is recreated, and each tag the
-// pull moved is pointed back at once, before the scans, which take minutes.
+// The app is not touched: no file of it changes, no container is recreated, and the images are
+// pulled by digest, which moves no tag. So nothing holds the app meanwhile either.
 
 // ErrNoScanModule: nothing on this box can compare two images.
 var ErrNoScanModule = errors.New("the vulnerability scan module is not installed")
 
 const (
+	updateCheckKind = "update-check"
 	// updateCheckTimeout covers the download and the scans, which wait behind a night's scan.
 	updateCheckTimeout = time.Hour
 	// updateCheckKept is how long an answer holds: the publisher may have moved on since.
@@ -48,7 +52,8 @@ const (
 
 type updateCheck struct {
 	view codegen.UpdateCheck
-	// pulled is the images left on the box for the update to come, removed by the next check
+	// pulled is the images left on the box for the update to come, `name@digest`: the next check
+	// removes those it has no use for
 	pulled []string
 }
 
@@ -79,23 +84,29 @@ func forgetUpdateCheck(app string) {
 	delete(updateChecks.byApp, app)
 }
 
-// StartUpdateCheck looks at the app's update in the background, holding the app meanwhile.
+// StartUpdateCheck looks at the app's update in the background. It is refused while something
+// holds the app, and lets it go at once: the scans take minutes, and a backup would give up.
 func (a *ComposeApp) StartUpdateCheck() error {
 	if !scanModulePresent() {
 		return ErrNoScanModule
 	}
-	end, err := Begin(a.Name, "update-check")
+	end, err := Begin(a.Name, updateCheckKind)
 	if err != nil {
 		return err
+	}
+	defer end()
+	if appOperationRunning(a.Name, updateCheckKind+"-scan") {
+		return ErrAppBusy{App: a.Name, Running: updateCheckKind}
 	}
 	// the file the update button would write
 	ctx := common.WithProperties(context.Background(), map[string]string{})
 	newComposeYAML, ctx, err := a.prepareUpdate(ctx)
 	if err != nil {
-		end()
 		return err
 	}
 
+	// no cleanup takes the images while they are compared
+	done := markInProgress(a.Name, updateCheckKind+"-scan")
 	started := time.Now()
 	updateChecks.Lock()
 	before := updateChecks.byApp[a.Name].pulled
@@ -105,7 +116,7 @@ func (a *ComposeApp) StartUpdateCheck() error {
 	updateChecks.Unlock()
 
 	go func() {
-		defer end()
+		defer done()
 		ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
 		defer cancel()
 
@@ -115,7 +126,10 @@ func (a *ComposeApp) StartUpdateCheck() error {
 
 		updateChecks.Lock()
 		defer updateChecks.Unlock()
-		updateChecks.byApp[a.Name] = check
+		// forgotten meanwhile: the app was updated or uninstalled, and this is about what it ran
+		if now, ok := updateChecks.byApp[a.Name]; ok && now.view.StartedAt == &started {
+			updateChecks.byApp[a.Name] = check
+		}
 	}()
 
 	return nil
@@ -142,22 +156,27 @@ func (a *ComposeApp) lookAtUpdate(ctx context.Context, newComposeYAML []byte, be
 		return failed(err)
 	}
 
-	candidates, unchanged, pulled, err := a.pullCandidates(ctx, cli, next)
-	remove := func(ids []string) {
-		for _, id := range ids {
-			// never forced: Docker keeps an image a container or another tag holds
-			_, _ = cli.ImageRemove(context.WithoutCancel(ctx), id, client.ImageRemoveOptions{})
-		}
-	}
-	remove(slices.DeleteFunc(slices.Clone(before), func(id string) bool { return slices.Contains(pulled, id) }))
+	found, err := a.pullCandidates(ctx, cli, next)
 	if err != nil {
-		remove(pulled)
+		removeChecked(ctx, cli, a.Name, found.brought)
+		check.pulled = before
 		return failed(err)
 	}
+	// what an earlier check left is of no use any more, unless this one is of the same image
+	stale := []string{}
+	check.pulled = found.brought
+	for _, ref := range before {
+		if slices.Contains(found.refs, ref) {
+			check.pulled = append(check.pulled, ref)
+		} else {
+			stale = append(stale, ref)
+		}
+	}
+	removeChecked(ctx, cli, a.Name, stale)
 
-	check.view.UnchangedIds = unchanged
+	check.view.UnchangedIds = found.unchanged
 	helps := false
-	for _, c := range candidates {
+	for _, c := range found.candidates {
 		for _, old := range c.olds {
 			image := compareForCheck(ctx, c, old)
 			helps = helps || len(image.FixedIds) > 0
@@ -165,10 +184,9 @@ func (a *ComposeApp) lookAtUpdate(ctx context.Context, newComposeYAML []byte, be
 		}
 	}
 	// kept when it fixes something: the update likely follows, and downloads nothing again
-	if helps {
-		check.pulled = pulled
-	} else {
-		remove(pulled)
+	if !helps {
+		removeChecked(ctx, cli, a.Name, check.pulled)
+		check.pulled = nil
 	}
 	check.view.State = updateCheckDone
 
@@ -200,68 +218,146 @@ func compareForCheck(ctx context.Context, c candidateImage, old string) codegen.
 	return image
 }
 
-// pullCandidates pulls the images of next, notes what would change, and points each tag back
-// where it was. unchanged is the images the app runs that the update leaves as they are.
-// pulled is what the pull brought in, returned on an error too.
-func (a *ComposeApp) pullCandidates(ctx context.Context, cli imageTagger, next *ComposeApp) (candidates []candidateImage, unchanged, pulled []string, err error) {
-	refs := []string{}
-	for _, name := range pulledServiceNames(next.Services) {
-		if ref := next.Services[name].Image; ref != "" && !slices.Contains(refs, ref) {
-			refs = append(refs, ref)
-		}
-	}
-	// where each tag points now, not what the app runs: a check leaves the tags as it found them
-	held := map[string]string{}
-	for _, ref := range refs {
-		if now, err := cli.ImageInspect(ctx, ref); err == nil {
-			held[ref] = now.ID
-		}
-	}
+// checkedImages is what pullCandidates found.
+type checkedImages struct {
+	candidates []candidateImage
+	// unchanged is the images the app runs that the update leaves as they are
+	unchanged []string
+	// refs is every image of the update, `name@digest`, and brought those that were not here
+	refs, brought []string
+}
 
-	defer func() {
-		ctx := context.WithoutCancel(ctx)
-		for _, ref := range refs {
-			if now, err := cli.ImageInspect(ctx, ref); err == nil && now.ID != held[ref] && !slices.Contains(pulled, now.ID) {
-				pulled = append(pulled, now.ID)
+// pullCandidates downloads the images of next and says what the update would change. What was
+// brought is filled on an error too.
+func (a *ComposeApp) pullCandidates(ctx context.Context, cli imageTagger, next *ComposeApp) (found checkedImages, err error) {
+	names := map[string]string{} // what the compose file calls each image of refs
+	pinned := map[string]string{}
+	for _, name := range pulledServiceNames(next.Services) {
+		service := next.Services[name]
+		if service.Image == "" {
+			continue
+		}
+		if _, ok := pinned[service.Image]; !ok {
+			ref, brought, err := fetchByDigest(ctx, cli, service.Image)
+			if err != nil {
+				return found, fmt.Errorf("%s could not be downloaded: %w", service.Image, err)
+			}
+			pinned[service.Image], names[ref] = ref, service.Image
+			found.refs = append(found.refs, ref)
+			if brought {
+				found.brought = append(found.brought, ref)
 			}
 		}
-		pointTagsBack(ctx, cli, a.Name, held)
-	}()
+		// next is this check's own copy: from here on it names the images by digest
+		service.Image = pinned[service.Image]
+		next.Services[name] = service
+	}
 
-	for _, ref := range refs {
-		if err := pullForCheck(ctx, ref); err != nil {
-			return nil, nil, nil, fmt.Errorf("%s could not be downloaded: %w", ref, err)
+	if found.candidates, err = candidateImages(ctx, cli, a, next); err != nil {
+		return found, err
+	}
+	changes := map[string]bool{}
+	for i, c := range found.candidates {
+		if name, ok := names[c.ref]; ok {
+			found.candidates[i].ref = name
 		}
-		// candidateImages leaves out what it cannot inspect: here that would read as unchanged
-		if _, err := cli.ImageInspect(ctx, ref); err != nil {
-			return nil, nil, nil, err
+		for _, old := range c.olds {
+			changes[c.service+" "+old] = true
 		}
 	}
+
 	listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+a.Name),
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return found, err
 	}
-
-	candidates = candidateImages(ctx, cli, a, next)
-	changes := map[string]bool{}
-	for _, c := range candidates {
-		for _, old := range c.olds {
-			changes[c.service+" "+old] = true
-		}
-	}
-	unchanged = []string{}
+	found.unchanged = []string{}
 	for _, c := range listed.Items {
-		service := c.Labels[api.ServiceLabel]
-		// a service the update drops is neither changed nor unchanged: nothing is said of it
-		if _, stays := next.Services[service]; stays && !changes[service+" "+c.ImageID] && !slices.Contains(unchanged, c.ImageID) {
-			unchanged = append(unchanged, c.ImageID)
+		// a service the update drops is neither changed nor unchanged: nothing is said of it, nor
+		// of one whose image is not here, which candidateImages leaves out
+		service, stays := next.Services[c.Labels[api.ServiceLabel]]
+		if !stays || changes[c.Labels[api.ServiceLabel]+" "+c.ImageID] || slices.Contains(found.unchanged, c.ImageID) {
+			continue
+		}
+		if _, err := cli.ImageInspect(ctx, service.Image); err == nil {
+			found.unchanged = append(found.unchanged, c.ImageID)
 		}
 	}
 
-	return candidates, unchanged, nil, nil
+	return found, nil
+}
+
+// fetchByDigest downloads the image a registry publishes under ref now, without moving the tag,
+// and is its `name@digest`. brought is false when it was here already. An image no registry
+// publishes is the one this box holds: an update would leave it as it is.
+// shortcut: pulled for the box's platform, a service's own `platform:` is not looked at; pass it
+// to the pull if an emulated app is ever checked wrong.
+func fetchByDigest(ctx context.Context, cli imageTagger, ref string) (pinned string, brought bool, err error) {
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil {
+		return "", false, err
+	}
+	var published string
+	if digested, ok := named.(reference.Digested); ok {
+		published = digested.Digest().String()
+	} else if published, err = registryDigestOf(ref); err != nil {
+		if errors.Is(err, docker.ErrNotPublished) {
+			if _, here := cli.ImageInspect(ctx, ref); here == nil {
+				return ref, false, nil
+			}
+		}
+		return "", false, err
+	}
+	id, err := digest.Parse(published)
+	if err != nil {
+		return "", false, fmt.Errorf("the registry gave no digest: %w", err)
+	}
+	exact, err := reference.WithDigest(reference.TrimNamed(named), id)
+	if err != nil {
+		return "", false, err
+	}
+	pinned = reference.FamiliarString(exact)
+
+	if _, err := cli.ImageInspect(ctx, pinned); err == nil {
+		return pinned, false, nil
+	} else if !cerrdefs.IsNotFound(err) {
+		return "", false, err
+	}
+	if err := pullForCheck(ctx, pinned); err != nil {
+		return "", false, err
+	}
+	// a pull that brought nothing would read as an image that does not change
+	_, err = cli.ImageInspect(ctx, pinned)
+
+	return pinned, true, err
+}
+
+// removeChecked removes images a check brought, by their `name@digest`. One that has a tag by now
+// is an update's, one the owner keeps stays, and Docker refuses one a container uses. While
+// something holds the app nothing goes, it may be pulling them: the cleanup of images without a
+// tag takes what is left.
+func removeChecked(ctx context.Context, cli imageTagger, app string, refs []string) {
+	if held(app) {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	// the look at the kept list and the removal are one step (see imageRemoval)
+	imageRemoval.Lock()
+	defer imageRemoval.Unlock()
+	for _, ref := range refs {
+		now, err := cli.ImageInspect(ctx, ref)
+		if err != nil || len(now.RepoTags) > 0 {
+			continue
+		}
+		if isKept, err := keptNow(now.ID); err != nil || isKept {
+			continue
+		}
+		if _, err := cli.ImageRemove(ctx, ref, client.ImageRemoveOptions{}); err != nil {
+			logger.Info("an image downloaded to check an update stays", zap.String("image", ref), zap.Error(err))
+		}
+	}
 }
 
 // loadBeside is the app as the compose file given would make it, read from a copy beside the

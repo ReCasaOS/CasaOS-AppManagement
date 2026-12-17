@@ -3652,9 +3652,9 @@ paths:
       summary: Check which vulnerabilities the app's update would fix, without updating
       description: |-
         Owner only. Downloads the images of the update and has the scan module compare them
-        with those the app runs, in the background. The app is left as it is, and its tags
-        point where they did. 400 without the scan module, 409 when another operation holds
-        the app.
+        with those the app runs, in the background. The app is left as it is, and no
+        tag moves. 400 without the scan module, 409 when another operation holds the app or
+        a check of it runs.
       operationId: startUpdateCheck
       tags:
         - Compose methods

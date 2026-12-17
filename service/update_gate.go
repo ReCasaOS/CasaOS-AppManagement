@@ -158,25 +158,27 @@ type candidateImage struct {
 
 // candidateImages is, sorted by service, the images an update would change once its images
 // are pulled: what the tags of next point at now, beside what the containers of running run.
-func candidateImages(ctx context.Context, cli imageTagger, running *ComposeApp, next *ComposeApp) []candidateImage {
+func candidateImages(ctx context.Context, cli imageTagger, running *ComposeApp, next *ComposeApp) ([]candidateImage, error) {
 	current := map[string]container.Summary{}
 	replicas := map[string][]container.Summary{} // what compose may recreate: no `compose run` leftover
-	if listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
+	listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: make(client.Filters).Add("label", api.ProjectLabel+"="+running.Name),
-	}); err == nil {
-		for _, c := range listed.Items {
-			service := c.Labels[api.ServiceLabel]
-			if service == "" || c.ImageID == "" {
-				continue
-			}
-			// what the service runs: a replica, a `compose run` leftover only when there is none
-			if c.Labels[api.OneoffLabel] != "True" {
-				replicas[service] = append(replicas[service], c)
-				current[service] = c
-			} else if _, ok := current[service]; !ok {
-				current[service] = c
-			}
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range listed.Items {
+		service := c.Labels[api.ServiceLabel]
+		if service == "" || c.ImageID == "" {
+			continue
+		}
+		// what the service runs: a replica, a `compose run` leftover only when there is none
+		if c.Labels[api.OneoffLabel] != "True" {
+			replicas[service] = append(replicas[service], c)
+			current[service] = c
+		} else if _, ok := current[service]; !ok {
+			current[service] = c
 		}
 	}
 
@@ -216,7 +218,7 @@ func candidateImages(ctx context.Context, cli imageTagger, running *ComposeApp, 
 		}
 		found = append(found, candidateImage{service: name, ref: ref, id: inspected.ID, repoDigests: inspected.RepoDigests, olds: olds})
 	}
-	return found
+	return found, nil
 }
 
 // checkCandidates compares, service by service, the image the app runs with the one the
@@ -238,8 +240,10 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 			RecordAppEvent(running.Name, updateUnchecked, "", "", reason)
 		}
 	}
+	// containers that cannot be listed are none to compare: the update goes on
+	candidates, _ := candidateImages(ctx, cli, running, next)
 services:
-	for _, next := range candidateImages(ctx, cli, running, next) {
+	for _, next := range candidates {
 		if !published {
 			published = true
 			PublishInstallStep(ctx, InstallStepCheck)
