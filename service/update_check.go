@@ -336,23 +336,26 @@ func fetchByDigest(ctx context.Context, cli imageTagger, ref string) (pinned str
 
 // removeChecked removes images a check brought, by their `name@digest`. One that has a tag by now
 // is an update's, one the owner keeps stays, and Docker refuses one a container uses. While
-// something holds the app nothing goes, it may be pulling them: the cleanup of images without a
-// tag takes what is left.
+// something holds the app nothing goes, it may be pulling them: the cleanups of the box offer what
+// is left.
 func removeChecked(ctx context.Context, cli imageTagger, app string, refs []string) {
-	if held(app) {
-		return
-	}
-	ctx = context.WithoutCancel(ctx)
 	// the look at the kept list and the removal are one step (see imageRemoval)
 	imageRemoval.Lock()
 	defer imageRemoval.Unlock()
+	ctx, done := removalContext(ctx)
+	defer done()
 	for _, ref := range refs {
 		now, err := cli.ImageInspect(ctx, ref)
-		if err != nil || len(now.RepoTags) > 0 {
+		// containerd's image store lists the `name@digest` among the tags
+		if err != nil || slices.ContainsFunc(now.RepoTags, func(tag string) bool { return !strings.Contains(tag, "@") }) {
 			continue
 		}
 		if isKept, err := keptNow(now.ID); err != nil || isKept {
 			continue
+		}
+		// read last: that store removes the tags of the same name along with the digest
+		if held(app) {
+			return
 		}
 		if _, err := cli.ImageRemove(ctx, ref, client.ImageRemoveOptions{}); err != nil {
 			logger.Info("an image downloaded to check an update stays", zap.String("image", ref), zap.Error(err))

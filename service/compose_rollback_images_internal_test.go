@@ -71,7 +71,8 @@ func (d *fakeTagger) ImageInspect(_ context.Context, ref string, _ ...client.Ima
 	}
 	repoTags := []string{}
 	for name, of := range d.tags {
-		if of == id && !strings.Contains(name, "@") && !strings.HasPrefix(name, "sha256:") {
+		// a `name@digest` too, as containerd's image store does
+		if of == id && !strings.HasPrefix(name, "sha256:") {
 			repoTags = append(repoTags, name)
 		}
 	}
