@@ -68,26 +68,47 @@ const (
 	verdictUnknown  = "unknown"
 )
 
-// compareImages asks the module. A variable so a test can replace it. Any answer but a 200
-// is an error (an older module, without the route, answers 400 from its request
-// validation); an "unknown" verdict comes with its reason as the error.
+// imageComparison is what the module says of two images.
+type imageComparison struct {
+	Verdict           string                   `json:"verdict"`
+	CurrentCritical   int                      `json:"current_critical"`
+	CandidateCritical int                      `json:"candidate_critical"`
+	Added             []codegen.BlockedFinding `json:"added"`
+	// the vulnerabilities of the current image gone from the candidate, or still in it; nil
+	// from a module that does not say it
+	FixedIDs     *[]string `json:"fixed_ids"`
+	RemainingIDs *[]string `json:"remaining_ids"`
+	Reason       string    `json:"reason"`
+}
+
+// compareImages is compareWithModule in the words of the gate. A variable so a test can
+// replace it.
 var compareImages = func(ctx context.Context, current, candidate string) (string, int, int, []codegen.BlockedFinding, error) {
+	c, err := compareWithModule(ctx, current, candidate)
+	return c.Verdict, c.CurrentCritical, c.CandidateCritical, c.Added, err
+}
+
+// compareWithModule asks the module. A variable so a test can replace it. Any answer but a
+// 200 is an error (an older module, without the route, answers 400 from its request
+// validation); an "unknown" verdict comes with its reason as the error.
+var compareWithModule = func(ctx context.Context, current, candidate string) (imageComparison, error) {
+	none := imageComparison{}
 	base, err := os.ReadFile(filepath.Join(config.CommonInfo.RuntimePath, vulnScanURLFile))
 	if err != nil {
-		return "", 0, 0, nil, err
+		return none, err
 	}
 	body, _ := json.Marshal(map[string]string{"current": current, "candidate": candidate})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSpace(string(base))+"/v2/vuln_scan/compare", bytes.NewReader(body))
 	if err != nil {
-		return "", 0, 0, nil, err
+		return none, err
 	}
 	// the internal secret goes to the module on this box, nowhere else
 	if h := req.URL.Hostname(); req.URL.Scheme != "http" || (h != "127.0.0.1" && h != "::1" && h != "localhost") {
-		return "", 0, 0, nil, fmt.Errorf("the scan module address is not on loopback: %s", req.URL.Redacted())
+		return none, fmt.Errorf("the scan module address is not on loopback: %s", req.URL.Redacted())
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if err := external.InternalRequestEditor(config.CommonInfo.RuntimePath)(ctx, req); err != nil {
-		return "", 0, 0, nil, err
+		return none, err
 	}
 
 	// no timeout of its own: the scans take seconds to minutes, ctx carries the limit.
@@ -95,24 +116,18 @@ var compareImages = func(ctx context.Context, current, candidate string) (string
 	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := noRedirect.Do(req)
 	if err != nil {
-		return "", 0, 0, nil, err
+		return none, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return "", 0, 0, nil, fmt.Errorf("the scan module answered %d", res.StatusCode)
+		return none, fmt.Errorf("the scan module answered %d", res.StatusCode)
 	}
 
 	var out struct {
-		Data struct {
-			Verdict           string                   `json:"verdict"`
-			CurrentCritical   int                      `json:"current_critical"`
-			CandidateCritical int                      `json:"candidate_critical"`
-			Added             []codegen.BlockedFinding `json:"added"`
-			Reason            string                   `json:"reason"`
-		} `json:"data"`
+		Data imageComparison `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out); err != nil {
-		return "", 0, 0, nil, err
+		return none, err
 	}
 	d := out.Data
 	if d.Verdict == verdictUnknown {
@@ -120,10 +135,10 @@ var compareImages = func(ctx context.Context, current, candidate string) (string
 		if reason == "" {
 			reason = "the scan module could not tell"
 		}
-		return d.Verdict, d.CurrentCritical, d.CandidateCritical, d.Added, errors.New(reason)
+		return d, errors.New(reason)
 	}
 
-	return d.Verdict, d.CurrentCritical, d.CandidateCritical, d.Added, nil
+	return d, nil
 }
 
 // scanModulePresent says the scan module is installed: it writes its address on this box.
@@ -132,17 +147,18 @@ func scanModulePresent() bool {
 	return err == nil
 }
 
-// checkCandidates compares, service by service, the image the app runs with the one the
-// update pulled. It returns nil or *UpdateBlockedError, nothing else. A variable so a test
-// can replace it.
-var checkCandidates = func(ctx context.Context, cli imageTagger, running *ComposeApp, next *ComposeApp) error {
-	if !scanModulePresent() {
-		return nil
-	}
+// candidateImage is the image an update would run for a service, and the images its
+// containers run now, none of them the candidate.
+type candidateImage struct {
+	service, ref string
+	id           string
+	repoDigests  []string
+	olds         []string
+}
 
-	ctx, cancel := context.WithTimeout(ctx, gateTimeout)
-	defer cancel()
-
+// candidateImages is, sorted by service, the images an update would change once its images
+// are pulled: what the tags of next point at now, beside what the containers of running run.
+func candidateImages(ctx context.Context, cli imageTagger, running *ComposeApp, next *ComposeApp) []candidateImage {
 	current := map[string]container.Summary{}
 	replicas := map[string][]container.Summary{} // what compose may recreate: no `compose run` leftover
 	if listed, err := cli.ContainerList(ctx, client.ContainerListOptions{
@@ -170,15 +186,7 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 	}
 	sort.Strings(names)
 
-	var blocked []BlockedImage
-	published, noted := false, false
-	unchecked := func(reason string) {
-		if !noted {
-			noted = true
-			RecordAppEvent(running.Name, updateUnchecked, "", "", reason)
-		}
-	}
-services:
+	var found []candidateImage
 	for _, name := range names {
 		ref := next.Services[name].Image
 		ctr, ok := current[name]
@@ -206,20 +214,45 @@ services:
 				olds = append(olds, c.ImageID)
 			}
 		}
+		found = append(found, candidateImage{service: name, ref: ref, id: inspected.ID, repoDigests: inspected.RepoDigests, olds: olds})
+	}
+	return found
+}
 
+// checkCandidates compares, service by service, the image the app runs with the one the
+// update pulled. It returns nil or *UpdateBlockedError, nothing else. A variable so a test
+// can replace it.
+var checkCandidates = func(ctx context.Context, cli imageTagger, running *ComposeApp, next *ComposeApp) error {
+	if !scanModulePresent() {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, gateTimeout)
+	defer cancel()
+
+	var blocked []BlockedImage
+	published, noted := false, false
+	unchecked := func(reason string) {
+		if !noted {
+			noted = true
+			RecordAppEvent(running.Name, updateUnchecked, "", "", reason)
+		}
+	}
+services:
+	for _, next := range candidateImages(ctx, cli, running, next) {
 		if !published {
 			published = true
 			PublishInstallStep(ctx, InstallStepCheck)
 		}
-		for _, old := range olds {
-			verdict, cur, cand, added, err := compareImages(ctx, old, inspected.ID)
+		for _, old := range next.olds {
+			verdict, cur, cand, added, err := compareImages(ctx, old, next.id)
 			if ctx.Err() != nil {
 				unchecked("the scan did not finish in time")
 				break services
 			}
 			if verdict == verdictWorse && err == nil {
 				blocked = append(blocked, BlockedImage{
-					Service: name, Image: ref, RepoDigests: inspected.RepoDigests, ID: inspected.ID,
+					Service: next.service, Image: next.ref, RepoDigests: next.repoDigests, ID: next.id,
 					Current: cur, Candidate: cand, Added: added,
 				})
 				break
@@ -229,7 +262,7 @@ services:
 				if err != nil {
 					reason = err.Error()
 				}
-				logger.Info("an image could not be compared before the update", zap.String("app", running.Name), zap.String("service", name), zap.String("reason", reason))
+				logger.Info("an image could not be compared before the update", zap.String("app", running.Name), zap.String("service", next.service), zap.String("reason", reason))
 				// only the module's own "unknown" goes to the app's journal: one that cannot be
 				// reached or is too old would write a line on every update
 				if verdict == verdictUnknown {
