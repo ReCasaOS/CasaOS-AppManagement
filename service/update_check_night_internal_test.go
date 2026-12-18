@@ -55,7 +55,7 @@ func fakeModule(t *testing.T, answers map[string]any) *[]string {
 }
 
 func doneCheck(finished time.Time, refs ...string) updateCheck {
-	return updateCheck{refs: refs, view: codegen.UpdateCheck{
+	return updateCheck{refs: refs, seen: []string{"sha256:old CVE-1"}, view: codegen.UpdateCheck{
 		State: updateCheckDone, StartedAt: &finished, FinishedAt: &finished, UnchangedIds: []string{},
 		Images: []codegen.UpdateCheckImage{{Service: "app", CurrentId: "sha256:old", CandidateId: "sha256:new", Verdict: verdictNotWorse, FixedIds: []string{}, RemainingIds: []string{"CVE-1"}}},
 	}}
@@ -93,12 +93,17 @@ func TestUpdateChecksOutliveARestart(t *testing.T) {
 }
 
 func TestAnUpdateCheckGrowsOldUnlessANightConfirmsIt(t *testing.T) {
-	old := time.Now().Add(-8 * 24 * time.Hour)
-	check := doneCheck(old)
+	ago := func(d time.Duration) *time.Time { at := time.Now().Add(-d); return &at }
+	assert.Assert(t, !doneCheck(*ago(time.Hour)).expired())
+	// nothing said since that the registry still publishes these images
+	check := doneCheck(*ago(3 * 24 * time.Hour))
 	assert.Assert(t, check.expired())
-	recent := time.Now().Add(-time.Hour)
-	check.confirmedAt = &recent
+	check.confirmedAt = ago(time.Hour)
 	assert.Assert(t, !check.expired())
+	// confirmed or not, the database moved since: no longer an answer
+	check = doneCheck(*ago(9 * 24 * time.Hour))
+	check.confirmedAt = ago(time.Hour)
+	assert.Assert(t, check.expired())
 }
 
 func TestTheNightSkipsImagesItAlreadyLookedAt(t *testing.T) {
@@ -106,20 +111,24 @@ func TestTheNightSkipsImagesItAlreadyLookedAt(t *testing.T) {
 	finding := func(id, severity string, exploited bool) map[string]any {
 		return map[string]any{"id": id, "severity": severity, "exploited": exploited}
 	}
-	detail := func(findings ...map[string]any) map[string]any {
-		return map[string]any{"app": "web", "images": []any{map[string]any{"image_id": "sha256:old", "findings": findings}}}
+	detail := func(skipped string, findings ...map[string]any) map[string]any {
+		return map[string]any{"app": "web", "images": []any{map[string]any{"image_id": "sha256:old", "skipped": skipped, "findings": findings}}}
 	}
 	app := &ComposeApp{Name: "web"}
 	refs := []string{"app@" + newDigest}
-	set := func() {
+	set := func(change func(*updateCheck)) {
+		check := doneCheck(time.Now().Add(-time.Hour), refs...)
+		change(&check)
 		lockUpdateChecks()
-		updateChecks.byApp["web"] = doneCheck(time.Now().Add(-time.Hour), refs...)
+		updateChecks.byApp["web"] = check
 		updateChecks.Unlock()
 	}
+	same := func(*updateCheck) {}
+	known := detail("", finding("CVE-1", "CRITICAL", false), finding("CVE-9", "HIGH", false))
 
-	// the same images, and nothing the check did not compare: it holds, and the night says so
-	set()
-	fakeModule(t, map[string]any{"/v2/vuln_scan/apps/web": detail(finding("CVE-1", "CRITICAL", false), finding("CVE-9", "HIGH", false))})
+	// the same images, and nothing found since the check: it holds, and the night says so
+	set(same)
+	fakeModule(t, map[string]any{"/v2/vuln_scan/apps/web": known})
 	assert.Assert(t, app.updateCheckHolds(context.Background(), refs))
 	assert.Assert(t, updateChecks.byApp["web"].confirmedAt != nil)
 	content, err := os.ReadFile(path)
@@ -127,22 +136,39 @@ func TestTheNightSkipsImagesItAlreadyLookedAt(t *testing.T) {
 	assert.Assert(t, stdjson.Valid(content) && len(content) > 2, "the confirmation is written")
 
 	// the registry publishes another image: looked at again, without asking the module
-	set()
+	set(same)
 	asked := fakeModule(t, map[string]any{})
 	assert.Assert(t, !app.updateCheckHolds(context.Background(), []string{"app@" + otherDigest}))
 	assert.Equal(t, len(*asked), 0)
 
-	// tonight's scan found a critical one, or an exploited one, the check never compared
-	for _, found := range []map[string]any{finding("CVE-2", "CRITICAL", false), finding("CVE-3", "HIGH", true)} {
-		set()
-		fakeModule(t, map[string]any{"/v2/vuln_scan/apps/web": detail(finding("CVE-1", "CRITICAL", false), found)})
-		assert.Assert(t, !app.updateCheckHolds(context.Background(), refs), "%v", found)
-	}
-
-	// the module does not answer: looked at again rather than trusted
-	set()
-	fakeModule(t, map[string]any{})
+	// a week old, or an image the module could not compare: looked at again
+	set(func(c *updateCheck) {
+		at := time.Now().Add(-7*24*time.Hour - time.Hour)
+		c.view.FinishedAt = &at
+		c.confirmedAt = &at
+	})
+	fakeModule(t, map[string]any{"/v2/vuln_scan/apps/web": known})
 	assert.Assert(t, !app.updateCheckHolds(context.Background(), refs))
+	set(func(c *updateCheck) { reason := "the scan module answered 500"; c.view.Images[0].Reason = &reason })
+	assert.Assert(t, !app.updateCheckHolds(context.Background(), refs))
+
+	// tonight's scan found a critical one, or an exploited one, the check never saw; or it
+	// skipped the image, or the module does not answer
+	for _, now := range []any{
+		detail("", finding("CVE-1", "CRITICAL", false), finding("CVE-2", "CRITICAL", false)),
+		detail("", finding("CVE-1", "CRITICAL", false), finding("CVE-3", "HIGH", true)),
+		detail("not enough room"),
+		map[string]any{"app": "web", "images": []any{}},
+		nil,
+	} {
+		set(same)
+		answers := map[string]any{}
+		if now != nil {
+			answers["/v2/vuln_scan/apps/web"] = now
+		}
+		fakeModule(t, answers)
+		assert.Assert(t, !app.updateCheckHolds(context.Background(), refs), "%v", now)
+	}
 }
 
 func TestTheNightWaitsForTheScanOfTheNight(t *testing.T) {

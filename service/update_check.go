@@ -40,9 +40,13 @@ const (
 	updateCheckKind = "update-check"
 	// updateCheckTimeout covers the download and the scans, which wait behind a night's scan.
 	updateCheckTimeout = time.Hour
-	// updateCheckKept is how long an answer holds that no night confirmed since: the publisher
-	// may have moved on, and a night that cannot reach the registry says nothing of it.
-	updateCheckKept = 7 * 24 * time.Hour
+	// updateCheckFresh is how long an answer holds once nothing says the registry still publishes
+	// the images it looked at: the publisher may have moved on. A night that finds it does says so.
+	updateCheckFresh = 48 * time.Hour
+	// updateCheckKept is how long an answer holds at most: the vulnerability database moves too,
+	// and may say otherwise of the images compared. The night looks again after updateCheckRedo.
+	updateCheckKept = 8 * 24 * time.Hour
+	updateCheckRedo = 7 * 24 * time.Hour
 
 	// the states of a check
 	updateCheckNone    = "none"
@@ -61,6 +65,9 @@ type updateCheck struct {
 	refs []string
 	// confirmedAt is the last night that found the answer still holds
 	confirmedAt *time.Time
+	// seen is every critical or exploited vulnerability the module found in the app's images
+	// when the check ended, "imageID vulnID": one found since is reason to look again
+	seen []string
 }
 
 // UpdateChecksPath keeps the last check of each app across restarts.
@@ -72,13 +79,16 @@ type savedCheck struct {
 	Pulled      []string            `json:"pulled,omitempty"`
 	Refs        []string            `json:"refs,omitempty"`
 	ConfirmedAt *time.Time          `json:"confirmed_at,omitempty"`
+	Seen        []string            `json:"seen,omitempty"`
 }
 
 // updateChecks is the last check of each app, read from UpdateChecksPath the first time.
 var updateChecks = struct {
 	sync.Mutex
 	loaded bool
-	byApp  map[string]updateCheck
+	// unreadable is a file that is there and cannot be read: it is never written over
+	unreadable bool
+	byApp      map[string]updateCheck
 }{byApp: map[string]updateCheck{}}
 
 // lockUpdateChecks takes the lock, and reads the file the first time.
@@ -91,31 +101,36 @@ func lockUpdateChecks() {
 	content, err := os.ReadFile(UpdateChecksPath)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			logger.Error("the checks of the updates cannot be read, every app is checked again", zap.Error(err))
+			updateChecks.unreadable = true
+			logger.Error("the checks of the updates cannot be read: every app is checked again, and the file is left as it is", zap.Error(err))
 		}
 		return
 	}
 	saved := map[string]savedCheck{}
 	if err := stdjson.Unmarshal(content, &saved); err != nil {
-		logger.Error("the checks of the updates cannot be read, every app is checked again", zap.Error(err))
+		updateChecks.unreadable = true
+		logger.Error("the checks of the updates cannot be read: every app is checked again, and the file is left as it is", zap.Error(err))
 		return
 	}
 	for app, check := range saved {
-		updateChecks.byApp[app] = updateCheck{view: check.View, pulled: check.Pulled, refs: check.Refs, confirmedAt: check.ConfirmedAt}
+		updateChecks.byApp[app] = updateCheck{view: check.View, pulled: check.Pulled, refs: check.Refs, confirmedAt: check.ConfirmedAt, seen: check.Seen}
 	}
 }
 
 // saveUpdateChecks writes every check. One that runs is written as cut short: after a restart
 // it would never end. Held: updateChecks.
 func saveUpdateChecks() {
+	if updateChecks.unreadable {
+		return
+	}
 	saved := map[string]savedCheck{}
 	for app, check := range updateChecks.byApp {
 		if check.view.State == updateCheckRunning {
 			message := "the check was cut short: this service restarted"
 			check.view = codegen.UpdateCheck{State: updateCheckFailed, Message: &message, StartedAt: check.view.StartedAt, FinishedAt: check.view.StartedAt, Images: []codegen.UpdateCheckImage{}, UnchangedIds: []string{}}
-			check.refs, check.confirmedAt = nil, nil
+			check.refs, check.confirmedAt, check.seen = nil, nil, nil
 		}
-		saved[app] = savedCheck{View: check.view, Pulled: check.pulled, Refs: check.refs, ConfirmedAt: check.confirmedAt}
+		saved[app] = savedCheck{View: check.view, Pulled: check.pulled, Refs: check.refs, ConfirmedAt: check.confirmedAt, Seen: check.seen}
 	}
 	encoded, err := stdjson.MarshalIndent(saved, "", "  ")
 	if err == nil {
@@ -139,14 +154,19 @@ func UpdateCheckOf(app string) codegen.UpdateCheck {
 	return check.view
 }
 
-// expired says the answer is older than updateCheckKept, counted from the last night that confirmed it.
+// expired says the answer no longer holds: older than updateCheckKept, or nothing said for
+// updateCheckFresh that the registry still publishes what it looked at.
 func (c updateCheck) expired() bool {
-	last := c.view.FinishedAt
-	if c.confirmedAt != nil && (last == nil || c.confirmedAt.After(*last)) {
-		last = c.confirmedAt
+	finished := c.view.FinishedAt
+	if finished == nil {
+		return false
+	}
+	last := *finished
+	if c.confirmedAt != nil && c.confirmedAt.After(last) {
+		last = *c.confirmedAt
 	}
 
-	return last != nil && time.Since(*last) > updateCheckKept
+	return time.Since(*finished) > updateCheckKept || time.Since(last) > updateCheckFresh
 }
 
 // forgetUpdateCheck drops the app's check: it was about images the app no longer runs.
@@ -188,6 +208,8 @@ func (a *ComposeApp) StartUpdateCheck() error {
 	updateChecks.byApp[a.Name] = updateCheck{pulled: before, view: codegen.UpdateCheck{
 		State: updateCheckRunning, StartedAt: &started, Images: []codegen.UpdateCheckImage{}, UnchangedIds: []string{},
 	}}
+	// written at once: after a restart the answer before this one is not taken for its outcome
+	saveUpdateChecks()
 	updateChecks.Unlock()
 
 	go func() {
@@ -234,8 +256,7 @@ func (a *ComposeApp) lookAtUpdate(ctx context.Context, newComposeYAML []byte, be
 
 	found, err := a.pullCandidates(ctx, cli, next)
 	if err != nil {
-		removeChecked(ctx, cli, a.Name, found.brought)
-		check.pulled = before
+		check.pulled = append(slices.Clone(before), removeChecked(ctx, cli, a.Name, found.brought)...)
 		return failed(err)
 	}
 	// what an earlier check left is of no use any more, unless this one is of the same image
@@ -248,7 +269,8 @@ func (a *ComposeApp) lookAtUpdate(ctx context.Context, newComposeYAML []byte, be
 			stale = append(stale, ref)
 		}
 	}
-	removeChecked(ctx, cli, a.Name, stale)
+	// what could not go stays listed: the next check tries again
+	check.pulled = append(check.pulled, removeChecked(ctx, cli, a.Name, stale)...)
 
 	check.view.UnchangedIds = found.unchanged
 	check.refs = slices.Compact(slices.Sorted(slices.Values(found.refs)))
@@ -262,10 +284,10 @@ func (a *ComposeApp) lookAtUpdate(ctx context.Context, newComposeYAML []byte, be
 	}
 	// kept when it fixes something: the update likely follows, and downloads nothing again
 	if !helps {
-		removeChecked(ctx, cli, a.Name, check.pulled)
-		check.pulled = nil
+		check.pulled = removeChecked(ctx, cli, a.Name, check.pulled)
 	}
 	check.view.State = updateCheckDone
+	check.seen = seenFindings(ctx, a.Name)
 
 	return check
 }
@@ -424,29 +446,46 @@ func pinnedRef(ctx context.Context, cli imageTagger, ref string) (pinned string,
 // is an update's, one the owner keeps stays, and Docker refuses one a container uses. While
 // something holds the app nothing goes, it may be pulling them: the cleanups of the box offer what
 // is left.
-func removeChecked(ctx context.Context, cli imageTagger, app string, refs []string) {
-	// the look at the kept list and the removal are one step (see imageRemoval)
+func removeChecked(ctx context.Context, cli imageTagger, app string, refs []string) (left []string) {
+	for _, ref := range refs {
+		if !removeOneChecked(ctx, cli, app, ref) {
+			left = append(left, ref)
+		}
+	}
+
+	return left
+}
+
+// removeOneChecked removes one, and says it is gone. One that has a tag stays and is said gone:
+// it is an update's now, and no check of this app has it to remove any more.
+func removeOneChecked(ctx context.Context, cli imageTagger, app, ref string) bool {
+	// the look at the kept list and the removal are one step (see imageRemoval), image by image
 	imageRemoval.Lock()
 	defer imageRemoval.Unlock()
 	ctx, done := removalContext(ctx)
 	defer done()
-	for _, ref := range refs {
-		now, err := cli.ImageInspect(ctx, ref)
-		// containerd's image store lists the `name@digest` among the tags
-		if err != nil || slices.ContainsFunc(now.RepoTags, func(tag string) bool { return !strings.Contains(tag, "@") }) {
-			continue
-		}
-		if isKept, err := keptNow(now.ID); err != nil || isKept {
-			continue
-		}
-		// read last: that store removes the tags of the same name along with the digest
-		if held(app) {
-			return
-		}
-		if _, err := cli.ImageRemove(ctx, ref, client.ImageRemoveOptions{}); err != nil {
-			logger.Info("an image downloaded to check an update stays", zap.String("image", ref), zap.Error(err))
-		}
+
+	now, err := cli.ImageInspect(ctx, ref)
+	if cerrdefs.IsNotFound(err) {
+		return true
 	}
+	// containerd's image store lists the `name@digest` among the tags
+	if err != nil || slices.ContainsFunc(now.RepoTags, func(tag string) bool { return !strings.Contains(tag, "@") }) {
+		return err == nil
+	}
+	if isKept, err := keptNow(now.ID); err != nil || isKept {
+		return err == nil
+	}
+	// read last: that store removes the tags of the same name along with the digest
+	if held(app) {
+		return false
+	}
+	if _, err := cli.ImageRemove(ctx, ref, client.ImageRemoveOptions{}); err != nil {
+		logger.Info("an image downloaded to check an update stays", zap.String("image", ref), zap.Error(err))
+		return false
+	}
+
+	return true
 }
 
 // loadBeside is the app as the compose file given would make it, read from a copy beside the

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"go.uber.org/zap"
@@ -35,10 +36,12 @@ const (
 // ErrNoRoomForCheck: Docker has too little room left for the night to download an update.
 var ErrNoRoomForCheck = errors.New("not enough room left for Docker to download the update")
 
-// updateCheckNight is held while a night runs; last is the slot of the night that ran.
+// updateCheckNight is held while a night runs. last is the slot of the night that ended, and
+// tried the apps tonight already looked at: a tick that finds one busy tries that one alone again.
 var updateCheckNight struct {
 	sync.Mutex
-	last time.Time
+	last, slot time.Time
+	tried      map[string]bool
 }
 
 // RunDueUpdateChecks runs tonight's checks when they are due. The job ticks every ten minutes:
@@ -55,11 +58,16 @@ func RunDueUpdateChecks(ctx context.Context, now time.Time) {
 
 	// tonight's scan first: it says which apps to look at
 	var status struct {
-		Running bool       `json:"running"`
-		LastRun *time.Time `json:"last_run"`
+		Running   bool       `json:"running"`
+		LastRun   *time.Time `json:"last_run"`
+		LastError string     `json:"last_error"`
 	}
-	if err := callModule(ctx, http.MethodGet, "/v2/vuln_scan/status", nil, &status); err != nil || status.Running || status.LastRun == nil || status.LastRun.Before(slot) {
+	// a scan that gave up (the box stayed busy) left last night's results: nothing to go by
+	if err := callModule(ctx, http.MethodGet, "/v2/vuln_scan/status", nil, &status); err != nil || status.Running || status.LastRun == nil || status.LastRun.Before(slot) || status.LastError != "" {
 		return
+	}
+	if !updateCheckNight.slot.Equal(slot) {
+		updateCheckNight.slot, updateCheckNight.tried = slot, map[string]bool{}
 	}
 	var flagged []struct {
 		App        string `json:"app"`
@@ -79,11 +87,12 @@ func RunDueUpdateChecks(ctx context.Context, now time.Time) {
 	again := false
 	for _, summary := range flagged {
 		app, ok := apps[summary.App]
-		if !summary.Actionable || summary.Loose || !ok || UpdateChecksOff.Has(summary.App) {
+		if !summary.Actionable || summary.Loose || !ok || UpdateChecksOff.Has(summary.App) || updateCheckNight.tried[summary.App] {
 			continue
 		}
 		busy, err := app.checkAtNight(ctx)
 		again = again || busy
+		updateCheckNight.tried[summary.App] = !busy
 		if err != nil {
 			logger.Info("the update was not checked tonight", zap.String("name", summary.App), zap.Error(err))
 		}
@@ -158,20 +167,54 @@ func (a *ComposeApp) updateRefs(ctx context.Context) ([]string, error) {
 	return slices.Compact(slices.Sorted(slices.Values(refs))), nil
 }
 
-// updateCheckHolds says the app's last check still answers: it looked at these very images, and
-// every critical or exploited vulnerability the module now finds in the app's images is one it
-// compared. A night that finds so says it, which keeps the answer from growing old.
+// updateCheckHolds says the app's last check still answers: it looked at these very images not
+// long ago, the module could compare each of them, and every critical or exploited vulnerability
+// it finds now in the app's images is one it found when the check ended. A night that finds so
+// says it: the registry still publishes what was looked at.
 func (a *ComposeApp) updateCheckHolds(ctx context.Context, refs []string) bool {
 	lockUpdateChecks()
 	check, ok := updateChecks.byApp[a.Name]
 	updateChecks.Unlock()
-	if !ok || check.view.State != updateCheckDone || check.expired() || !slices.Equal(check.refs, refs) {
+	if !ok || check.view.State != updateCheckDone || check.expired() || !slices.Equal(check.refs, refs) ||
+		check.view.FinishedAt == nil || time.Since(*check.view.FinishedAt) > updateCheckRedo {
 		return false
 	}
+	// an image the module could not compare is looked at again: what stopped it may have passed
+	if slices.ContainsFunc(check.view.Images, func(image codegen.UpdateCheckImage) bool { return image.Reason != nil }) {
+		return false
+	}
+	now, err := moduleFindings(ctx, a.Name)
+	if err != nil || len(now) == 0 {
+		return false
+	}
+	for _, found := range now {
+		if !slices.Contains(check.seen, found) {
+			return false
+		}
+	}
 
+	confirmed := time.Now()
+	lockUpdateChecks()
+	defer updateChecks.Unlock()
+	if current, ok := updateChecks.byApp[a.Name]; ok && current.view.FinishedAt == check.view.FinishedAt {
+		current.confirmedAt = &confirmed
+		updateChecks.byApp[a.Name] = current
+		saveUpdateChecks()
+	}
+
+	return true
+}
+
+// errNotScanned: the module skipped one of the app's images, or lists none of them.
+var errNotScanned = errors.New("the scan module has not scanned every image of the app")
+
+// moduleFindings is every critical or exploited vulnerability the module finds now in the app's
+// images, "imageID vulnID", sorted. An image it skipped is an error: nothing is known of it.
+func moduleFindings(ctx context.Context, app string) ([]string, error) {
 	var detail struct {
 		Images []struct {
 			ImageID  string `json:"image_id"`
+			Skipped  string `json:"skipped"`
 			Findings []struct {
 				ID        string `json:"id"`
 				Severity  string `json:"severity"`
@@ -179,40 +222,36 @@ func (a *ComposeApp) updateCheckHolds(ctx context.Context, refs []string) bool {
 			} `json:"findings"`
 		} `json:"images"`
 	}
-	if err := callModule(ctx, http.MethodGet, "/v2/vuln_scan/apps/"+url.PathEscape(a.Name), nil, &detail); err != nil {
-		return false
+	if err := callModule(ctx, http.MethodGet, "/v2/vuln_scan/apps/"+url.PathEscape(app), nil, &detail); err != nil {
+		return nil, err
 	}
-	compared := map[string]bool{}
-	for _, image := range check.view.Images {
-		// an image the module could not compare stays so until the update moves
-		if image.Reason != nil {
-			compared[image.CurrentId] = true
-		}
-		for _, id := range slices.Concat(image.FixedIds, image.RemainingIds) {
-			compared[image.CurrentId+" "+id] = true
-		}
+	if len(detail.Images) == 0 {
+		return nil, errNotScanned
 	}
+	found := []string{}
 	for _, image := range detail.Images {
-		if compared[image.ImageID] || slices.Contains(check.view.UnchangedIds, image.ImageID) {
-			continue
+		if image.Skipped != "" {
+			return nil, errNotScanned
 		}
 		for _, finding := range image.Findings {
-			if (finding.Severity == "CRITICAL" || finding.Exploited) && !compared[image.ImageID+" "+finding.ID] {
-				return false
+			if finding.Severity == "CRITICAL" || finding.Exploited {
+				found = append(found, image.ImageID+" "+finding.ID)
 			}
 		}
 	}
 
-	now := time.Now()
-	lockUpdateChecks()
-	defer updateChecks.Unlock()
-	if current, ok := updateChecks.byApp[a.Name]; ok && current.view.FinishedAt == check.view.FinishedAt {
-		current.confirmedAt = &now
-		updateChecks.byApp[a.Name] = current
-		saveUpdateChecks()
+	return slices.Compact(slices.Sorted(slices.Values(found))), nil
+}
+
+// seenFindings is moduleFindings when a check ends, nil when the module cannot say: the night
+// then looks at the update again rather than trust the answer.
+func seenFindings(ctx context.Context, app string) []string {
+	found, err := moduleFindings(ctx, app)
+	if err != nil {
+		return nil
 	}
 
-	return true
+	return found
 }
 
 // dockerRoom is the room left where Docker keeps its images. A variable so a test says how much.

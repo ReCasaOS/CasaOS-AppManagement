@@ -146,7 +146,7 @@ func callModule(ctx context.Context, method, path string, body []byte, out any) 
 	var answer struct {
 		Data stdjson.RawMessage `json:"data"`
 	}
-	if err := stdjson.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&answer); err != nil {
+	if err := stdjson.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(&answer); err != nil {
 		return err
 	}
 
