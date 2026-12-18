@@ -270,6 +270,11 @@ func (a *ComposeApp) Update(ctx context.Context, skipScan, withoutCopy bool) err
 // after another (compose_update_all.go). copied is the copy of the app's data the update
 // took, nil when it took none.
 func (a *ComposeApp) UpdateNow(ctx context.Context, withoutCopy bool) (copied *BeforeUpdateManifest, err error) {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Close()
 	end, err := Begin(a.Name, "update")
 	if err != nil {
 		return nil, err
@@ -970,6 +975,14 @@ type composeCreateStarter interface {
 }
 
 func (a *ComposeApp) up(ctx context.Context, service composeCreateStarter, removeOrphans bool) error {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	if err := a.validateManagedBinds(); err != nil {
+		return err
+	}
 	a.injectEnvVariableToComposeApp()
 
 	// Create and Start, rather than Up, which is exactly the two of them in one call
@@ -1349,11 +1362,27 @@ func keepNewDefinition(err error) bool {
 }
 
 func (a *ComposeApp) Create(ctx context.Context, options api.CreateOptions, service composeCreateStarter) error {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	if err := a.validateManagedBinds(); err != nil {
+		return err
+	}
 	a.injectEnvVariableToComposeApp()
 	return service.Create(ctx, a.forCompose(), api.CreateOptions{})
 }
 
 func (a *ComposeApp) PullAndInstall(ctx context.Context) error {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	if err := a.validateManagedBinds(); err != nil {
+		return err
+	}
 	service, dockerClient, err := apiService()
 	if err != nil {
 		return err
@@ -1464,6 +1493,14 @@ func uninstallDownOptions(deleteConfigFolder bool) api.DownOptions {
 }
 
 func (a *ComposeApp) Uninstall(ctx context.Context, deleteConfigFolder bool) error {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	if lease.Policy.Generation != 0 && deleteConfigFolder {
+		return errors.New("managed AppData removal needs a verified exclusive app folder; uninstall without deleting app data")
+	}
 	service, dockerClient, err := apiService()
 	if err != nil {
 		return err
@@ -1613,6 +1650,11 @@ func (a *ComposeApp) ApplyEnv(ctx context.Context, env []byte) error {
 }
 
 func (a *ComposeApp) apply(ctx context.Context, newComposeYAML []byte, newEnv *[]byte) error {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
 	if composeYAMLNamesAnotherApp(newComposeYAML, a.Name) {
 		return ErrComposeAppNotMatch
 	}
@@ -1630,6 +1672,9 @@ func (a *ComposeApp) apply(ctx context.Context, newComposeYAML []byte, newEnv *[
 	// for there, and every save of an app that has one failed, its settings and its .env alike
 	newComposeApp, err := newComposeAppFromYAML(newComposeYAML, true, true, nil, a.WorkingDir, nil, dotEnv, nil)
 	if err != nil {
+		return err
+	}
+	if err := newComposeApp.validateManagedBinds(); err != nil {
 		return err
 	}
 
