@@ -61,6 +61,22 @@ func doneCheck(finished time.Time, refs ...string) updateCheck {
 	}}
 }
 
+func TestAnUnreadableFileIsSetAside(t *testing.T) {
+	path := useUpdateChecksFile(t)
+	assert.NilError(t, os.WriteFile(path, []byte("{not json"), 0o600))
+	assert.Equal(t, UpdateCheckOf("web").State, updateCheckNone)
+	lockUpdateChecks()
+	updateChecks.byApp["web"] = doneCheck(time.Now())
+	saveUpdateChecks()
+	updateChecks.Unlock()
+	aside, err := filepath.Glob(path + ".bad-*")
+	assert.NilError(t, err)
+	assert.Equal(t, len(aside), 1)
+	content, err := os.ReadFile(path)
+	assert.NilError(t, err)
+	assert.Assert(t, stdjson.Valid(content))
+}
+
 func TestUpdateChecksOutliveARestart(t *testing.T) {
 	path := useUpdateChecksFile(t)
 	finished := time.Now().Add(-time.Hour).Truncate(time.Second)
@@ -149,8 +165,17 @@ func TestTheNightSkipsImagesItAlreadyLookedAt(t *testing.T) {
 	})
 	fakeModule(t, map[string]any{"/v2/vuln_scan/apps/web": known})
 	assert.Assert(t, !app.updateCheckHolds(context.Background(), refs))
-	set(func(c *updateCheck) { reason := "the scan module answered 500"; c.view.Images[0].Reason = &reason })
-	assert.Assert(t, !app.updateCheckHolds(context.Background(), refs))
+	// what could not be compared or scanned then is not looked at again each night, nor confirmed
+	for _, change := range []func(*updateCheck){
+		func(c *updateCheck) { reason := "the scan module answered 500"; c.view.Images[0].Reason = &reason },
+		func(c *updateCheck) { c.seen = nil },
+	} {
+		set(change)
+		asked := fakeModule(t, map[string]any{})
+		assert.Assert(t, app.updateCheckHolds(context.Background(), refs))
+		assert.Assert(t, updateChecks.byApp["web"].confirmedAt == nil)
+		assert.Equal(t, len(*asked), 0)
+	}
 
 	// tonight's scan found a critical one, or an exploited one, the check never saw; or it
 	// skipped the image, or the module does not answer
@@ -177,6 +202,12 @@ func TestTheNightWaitsForTheScanOfTheNight(t *testing.T) {
 	now := time.Date(2026, 12, 18, 6, 0, 0, 0, time.Local)
 	slot := time.Date(2026, 12, 18, 5, 30, 0, 0, time.Local)
 
+	// a scan that ended with an error on one image still ran: the night goes on to the apps
+	asked := fakeModule(t, map[string]any{"/v2/vuln_scan/status": map[string]any{"running": false, "last_run": slot.Add(time.Minute), "last_error": "one image failed"}})
+	RunDueUpdateChecks(context.Background(), now)
+	assert.Assert(t, len(*asked) >= 2 && (*asked)[1] == "/v2/vuln_scan/apps", "%v", *asked)
+	updateCheckNight.last, updateCheckNight.slot = time.Time{}, time.Time{}
+
 	for _, status := range []map[string]any{
 		{"running": true, "last_run": slot.Add(time.Minute)},
 		{"running": false, "last_run": slot.Add(-24 * time.Hour)},
@@ -188,7 +219,7 @@ func TestTheNightWaitsForTheScanOfTheNight(t *testing.T) {
 	}
 
 	// past the window, nothing is asked at all
-	asked := fakeModule(t, map[string]any{})
+	asked = fakeModule(t, map[string]any{})
 	RunDueUpdateChecks(context.Background(), slot.Add(updateCheckWindow+time.Minute))
 	assert.Equal(t, len(*asked), 0)
 }

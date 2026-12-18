@@ -58,12 +58,12 @@ func RunDueUpdateChecks(ctx context.Context, now time.Time) {
 
 	// tonight's scan first: it says which apps to look at
 	var status struct {
-		Running   bool       `json:"running"`
-		LastRun   *time.Time `json:"last_run"`
-		LastError string     `json:"last_error"`
+		Running bool       `json:"running"`
+		LastRun *time.Time `json:"last_run"`
 	}
-	// a scan that gave up (the box stayed busy) left last night's results: nothing to go by
-	if err := callModule(ctx, http.MethodGet, "/v2/vuln_scan/status", nil, &status); err != nil || status.Running || status.LastRun == nil || status.LastRun.Before(slot) || status.LastError != "" {
+	// last_error is not looked at: one image that cannot be scanned sets it every night. What
+	// the module could not scan is told image by image (see moduleFindings).
+	if err := callModule(ctx, http.MethodGet, "/v2/vuln_scan/status", nil, &status); err != nil || status.Running || status.LastRun == nil || status.LastRun.Before(slot) {
 		return
 	}
 	if !updateCheckNight.slot.Equal(slot) {
@@ -179,9 +179,11 @@ func (a *ComposeApp) updateCheckHolds(ctx context.Context, refs []string) bool {
 		check.view.FinishedAt == nil || time.Since(*check.view.FinishedAt) > updateCheckRedo {
 		return false
 	}
-	// an image the module could not compare is looked at again: what stopped it may have passed
-	if slices.ContainsFunc(check.view.Images, func(image codegen.UpdateCheckImage) bool { return image.Reason != nil }) {
-		return false
+	// What the module could not compare, or could not scan, when the check ended may be passing
+	// or for good: such an answer is let grow old (updateCheckFresh) rather than confirmed, and
+	// looked at again then, not every night.
+	if check.seen == nil || slices.ContainsFunc(check.view.Images, func(image codegen.UpdateCheckImage) bool { return image.Reason != nil }) {
+		return true
 	}
 	now, err := moduleFindings(ctx, a.Name)
 	if err != nil || len(now) == 0 {
@@ -246,6 +248,9 @@ func moduleFindings(ctx context.Context, app string) ([]string, error) {
 // seenFindings is moduleFindings when a check ends, nil when the module cannot say: the night
 // then looks at the update again rather than trust the answer.
 func seenFindings(ctx context.Context, app string) []string {
+	// its own time: the compares may have used up the check's
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	found, err := moduleFindings(ctx, app)
 	if err != nil {
 		return nil

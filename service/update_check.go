@@ -108,8 +108,12 @@ func lockUpdateChecks() {
 	}
 	saved := map[string]savedCheck{}
 	if err := stdjson.Unmarshal(content, &saved); err != nil {
-		updateChecks.unreadable = true
-		logger.Error("the checks of the updates cannot be read: every app is checked again, and the file is left as it is", zap.Error(err))
+		// set aside for whoever wants to look, and a new one started
+		aside := UpdateChecksPath + ".bad-" + time.Now().UTC().Format("20060102T150405")
+		if moved := os.Rename(UpdateChecksPath, aside); moved != nil {
+			updateChecks.unreadable = true
+		}
+		logger.Error("the checks of the updates cannot be read: every app is checked again", zap.Error(err), zap.String("set aside as", aside))
 		return
 	}
 	for app, check := range saved {
