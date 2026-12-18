@@ -757,6 +757,7 @@ paths:
         - Compose methods
       parameters:
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/ConfirmDataAccess"
         - $ref: "#/components/parameters/CheckPortConflict"
         # TODO remove the unused parameters later. 
         # the params is deprecated. because frontend is hard to know is the app is stable or not.
@@ -815,6 +816,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ComposeAppID"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/ConfirmDataAccess"
         - $ref: "#/components/parameters/CheckPortConflict"
         - $ref: "#/components/parameters/Uncontrolled"
       requestBody:
@@ -916,6 +918,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ComposeAppID"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/ConfirmDataAccess"
       requestBody:
         description: Content of the `.env` file; empty or absent to remove it
         required: false
@@ -3928,6 +3931,14 @@ components:
         type: boolean
         default: false
 
+    ConfirmDataAccess:
+      name: confirm_data_access
+      in: query
+      required: false
+      description: Exact warning digest returned when a resolved Compose project requests a verified parent /DATA bind. Only an authenticated owner may confirm it.
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{64}$'
     DryRun:
       name: dry_run
       description: |

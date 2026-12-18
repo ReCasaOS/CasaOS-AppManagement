@@ -16,6 +16,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/restic"
+	"github.com/ReCasaOS/CasaOS-Common/utils/appdata"
 )
 
 // Scheduled folder sync: the tasks file, and everything a task is refused for.
@@ -556,6 +557,9 @@ func checkSyncLocal(raw string) (string, error) {
 	}
 	if appData, err := resolveSyncPath(syncAppData); err == nil && within(real, appData) {
 		return "", SyncRefusal("the data of the apps is backed up, not synced")
+	}
+	if err := appdata.RefuseManagedOverlap(real); err != nil {
+		return "", SyncRefusal(err.Error())
 	}
 	if isMountRoot(real) {
 		return "", SyncRefusal("that folder is a whole disk: pick a folder inside it")

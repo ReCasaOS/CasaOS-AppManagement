@@ -43,6 +43,11 @@ var restoreGitApp = installGitAppFromBackup
 // and the commit fetched by its hash when the clone does not hold it. A repository that
 // cannot be reached leaves the app registered with the access it needs.
 func installGitAppFromBackup(ctx context.Context, name string, origin BackupGit, env []byte) (*ComposeApp, error) {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Close()
 	// a manifest is a file anyone with the destination's credentials can edit. A tag-mode
 	// manifest may name no tag: taken before the first deployment in that mode
 	byTags := origin.Follow == gitFollowTags

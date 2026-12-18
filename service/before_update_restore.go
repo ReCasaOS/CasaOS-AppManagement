@@ -93,9 +93,14 @@ func (a *ComposeApp) StartRestoreBeforeUpdate(ctx context.Context) error {
 // goBackBeforeUpdate stops the app, puts the copy back, points the tags at the images it held
 // and starts the old version. Never cut short: an app half put back is worse than none.
 func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateManifest) error {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
 	ctx = context.WithoutCancel(ctx)
 	// the app as it is now that it is held: the one the caller loaded may be stale
-	a, err := LoadComposeAppFromConfigFile(a.Name, strings.Join(a.ComposeFiles, ","))
+	a, err = LoadComposeAppFromConfigFile(a.Name, strings.Join(a.ComposeFiles, ","))
 	if err != nil {
 		return err
 	}

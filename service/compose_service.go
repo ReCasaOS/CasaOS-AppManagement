@@ -54,6 +54,11 @@ func (s *ComposeService) IsInstalling(appName string) bool {
 // Install writes the app's compose file, and env as its .env beside it when there is one (see
 // NewComposeAppWithEnv), then installs it.
 func (s *ComposeService) Install(ctx context.Context, composeApp *ComposeApp, env []byte) error {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
 	end, err := Begin(composeApp.Name, "install")
 	if err != nil {
 		return err
@@ -110,6 +115,9 @@ func (s *ComposeService) Install(ctx context.Context, composeApp *ComposeApp, en
 	if err != nil {
 		logger.Error("failed to install compose app", zap.Error(err), zap.String("name", composeApp.Name))
 		cleanup(workingDirectory)
+		return err
+	}
+	if err := composeApp.validateManagedBinds(); err != nil {
 		return err
 	}
 

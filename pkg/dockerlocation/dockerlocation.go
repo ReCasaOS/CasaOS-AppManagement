@@ -33,6 +33,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/ReCasaOS/CasaOS-Common/utils/appdata"
 )
 
 // Phases of a move, as the dashboard shows them.
@@ -352,6 +354,11 @@ func (m *Mover) CheckTarget(ctx context.Context, path string) Check {
 	}
 
 	fail := func(reason string) Check { c.Reason = reason; return c }
+	if path != Default {
+		if err := appdata.RefuseManagedOverlap(filepath.Clean(path)); err != nil {
+			return fail(err.Error())
+		}
+	}
 
 	if reason := m.dockerRootProblem(ctx); reason != "" {
 		return fail(reason)

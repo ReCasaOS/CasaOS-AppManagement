@@ -14,6 +14,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/logstore"
+	"github.com/ReCasaOS/CasaOS-Common/utils/appdata"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/loader"
 	"github.com/docker/compose/v5/pkg/api"
@@ -126,9 +127,21 @@ func StopLogs() {
 }
 
 func runLogs(ctx context.Context, docker logsDocker) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var store *logstore.Store
 	for {
+		lease, readyErr := appDataLease(ctx)
+		if readyErr != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(logsRetry):
+				continue
+			}
+		}
 		s, err := logstore.Open(ctx, config.AppInfo.LogsPath)
+		lease.Close()
 		if err == nil {
 			store = s
 			break
@@ -157,6 +170,14 @@ func runLogs(ctx context.Context, docker logsDocker) {
 		case <-daily.C:
 			purgeLogs(store)
 		case <-minute.C:
+			if appdata.ReadSystemPolicy().State != appdata.Legacy {
+				lease, err := appDataLease(ctx)
+				if err != nil {
+					logsStore.Store(nil)
+					return
+				}
+				lease.Close()
+			}
 			followRunning(ctx, docker) // follow starts nothing for a container already followed
 			_, mb, _ := logsConfig()
 			if used, _, err := store.Usage(); err == nil && used > int64(mb)<<20 {

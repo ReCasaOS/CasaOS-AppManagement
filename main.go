@@ -21,6 +21,7 @@ import (
 	v1 "github.com/ReCasaOS/CasaOS-AppManagement/route/v1"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	"github.com/ReCasaOS/CasaOS-Common/model"
+	"github.com/ReCasaOS/CasaOS-Common/utils/appdata"
 	"github.com/ReCasaOS/CasaOS-Common/utils/file"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/coreos/go-systemd/daemon"
@@ -72,6 +73,13 @@ func main() {
 		service.ApplyGitAppsDataRoot(os.Getenv("CASAOS_GIT_APPS_DATA"))
 
 		logger.LogInit(config.AppInfo.LogPath, config.AppInfo.LogSaveName, config.AppInfo.LogFileExt)
+
+		lease, err := appdata.CheckReady(ctx)
+		if err != nil {
+			logger.Error("AppData unavailable; application recovery is blocked", zap.Error(err))
+			os.Exit(1)
+		}
+		lease.Close()
 
 		service.MyService = service.NewService(config.CommonInfo.RuntimePath)
 

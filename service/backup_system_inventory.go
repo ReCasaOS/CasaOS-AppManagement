@@ -34,6 +34,7 @@ var systemSplit = []string{"backups", "gateway", "git_apps", "domains"}
 // systemExclusions are left out of the box backup, relative to the data folder
 // (path.Match), each with the reason.
 var systemExclusions = []struct{ pattern, reason string }{
+	{"data-directories-guard", "activation evidence belongs to this machine and must never be restored from another box"},
 	{"apps", "the apps are backed up on their own"},
 	{"apps-removed", "the folders of apps that are gone, set aside by a cleanup: theirs, not the box's"},
 	{"files", "the storage merged into /DATA: apps' and people's data, not the box's"},

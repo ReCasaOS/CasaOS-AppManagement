@@ -191,6 +191,11 @@ func RestoreBackup(ctx context.Context, installed *ComposeApp, docker backupDock
 // restoreBackup is the copy itself; RestoreBackup wraps it in what it says.
 func restoreBackup(ctx context.Context, installed *ComposeApp, docker backupDocker, restorer BackupRestorer, install RestoreInstaller, opts RestoreOptions, manifest BackupManifest, root string) (RestoreReport, error) {
 	report := RestoreReport{Restored: []BackupOperation{}, Missing: []BackupOperation{}, Skipped: []BackupEntry{}}
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return report, err
+	}
+	defer lease.Close()
 	if manifest.App != opts.App {
 		return report, fmt.Errorf("the backup at %s is of `%s`, not `%s`", root, manifest.App, opts.App)
 	}
