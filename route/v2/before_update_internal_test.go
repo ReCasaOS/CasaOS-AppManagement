@@ -35,7 +35,9 @@ func callAs(t *testing.T, owner bool, method, body string, route func(echo.Conte
 
 func TestOnlyTheOwnerSeesOrUsesTheCopy(t *testing.T) {
 	wasList, wasRoot, wasSums := service.UpdateWithoutCopyPath, service.BeforeUpdateRoot, service.BeforeUpdateSumRoot
-	t.Cleanup(func() { service.UpdateWithoutCopyPath, service.BeforeUpdateRoot, service.BeforeUpdateSumRoot = wasList, wasRoot, wasSums })
+	t.Cleanup(func() {
+		service.UpdateWithoutCopyPath, service.BeforeUpdateRoot, service.BeforeUpdateSumRoot = wasList, wasRoot, wasSums
+	})
 	service.BeforeUpdateSumRoot = filepath.Join(t.TempDir(), "sums")
 	service.UpdateWithoutCopyPath = filepath.Join(t.TempDir(), "update-without-copy.json")
 	root := t.TempDir()
@@ -183,4 +185,22 @@ func TestOnlyTheOwnerUpdatesEveryAppWithoutACopy(t *testing.T) {
 	assert.NilError(t, (&AppManagement{}).UpdateComposeApps(echo.New().NewContext(request, recorder)))
 
 	assert.Equal(t, recorder.Code, http.StatusForbidden, recorder.Body.String())
+}
+
+func TestOnlyTheOwnerChecksAnUpdate(t *testing.T) {
+	a := &AppManagement{}
+	for name, route := range map[string]func(string) func(echo.Context) error{
+		"GET": func(app string) func(echo.Context) error {
+			return func(c echo.Context) error { return a.GetUpdateCheck(c, app) }
+		},
+		"POST": func(app string) func(echo.Context) error {
+			return func(c echo.Context) error { return a.StartUpdateCheck(c, app) }
+		},
+	} {
+		assert.Equal(t, callAs(t, false, name, "", route("web")).Code, http.StatusForbidden, name)
+		assert.Equal(t, callAs(t, true, name, "", route("..")).Code, http.StatusBadRequest, name)
+	}
+	answer := callAs(t, true, http.MethodGet, "", func(c echo.Context) error { return a.GetUpdateCheck(c, "web") })
+	assert.Equal(t, answer.Code, http.StatusOK)
+	assert.Assert(t, strings.Contains(answer.Body.String(), `"state":"none"`), answer.Body.String())
 }
