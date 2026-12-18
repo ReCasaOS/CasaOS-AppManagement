@@ -24,6 +24,7 @@ const (
 // sha256:old, and its registry publishes sha256:new, which a pull by digest brings.
 func checkRig(t *testing.T, answer func(current, candidate string) (imageComparison, error)) *gateRig {
 	t.Helper()
+	useUpdateChecksFile(t)
 	r := newGateRig(t, nil)
 	r.daemon.tags["app:latest"] = "sha256:old"
 	r.daemon.dockerRules = true

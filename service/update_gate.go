@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	stdjson "encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -92,44 +93,11 @@ var compareImages = func(ctx context.Context, current, candidate string) (string
 // 200 is an error (an older module, without the route, answers 400 from its request
 // validation); an "unknown" verdict comes with its reason as the error.
 var compareWithModule = func(ctx context.Context, current, candidate string) (imageComparison, error) {
-	none := imageComparison{}
-	base, err := os.ReadFile(filepath.Join(config.CommonInfo.RuntimePath, vulnScanURLFile))
-	if err != nil {
-		return none, err
-	}
+	var d imageComparison
 	body, _ := json.Marshal(map[string]string{"current": current, "candidate": candidate})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSpace(string(base))+"/v2/vuln_scan/compare", bytes.NewReader(body))
-	if err != nil {
-		return none, err
+	if err := callModule(ctx, http.MethodPost, "/v2/vuln_scan/compare", body, &d); err != nil {
+		return imageComparison{}, err
 	}
-	// the internal secret goes to the module on this box, nowhere else
-	if h := req.URL.Hostname(); req.URL.Scheme != "http" || (h != "127.0.0.1" && h != "::1" && h != "localhost") {
-		return none, fmt.Errorf("the scan module address is not on loopback: %s", req.URL.Redacted())
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if err := external.InternalRequestEditor(config.CommonInfo.RuntimePath)(ctx, req); err != nil {
-		return none, err
-	}
-
-	// no timeout of its own: the scans take seconds to minutes, ctx carries the limit.
-	// A redirect is not followed: it would carry the secret elsewhere.
-	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := noRedirect.Do(req)
-	if err != nil {
-		return none, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return none, fmt.Errorf("the scan module answered %d", res.StatusCode)
-	}
-
-	var out struct {
-		Data imageComparison `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out); err != nil {
-		return none, err
-	}
-	d := out.Data
 	if d.Verdict == verdictUnknown {
 		reason := d.Reason
 		if reason == "" {
@@ -139,6 +107,50 @@ var compareWithModule = func(ctx context.Context, current, candidate string) (im
 	}
 
 	return d, nil
+}
+
+// callModule asks the scan module on this box, with the internal secret, and decodes the `data`
+// of its answer into out. Any answer but a 200 is an error.
+func callModule(ctx context.Context, method, path string, body []byte, out any) error {
+	base, err := os.ReadFile(filepath.Join(config.CommonInfo.RuntimePath, vulnScanURLFile))
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSpace(string(base))+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	// the internal secret goes to the module on this box, nowhere else
+	if h := req.URL.Hostname(); req.URL.Scheme != "http" || (h != "127.0.0.1" && h != "::1" && h != "localhost") {
+		return fmt.Errorf("the scan module address is not on loopback: %s", req.URL.Redacted())
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if err := external.InternalRequestEditor(config.CommonInfo.RuntimePath)(ctx, req); err != nil {
+		return err
+	}
+
+	// no timeout of its own: the scans take seconds to minutes, ctx carries the limit.
+	// A redirect is not followed: it would carry the secret elsewhere.
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := noRedirect.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("the scan module answered %d", res.StatusCode)
+	}
+
+	var answer struct {
+		Data stdjson.RawMessage `json:"data"`
+	}
+	if err := stdjson.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&answer); err != nil {
+		return err
+	}
+
+	return stdjson.Unmarshal(answer.Data, out)
 }
 
 // scanModulePresent says the scan module is installed: it writes its address on this box.
