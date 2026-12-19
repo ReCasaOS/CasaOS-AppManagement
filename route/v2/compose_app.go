@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -835,7 +836,10 @@ func (a *AppManagement) CheckComposeAppHealthByID(ctx echo.Context, id codegen.C
 func YAMLfromRequest(ctx echo.Context) ([]byte, error) {
 	var buf []byte
 
-	switch ctx.Request().Header.Get(echo.HeaderContentType) {
+	// parameters are allowed: `application/yaml; charset=utf-8`
+	mediaType, _, _ := mime.ParseMediaType(ctx.Request().Header.Get(echo.HeaderContentType))
+
+	switch mediaType {
 	case common.MIMEApplicationYAML:
 
 		_buf, err := io.ReadAll(ctx.Request().Body)
