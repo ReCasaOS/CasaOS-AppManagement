@@ -4,6 +4,7 @@ import (
 	stdjson "encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -89,13 +90,19 @@ func rememberHeld(app string, containers []string, now time.Time) error {
 		return err
 	}
 
+	// what an earlier hold could not start back stays: only a start that worked takes it out
+	for _, id := range held[app].Containers {
+		if !slices.Contains(containers, id) {
+			containers = append([]string{id}, containers...)
+		}
+	}
 	held[app] = heldRecord{Containers: containers, Since: now}
 
 	return writeHeld(held)
 }
 
-// forgetHeld erases the note once the app is back.
-func forgetHeld(app string) error {
+// forgetHeld takes out of the note the containers that are back, and the note once none is left.
+func forgetHeld(app string, started []string) error {
 	backupHoldLock.Lock()
 	defer backupHoldLock.Unlock()
 
@@ -104,11 +111,17 @@ func forgetHeld(app string) error {
 		return err
 	}
 
-	if _, ok := held[app]; !ok {
+	record, ok := held[app]
+	if !ok {
 		return nil
 	}
 
-	delete(held, app)
+	record.Containers = slices.DeleteFunc(record.Containers, func(id string) bool { return slices.Contains(started, id) })
+	if len(record.Containers) == 0 {
+		delete(held, app)
+	} else {
+		held[app] = record
+	}
 
 	return writeHeld(held)
 }
@@ -133,7 +146,9 @@ func RecoverHeldApps(docker containerStopStarter) {
 	for app := range held {
 		apps = append(apps, app)
 	}
+	// the last stopped first, as a release does: an app goes down after those that use it
 	sort.Strings(apps)
+	sort.SliceStable(apps, func(i, j int) bool { return held[apps[i]].Since.After(held[apps[j]].Since) })
 
 	for _, app := range apps {
 		record := held[app]
@@ -160,7 +175,7 @@ func RecoverHeldApps(docker containerStopStarter) {
 			continue
 		}
 
-		if err := forgetHeld(app); err != nil {
+		if err := forgetHeld(app, record.Containers); err != nil {
 			logger.Error("could not clear the hold note", zap.Error(err), zap.String("app", app))
 		}
 	}

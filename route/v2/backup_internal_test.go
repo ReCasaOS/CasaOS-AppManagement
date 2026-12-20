@@ -57,6 +57,7 @@ func TestEveryFieldOfARunReachesTheAPI(t *testing.T) {
 		StartedAt: now, FinishedAt: now.Add(3 * time.Second),
 		Scheduled: true, ContainersStopped: true, Copied: 2, SkippedCount: 1, Bytes: 3,
 		Error: "nope", Restore: true, Warning: "only the compose file",
+		AlsoStopped: []string{"freshrss"}, NotStopped: []string{"pihole"},
 	}
 
 	// keys, not bytes: the generated type lists its fields alphabetically

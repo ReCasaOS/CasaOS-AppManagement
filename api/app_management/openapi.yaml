@@ -962,6 +962,8 @@ paths:
           $ref: "#/components/responses/ResponseBadRequest"
         "404":
           $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/ResponseConflict"
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
@@ -1182,6 +1184,42 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/BackupExclusionsOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+  /backup/stop-with:
+    get:
+      summary: The apps stopped along with another while it is copied
+      description: |-
+        One setting for the box, by app: while `redis` is copied with its containers
+        stopped, the apps linked to it are stopped first, and started again once it is
+        back. Links are direct: those of a linked app are not followed. An app that is
+        off, not installed, busy or answering DNS is left as it is.
+      operationId: backupStopWith
+      tags:
+        - Backup methods
+      responses:
+        "200":
+          $ref: "#/components/responses/BackupStopWithOK"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+    put:
+      summary: Replace the apps stopped along with another while it is copied
+      operationId: setBackupStopWith
+      tags:
+        - Backup methods
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BackupStopWith"
+      responses:
+        "200":
+          $ref: "#/components/responses/BackupStopWithOK"
         "400":
           $ref: "#/components/responses/ResponseBadRequest"
         "500":
@@ -2054,6 +2092,8 @@ paths:
           $ref: "#/components/responses/ResponseBadRequest"
         "404":
           $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/ResponseConflict"
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
@@ -5068,6 +5108,17 @@ components:
                   data:
                     $ref: "#/components/schemas/BackupExclusions"
 
+    BackupStopWithOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    $ref: "#/components/schemas/BackupStopWith"
+
     BackupRunsOK:
       description: OK
       content:
@@ -5930,10 +5981,15 @@ components:
           type: string
           description: |
             What runs on the app, as a busy app's 409 names it: `backup`, `restore`, `install`,
-            `update`, `deploy`, `check` and so on. An app held while a backup or restore also
+            `update`, `deploy`, `check` and so on. `linked-backup` is an app stopped while one it is
+            linked to is copied (see `/backup/stop-with`). An app held while a backup or restore also
             runs on it is listed under what holds it. Not declared as an enum, for the reason
             given on `GitAppState`.
           example: backup
+        copy_of:
+          type: string
+          description: Set for `linked-backup`, the app whose copy this one is stopped for. Absent when the caller does not see that app.
+          example: redis
 
     GlobalSetting:
       required:
@@ -6678,6 +6734,19 @@ components:
             type: string
           example: ["/mnt/nas"]
 
+    BackupStopWith:
+      type: object
+      required: [links]
+      properties:
+        links:
+          type: object
+          description: By app, the apps stopped along with it. Not the app itself, nor `casaos-system`.
+          additionalProperties:
+            type: array
+            items:
+              type: string
+          example: { "redis": ["aiometadata", "freshrss"] }
+
     BackupForceTarget:
       type: object
       required: [app, destination]
@@ -6729,6 +6798,16 @@ components:
           type: boolean
         containers_stopped:
           type: boolean
+        also_stopped:
+          type: array
+          description: The linked apps stopped for this copy (see `/backup/stop-with`). Absent when none was.
+          items:
+            type: string
+        not_stopped:
+          type: array
+          description: The linked apps that were to be stopped and were not, because they were busy or answer DNS. Absent when none.
+          items:
+            type: string
         restore:
           type: boolean
           description: True for a run that put the app back from a backup rather than one that took a backup.

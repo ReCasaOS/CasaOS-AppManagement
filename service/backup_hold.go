@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -39,6 +40,8 @@ type heldApp struct {
 	docker  containerStopStarter
 	app     string
 	stopped []string
+	// noted is what the note holds for this hold: what was running, stopped or not yet
+	noted []string
 }
 
 // runningContainerIDs is every container of the app that is up, in a stable order.
@@ -75,9 +78,8 @@ func runningContainerIDs(containerLists map[string][]codegen.ContainerSummary) [
 // has already put some containers down that must come back up. Returning nil on
 // the error path is how half an app stays stopped.
 func holdApp(ctx context.Context, docker containerStopStarter, app string, containerLists map[string][]codegen.ContainerSummary) (release func() error, err error) {
-	held := &heldApp{docker: docker, app: app}
-
 	running := runningContainerIDs(containerLists)
+	held := &heldApp{docker: docker, app: app, noted: running}
 
 	// Written down BEFORE the first stop. A process killed between the two is
 	// exactly what this note exists for, and one written afterwards would not be
@@ -93,14 +95,16 @@ func holdApp(ctx context.Context, docker containerStopStarter, app string, conta
 			return held.release, ctxErr
 		}
 
+		// noted before the stop: one that reports an error can have put the container down all
+		// the same, and starting a container that runs does nothing
+		held.stopped = append(held.stopped, id)
+
 		if stopErr := docker.StopContainer(id); stopErr != nil {
 			// Whatever is already down comes back up: an app half stopped is worse
 			// than one that was never touched, and the caller cannot tell how far
 			// this got.
 			return held.release, fmt.Errorf("could not stop container %s, so the backup did not run: %w", id, stopErr)
 		}
-
-		held.stopped = append(held.stopped, id)
 	}
 
 	return held.release, nil
@@ -111,23 +115,34 @@ func holdApp(ctx context.Context, docker containerStopStarter, app string, conta
 //
 // In reverse order, so a stack whose services depend on each other comes back the
 // way it went down. Every container is attempted even after one fails -- stopping
-// at the first error would leave the rest off for the sake of tidier reporting.
+// at the first error would leave the rest off for the sake of tidier reporting. Those
+// that failed get a second try once the others run: the order is that of the IDs, and a
+// container that uses the network of another does not start before it.
 func (h *heldApp) release() error {
-	failures := []error{}
+	slices.Reverse(h.stopped)
+	failed := []string{}
+	for _, id := range h.stopped {
+		if h.docker.StartContainer(id) != nil {
+			failed = append(failed, id)
+		}
+	}
+	h.stopped = nil
 
-	for i := len(h.stopped) - 1; i >= 0; i-- {
-		if err := h.docker.StartContainer(h.stopped[i]); err != nil {
-			failures = append(failures, fmt.Errorf("container %s did not start again: %w", h.stopped[i], err))
+	failures, off := []error{}, []string{}
+	for _, id := range failed {
+		if err := h.docker.StartContainer(id); err != nil {
+			failures = append(failures, fmt.Errorf("container %s did not start again: %w", id, err))
+			off = append(off, id)
 		}
 	}
 
-	h.stopped = nil
-
-	// Erased only once every container has been attempted. A note left behind by a
-	// release that half-failed is a note that gets acted on at the next startup,
-	// which is the right outcome.
-	if err := forgetHeld(h.app); err != nil {
-		failures = append(failures, err)
+	// What is still off stays in the note: the next startup tries again. What this hold never
+	// reached was never stopped. A note that cannot be updated is said, but does not make the
+	// app any less back.
+	done := slices.DeleteFunc(h.noted, func(id string) bool { return slices.Contains(off, id) })
+	h.noted = nil
+	if err := forgetHeld(h.app, done); err != nil {
+		logger.Error("could not update the hold note", zap.Error(err), zap.String("app", h.app))
 	}
 
 	return errors.Join(failures...)

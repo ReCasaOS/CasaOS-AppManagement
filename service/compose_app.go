@@ -1473,7 +1473,7 @@ func (a *ComposeApp) Uninstall(ctx context.Context, deleteConfigFolder bool) err
 		a.removeUninstalledFolders(ctx, deleteConfigFolder)
 		forgetBeforeUpdate(ctx, nil, a.Name)
 
-		return forgetBackupSchedules(a.Name)
+		return errors.Join(forgetBackupSchedules(a.Name), forgetBackupStopWith(a.Name))
 	}
 
 	service, dockerClient, err := apiService(a.engine())
@@ -1521,6 +1521,9 @@ func (a *ComposeApp) Uninstall(ctx context.Context, deleteConfigFolder bool) err
 	// a schedule of an app that is gone fails every night; its backups stay where they went
 	if err := forgetBackupSchedules(a.Name); err != nil {
 		logger.Error("the app is uninstalled but its backup schedules could not be removed", zap.Error(err), zap.String("app", a.Name))
+	}
+	if err := forgetBackupStopWith(a.Name); err != nil {
+		logger.Error("the app is uninstalled but its links to the backups of other apps could not be removed", zap.Error(err), zap.String("app", a.Name))
 	}
 
 	return nil

@@ -55,3 +55,22 @@ func TestARunningSyncNamesItsTaskToTheOwnerOnly(t *testing.T) {
 	assert.Equal(t, user[0].App, "sync")
 	assert.Equal(t, user[0].Kind, "sync")
 }
+
+// An app stopped for another's copy says whose, unless the caller does not see that one.
+func TestAnAppStoppedForACopySaysWhose(t *testing.T) {
+	was, wasFor := runningOperations, stoppedForCopyOf
+	t.Cleanup(func() { runningOperations, stoppedForCopyOf = was, wasFor })
+	runningOperations = func() []service.AppOperation {
+		return []service.AppOperation{{App: "freshrss", Kind: "linked-backup"}, {App: "submaker", Kind: "linked-backup"}}
+	}
+	// visibilityCaller hides immich from account 2
+	stoppedForCopyOf = func(app string) string { return map[string]string{"freshrss": "redis", "submaker": "immich"}[app] }
+
+	ctx := visibilityCaller(t, "2")
+	assert.NilError(t, (&AppManagement{}).AppOperations(ctx))
+	var out codegen.AppOperationsOK
+	assert.NilError(t, json.Unmarshal(ctx.Response().Writer.(*httptest.ResponseRecorder).Body.Bytes(), &out))
+	assert.Equal(t, len(out.Operations), 2)
+	assert.Equal(t, *out.Operations[0].CopyOf, "redis")
+	assert.Assert(t, out.Operations[1].CopyOf == nil)
+}

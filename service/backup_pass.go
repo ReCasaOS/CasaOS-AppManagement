@@ -110,7 +110,8 @@ func (p *backupPass) hold(from int) {
 	}
 }
 
-// drop takes out a couple a force runs instead: it shows in the forced chain.
+// drop takes out a couple left for later: one a force runs instead shows in the forced chain,
+// one whose app is stopped for another's copy waits for the next pass.
 func (p *backupPass) drop(i int) {
 	passes.Lock()
 	defer passes.Unlock()

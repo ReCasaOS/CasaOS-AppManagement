@@ -28,7 +28,10 @@ type BackupRunRecord struct {
 	// ContainersStopped says whether the app was held still, which decides whether
 	// anything holding a database can be trusted to restore.
 	ContainersStopped bool `json:"containers_stopped"`
-	Copied            int  `json:"copied"`
+	// AlsoStopped and NotStopped are the linked apps, as in BackupManifest.
+	AlsoStopped []string `json:"also_stopped,omitempty"`
+	NotStopped  []string `json:"not_stopped,omitempty"`
+	Copied      int      `json:"copied"`
 	// Bytes is the size of what was read for the copy, from the manifest; 0 for a
 	// restore, and for a run too old to have measured it.
 	Bytes        int64 `json:"bytes"`

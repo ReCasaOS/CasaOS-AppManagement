@@ -172,6 +172,14 @@ func RunDueBackups(ctx context.Context, now time.Time, runner backupRunner) {
 			continue
 		}
 
+		// Stopped for the copy of another app, which can take hours: waiting for it would hold up
+		// every backup behind this one. Its slot stays unrun for the next tick.
+		if StoppedForCopyOf(schedule.App) != "" {
+			listed()
+			pass.drop(done)
+			continue
+		}
+
 		// Asked before each backup and not once for the tick: a tick can hold hours of
 		// backups, and the upgrade can open between two of them.
 		if open, err := osUpgradeOpen(); open {

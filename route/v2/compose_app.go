@@ -708,6 +708,13 @@ func (a *AppManagement) SetComposeAppStatus(ctx echo.Context, id codegen.Compose
 		return ctx.JSON(http.StatusNotFound, codegen.ResponseNotFound{Message: &message})
 	}
 
+	// a stop only says again what the copy did; a start would write under it
+	if action != codegen.RequestComposeAppStatusStop {
+		if err := service.HeldForCopy(id); err != nil {
+			return conflictOrServerError(ctx, err)
+		}
+	}
+
 	backgroundCtx := common.WithProperties(context.Background(), PropertiesFromQueryParams(ctx))
 	if err := composeApp.SetStatus(backgroundCtx, action); err != nil {
 		message := err.Error()

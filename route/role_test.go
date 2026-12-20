@@ -103,6 +103,7 @@ func TestUserWriteIs403OnV1AndV2(t *testing.T) {
 		{r.v1, http.MethodGet, "/v1/container/abc/terminal"}, // a shell is a write
 		{r.v2, http.MethodDelete, "/v2/app_management/compose/jarvis"},
 		{r.v2, http.MethodPut, "/v2/app_management/backup/exclusions"},
+		{r.v2, http.MethodPut, "/v2/app_management/backup/stop-with"},
 		{r.v2, http.MethodPost, "/v2/app_management/compose"},
 	} {
 		got := r.do(tc.handler, tc.method, tc.path, r.user, `{}`)
@@ -114,6 +115,8 @@ func TestUserGetIsAllowed(t *testing.T) {
 	r := newRoleRig(t)
 
 	got := r.do(r.v2, http.MethodGet, "/v2/app_management/backup/exclusions", r.user, "")
+	assert.Equal(t, got.Code, http.StatusOK, got.Body.String())
+	got = r.do(r.v2, http.MethodGet, "/v2/app_management/backup/stop-with", r.user, "")
 	assert.Equal(t, got.Code, http.StatusOK, got.Body.String())
 	got = r.do(r.v1, http.MethodGet, "/v1/container/docker-location", r.user, "")
 	assert.Assert(t, got.Code != http.StatusForbidden && got.Code != http.StatusUnauthorized, "v1 GET: %d", got.Code)

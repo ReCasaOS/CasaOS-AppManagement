@@ -49,6 +49,9 @@ type BackupOptions struct {
 	// exercising the hold does not require a daemon -- and does not leave the
 	// daemon's client goroutines behind for the next test to trip over.
 	Containers func(context.Context) (map[string][]codegen.ContainerSummary, error)
+	// Linked answers which of the apps named are installed, for those stopped along with this
+	// one (see holdLinked). Nil means ask the box, as for Containers.
+	Linked func(context.Context, []string) ([]linkedApp, error)
 }
 
 // backupDocker is the half of DockerService a run needs.
@@ -158,13 +161,29 @@ func runBackup(ctx context.Context, app *ComposeApp, docker backupDocker, copier
 			return manifest, fmt.Errorf("could not read the app's containers, so it was not held still: %w", err)
 		}
 
+		// The apps that use this one go down before it and come back after it. An app that is
+		// off already is not missed by anybody.
+		ids, cameBack := runningContainerIDs(containerLists), false
+		if len(ids) > 0 {
+			linked := holdLinked(ctx, docker, app.Name, opts.Linked)
+			manifest.AlsoStopped, manifest.NotStopped = linked.stopped, linked.notStopped
+			defer func() {
+				if cameBack && len(linked.stopped) > 0 {
+					waitReady(ctx, app.Name, ids, listContainers)
+				}
+				linked.release()
+			}()
+		}
+
 		release, err := holdApp(ctx, docker, app.Name, containerLists)
 		// Deferred before the error is examined: a stop that failed part-way has
 		// already put containers down, and they come back either way.
 		defer func() {
-			if releaseErr := release(); releaseErr != nil {
+			releaseErr := release()
+			if releaseErr != nil {
 				logger.Error("app did not come back after its backup", zap.Error(releaseErr), zap.String("app", app.Name))
 			}
+			cameBack = releaseErr == nil
 		}()
 
 		if err != nil {
