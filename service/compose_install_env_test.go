@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"net"
 	"os"
 	"path/filepath"
@@ -225,7 +226,7 @@ func TestABuiltServiceWhoseImageIsNotHereIsPulled(t *testing.T) {
 	saved := imageIsHere
 	t.Cleanup(func() { imageIsHere = saved })
 	present := map[string]bool{}
-	imageIsHere = func(_ context.Context, image string) bool { return present[image] }
+	imageIsHere = func(_ context.Context, _ engine.Engine, image string) bool { return present[image] }
 
 	app, err := NewComposeAppFromYAML([]byte(`name: stack
 services:
@@ -239,10 +240,10 @@ services:
 `), false, true)
 	assert.NilError(t, err)
 
-	assert.DeepEqual(t, pullServiceNames(context.Background(), app.Services), []string{"built", "pulled"})
+	assert.DeepEqual(t, pullServiceNames(context.Background(), engine.Docker, app.Services), []string{"built", "pulled"})
 
 	present["registry.example.org/app-php:latest"] = true // built on this box, or pulled before
-	assert.DeepEqual(t, pullServiceNames(context.Background(), app.Services), []string{"pulled"})
+	assert.DeepEqual(t, pullServiceNames(context.Background(), engine.Docker, app.Services), []string{"pulled"})
 	// the check of updates still leaves a built service out
 	assert.DeepEqual(t, pulledServiceNames(app.Services), []string{"pulled"})
 }

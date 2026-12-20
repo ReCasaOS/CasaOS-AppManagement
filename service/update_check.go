@@ -16,6 +16,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/distribution/reference"
@@ -247,7 +248,7 @@ func (a *ComposeApp) lookAtUpdate(ctx context.Context, newComposeYAML []byte, be
 		return check
 	}
 
-	_, cli, err := applyDocker()
+	_, cli, err := applyDocker(a.engine())
 	if err != nil {
 		return failed(err)
 	}
@@ -341,7 +342,7 @@ func (a *ComposeApp) pullCandidates(ctx context.Context, cli imageTagger, next *
 			continue
 		}
 		if _, ok := pinned[service.Image]; !ok {
-			ref, brought, err := fetchByDigest(ctx, cli, service.Image)
+			ref, brought, err := fetchByDigest(ctx, a.engine(), cli, service.Image)
 			if err != nil {
 				return found, fmt.Errorf("%s could not be downloaded: %w", service.Image, err)
 			}
@@ -397,7 +398,7 @@ func (a *ComposeApp) pullCandidates(ctx context.Context, cli imageTagger, next *
 // publishes is the one this box holds: an update would leave it as it is.
 // shortcut: pulled for the box's platform, a service's own `platform:` is not looked at; pass it
 // to the pull if an emulated app is ever checked wrong.
-func fetchByDigest(ctx context.Context, cli imageTagger, ref string) (pinned string, brought bool, err error) {
+func fetchByDigest(ctx context.Context, on engine.Engine, cli imageTagger, ref string) (pinned string, brought bool, err error) {
 	pinned, local, err := pinnedRef(ctx, cli, ref)
 	if err != nil || local {
 		return pinned, false, err
@@ -407,7 +408,7 @@ func fetchByDigest(ctx context.Context, cli imageTagger, ref string) (pinned str
 	} else if !cerrdefs.IsNotFound(err) {
 		return "", false, err
 	}
-	if err := pullForCheck(ctx, pinned); err != nil {
+	if err := pullForCheck(ctx, on, pinned); err != nil {
 		return "", false, err
 	}
 	// a pull that brought nothing would read as an image that does not change
@@ -511,9 +512,9 @@ func (a *ComposeApp) loadBeside(composeYAML []byte) (*ComposeApp, error) {
 // pullForCheck pulls an image and says nothing on the bus, where the dashboard would take it
 // for an update. The daemon reports a pull that fails on the way in its answer, not as an
 // error. A variable so a test can replace it.
-var pullForCheck = func(ctx context.Context, ref string) error {
+var pullForCheck = func(ctx context.Context, on engine.Engine, ref string) error {
 	var failed error
-	err := docker.PullImage(ctx, ref, func(out io.ReadCloser) { failed = pullError(out) })
+	err := docker.PullImage(ctx, on, ref, func(out io.ReadCloser) { failed = pullError(out) })
 
 	return errors.Join(err, failed)
 }

@@ -147,7 +147,7 @@ func (a *ComposeApp) updateRefs(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, cli, err := applyDocker()
+	_, cli, err := applyDocker(a.engine())
 	if err != nil {
 		return nil, err
 	}

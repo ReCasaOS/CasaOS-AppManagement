@@ -20,6 +20,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/model"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/utils/envHelper"
 	v1 "github.com/ReCasaOS/CasaOS-AppManagement/service/v1"
 	"github.com/ReCasaOS/CasaOS-Common/utils/file"
@@ -34,7 +35,6 @@ import (
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/network"
-	client2 "github.com/docker/docker/client"
 	"github.com/docker/go-connections/nat"
 
 	"github.com/docker/compose/v5/pkg/api"
@@ -50,7 +50,7 @@ var (
 type DockerService interface {
 	// image
 	PullLatestImage(ctx context.Context, imageName string) (bool, error)
-	RemoveImage(name string) error
+	RemoveImage(e engine.Engine, name string) error
 
 	// container
 	CheckContainerHealth(id string) (bool, error)
@@ -66,9 +66,9 @@ type DockerService interface {
 	RemoveContainer(name string, update bool) error
 	RestartContainer(id string) error
 	SampleContainerStats(ctx context.Context, ids []string) map[string]*container.StatsResponse
-	VolumeMountpoints(ctx context.Context, names []string) map[string]string
-	VolumeUsage(ctx context.Context) map[string]docker.VolumeSpace
-	RemoveVolume(ctx context.Context, name string) error
+	VolumeMountpoints(ctx context.Context, app string, names []string) map[string]string
+	VolumeUsage(ctx context.Context, e engine.Engine) map[string]docker.VolumeSpace
+	RemoveVolume(ctx context.Context, e engine.Engine, name string) error
 	RenameContainer(name, id string) (err error)
 	StartContainer(name string) error
 	StopContainer(id string) error
@@ -83,7 +83,7 @@ type dockerService struct{}
 
 // FIXME - should use WebSocket or SocketIO instead of HTTP polling (tiger)
 func getContainerStats() {
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, err := engine.NewEvery()
 	if err != nil {
 		return
 	}
@@ -231,7 +231,7 @@ func (ds *dockerService) CheckContainerHealth(id string) (bool, error) {
 // 获取我的应用列表
 func (ds *dockerService) GetContainer(id string) (types.Container, error) {
 	// 获取docker应用
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, err := engine.NewEvery()
 	if err != nil {
 		logger.Error("Failed to init client", zap.Any("err", err))
 		return types.Container{}, err
@@ -254,16 +254,19 @@ func (ds *dockerService) GetContainer(id string) (types.Container, error) {
 
 // 获取我的应用列表
 func (ds *dockerService) GetContainerAppList(name, image, state *string) (*[]model.MyAppList, *[]model.MyAppList) {
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation(), client2.WithTimeout(time.Second*5))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cli, err := engine.NewEvery()
 	if err != nil {
 		logger.Error("Failed to init client", zap.Any("err", err))
+		return &[]model.MyAppList{}, &[]model.MyAppList{}
 	}
 	defer cli.Close()
 	// fts := filters.NewArgs()
 	// fts.Add("label", "casaos=casaos")
 	// fts.Add("label", "casaos")
 	// fts.Add("casaos", "casaos")
-	containers, err := cli.ContainerList(context.Background(), container.ListOptions{All: true})
+	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
 	if err != nil {
 		logger.Error("Failed to get container_list", zap.Any("err", err))
 	}
@@ -334,6 +337,7 @@ func (ds *dockerService) GetContainerAppList(name, image, state *string) (*[]mod
 				// they are.
 				ComposeProject:     m.Labels[api.ProjectLabel],
 				ComposeConfigFiles: m.Labels[api.ConfigFilesLabel],
+				OnPodman:           cli.OnPodman(m.ID),
 				Name:               strings.ReplaceAll(m.Names[0], "/", ""),
 				Icon:               "",
 				State:              m.State,
@@ -355,21 +359,21 @@ func (ds *dockerService) GetContainerAppList(name, image, state *string) (*[]mod
 }
 
 func (ds *dockerService) CreateContainerShellSession(containerID string, rows, cols uint) (types.HijackedResponse, func(rows, cols uint) error, error) {
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	ctx := context.Background()
+	cli, err := engine.OfContainer(ctx, containerID).Client()
 	if err != nil {
 		return types.HijackedResponse{}, nil, err
 	}
 
-	ctx := context.Background()
 	// No COLUMNS/LINES in the environment: ncurses (nano, htop) prefers them to the
 	// terminal's real size, so a program would draw for the first size after a resize.
-	// An entry without "=" makes Docker drop one the container's own environment sets.
+	// The shell drops them itself: Podman refuses the entry without "=" that tells
+	// Docker to.
 	ir, err := cli.ContainerExecCreate(ctx, containerID, container.ExecOptions{
 		AttachStdin:  true,
 		AttachStdout: true,
 		AttachStderr: true,
-		Env:          []string{"COLUMNS", "LINES"},
-		Cmd:          []string{"/bin/sh"},
+		Cmd:          []string{"/bin/sh", "-c", "unset COLUMNS LINES; exec /bin/sh"},
 		Tty:          true,
 	})
 	if err != nil {
@@ -412,7 +416,7 @@ func (ds *dockerService) CreateContainer(m model.CustomizationPostData, id strin
 		m.NetworkModel = "bridge"
 	}
 
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		return "", err
 	}
@@ -609,6 +613,9 @@ func (ds *dockerService) CreateContainer(m model.CustomizationPostData, id strin
 }
 
 func (ds *dockerService) RecreateContainer(ctx context.Context, id string, pull bool, force bool) error {
+	if engine.OfContainer(ctx, id) == engine.Podman {
+		return ErrNotOnPodman
+	}
 	containerInfo, err := docker.Container(ctx, id)
 	if err != nil {
 		return err
@@ -854,7 +861,10 @@ func (ds *dockerService) StartContainer(name string) error {
 }
 
 func (ds *dockerService) GetContainerByName(name string) (*types.Container, error) {
-	cli, _ := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, err := engine.NewEvery()
+	if err != nil {
+		return &types.Container{}, err
+	}
 	defer cli.Close()
 	filter := filters.NewArgs()
 	filter.Add("name", name)
@@ -883,7 +893,7 @@ func (ds *dockerService) RenameContainer(name, id string) (err error) {
 
 // 获取网络列表
 func (ds *dockerService) GetNetworkList() []network.Summary {
-	cli, _ := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, _ := engine.Docker.Client()
 	defer cli.Close()
 	networks, _ := cli.NetworkList(context.Background(), network.ListOptions{})
 	return networks

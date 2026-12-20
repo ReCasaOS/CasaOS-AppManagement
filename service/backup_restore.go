@@ -257,7 +257,7 @@ func restoreBackup(ctx context.Context, installed *ComposeApp, docker backupDock
 		}
 	}
 	mountpoints := map[string]string{}
-	for dockerName, mountpoint := range docker.VolumeMountpoints(ctx, wanted) {
+	for dockerName, mountpoint := range docker.VolumeMountpoints(ctx, app.Name, wanted) {
 		mountpoints[byDockerName[dockerName]] = mountpoint
 	}
 	local := PlanBackup(app.Name, inventory, mountpoints)

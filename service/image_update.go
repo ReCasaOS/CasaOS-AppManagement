@@ -12,12 +12,12 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
@@ -97,16 +97,29 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 		return nil, err
 	}
 
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
-	if err != nil {
-		return nil, err
-	}
-	defer cli.Close()
-
-	// What the apps are RUNNING, in one call for every app at once.
-	containers, err := containersByService(ctx, cli, "")
-	if err != nil {
-		return nil, err
+	// What the apps are RUNNING, in one call per engine for every app at once.
+	daemons := map[engine.Engine]dockerDaemon{}
+	running := map[engine.Engine]map[string]map[string][]types.Container{}
+	for _, e := range engine.All() {
+		cli, err := e.Client()
+		if err != nil {
+			return nil, err
+		}
+		defer cli.Close()
+		listing, cancel := ctx, context.CancelFunc(func() {})
+		if e == engine.Podman {
+			listing, cancel = context.WithTimeout(ctx, engine.ListTimeout)
+		}
+		containers, err := containersByService(listing, cli, "")
+		cancel()
+		if err != nil && e == engine.Docker {
+			return nil, err
+		}
+		if err != nil {
+			logger.Error("Podman's containers cannot be listed for the update check", zap.Error(err))
+			continue
+		}
+		daemons[e], running[e] = cli, containers
 	}
 
 	// Apps whose update checks are off are not asked about (CasaOS#171): no registry
@@ -136,7 +149,12 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 			continue
 		}
 
-		updatable, reason := verdict(ctx, cli, composeApp, containers[name], digests)
+		on := composeApp.engine()
+		if daemons[on] == nil {
+			result.Unchecked[name] = ErrPodmanMissing.Error()
+			continue
+		}
+		updatable, reason := verdict(ctx, daemons[on], composeApp, running[on][name], digests)
 		if reason != "" {
 			result.Unchecked[name] = reason
 			continue
@@ -222,7 +240,7 @@ func CheckImageUpdatesForApp(ctx context.Context, composeApp *ComposeApp) error 
 		return nil // nothing is asked for it (CasaOS#171); its answer says why
 	}
 
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := composeApp.engine().Client()
 	if err != nil {
 		return err
 	}

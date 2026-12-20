@@ -10,13 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/dotenv"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/distribution/reference"
-	"github.com/docker/cli/cli/command"
-	"github.com/docker/cli/cli/flags"
 	"github.com/docker/compose/v5/cmd/display"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/compose"
@@ -215,7 +214,7 @@ var gitSettleDelay = 10 * time.Second
 type composeGitRuntime struct{}
 
 func (composeGitRuntime) Projects(ctx context.Context) (map[string]string, error) {
-	backend, dockerClient, err := apiService()
+	backend, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return nil, err
 	}
@@ -263,11 +262,8 @@ func (composeGitRuntime) Build(ctx context.Context, app, root, envFile, commit s
 	}
 
 	// the build log goes where the caller says, not to AppManagement's own output
-	dockerCli, err := command.NewDockerCli(command.WithOutputStream(out), command.WithErrorStream(out))
+	dockerCli, err := engine.Docker.CLI(out)
 	if err != nil {
-		return nil, err
-	}
-	if err := dockerCli.Initialize(&flags.ClientOptions{}); err != nil {
 		return nil, err
 	}
 	defer dockerCli.Client().Close()
@@ -291,7 +287,7 @@ func (composeGitRuntime) Retag(ctx context.Context, app, dir, commit string) err
 		return err
 	}
 
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}
@@ -318,7 +314,7 @@ func (composeGitRuntime) TagRunning(ctx context.Context, app, dir, commit string
 		return nil, err
 	}
 
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +364,7 @@ func (composeGitRuntime) Start(ctx context.Context, app, dir string) error {
 		return err
 	}
 
-	backend, dockerClient, err := apiService()
+	backend, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}
@@ -402,7 +398,7 @@ func (composeGitRuntime) Start(ctx context.Context, app, dir string) error {
 }
 
 func (composeGitRuntime) Stop(ctx context.Context, app string) error {
-	backend, dockerClient, err := apiService()
+	backend, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}
@@ -412,7 +408,7 @@ func (composeGitRuntime) Stop(ctx context.Context, app string) error {
 }
 
 func (composeGitRuntime) Remove(ctx context.Context, app string) error {
-	backend, dockerClient, err := apiService()
+	backend, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}
@@ -422,7 +418,7 @@ func (composeGitRuntime) Remove(ctx context.Context, app string) error {
 }
 
 func (composeGitRuntime) ImagesExist(ctx context.Context, images map[string]string) bool {
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return false
 	}
@@ -438,7 +434,7 @@ func (composeGitRuntime) ImagesExist(ctx context.Context, images map[string]stri
 }
 
 func (composeGitRuntime) RemoveImages(ctx context.Context, images []string) {
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		logger.Error("cannot remove the images of old deployments", zap.Error(err))
 		return

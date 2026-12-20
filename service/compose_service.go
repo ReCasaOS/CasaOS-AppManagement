@@ -10,13 +10,12 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/file"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	timeutils "github.com/ReCasaOS/CasaOS-Common/utils/time"
 	"gopkg.in/yaml.v3"
 
-	"github.com/docker/cli/cli/command"
-	"github.com/docker/cli/cli/flags"
 	"github.com/docker/compose/v5/cmd/display"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/compose"
@@ -52,8 +51,8 @@ func (s *ComposeService) IsInstalling(appName string) bool {
 }
 
 // Install writes the app's compose file, and env as its .env beside it when there is one (see
-// NewComposeAppWithEnv), then installs it.
-func (s *ComposeService) Install(ctx context.Context, composeApp *ComposeApp, env []byte) error {
+// NewComposeAppWithEnv), then installs it on the engine asked for, see EngineForInstall.
+func (s *ComposeService) Install(ctx context.Context, composeApp *ComposeApp, env []byte, kind string) error {
 	end, err := Begin(composeApp.Name, "install")
 	if err != nil {
 		return err
@@ -63,6 +62,21 @@ func (s *ComposeService) Install(ctx context.Context, composeApp *ComposeApp, en
 	defer func() {
 		if !handedOff {
 			end()
+		}
+	}()
+
+	// once the app is held, so that two installs of one name cannot change each other's engine
+	on, err := EngineForInstall(ctx, composeApp, kind)
+	if err != nil {
+		return err
+	}
+	name, was := composeApp.Name, PodmanApps.Has(composeApp.Name)
+	if err := PodmanApps.Set(name, on == engine.Podman); err != nil {
+		return err
+	}
+	defer func() {
+		if !handedOff {
+			settlePodmanApp(name, was)
 		}
 	}()
 
@@ -187,6 +201,7 @@ func (s *ComposeService) Uninstall(ctx context.Context, composeApp *ComposeApp, 
 			logger.Error("failed to uninstall compose app", zap.Error(err), zap.String("name", composeApp.Name))
 			return
 		}
+		settlePodmanApp(composeApp.Name, false)
 		RecordAppEvent(composeApp.Name, "uninstalled", "", "", "")
 	}(ctx)
 
@@ -194,15 +209,7 @@ func (s *ComposeService) Uninstall(ctx context.Context, composeApp *ComposeApp, 
 }
 
 func (s *ComposeService) Status(ctx context.Context, appID string) (string, error) {
-	service, dockerClient, err := apiService()
-	if err != nil {
-		return "", err
-	}
-	defer dockerClient.Close()
-
-	stackList, err := service.List(ctx, api.ListOptions{
-		All: true,
-	})
+	stackList, err := ListComposeStacks(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -216,10 +223,19 @@ func (s *ComposeService) Status(ctx context.Context, appID string) (string, erro
 	return "", ErrComposeAppNotFound
 }
 
-// ListComposeStacks is what Docker Compose reports; a route test replaces it, as there is no
-// daemon to ask there.
+// ListComposeStacks is what Compose reports of every engine; a route test replaces it, as there is
+// no daemon to ask there.
 var ListComposeStacks = func(ctx context.Context) ([]api.Stack, error) {
-	service, dockerClient, err := apiService()
+	stacks, err := stacksOf(ctx, engine.Docker)
+	if err != nil {
+		return nil, err
+	}
+
+	return withPodmanStacks(ctx, stacks, engine.PodmanHere(), stacksOf), nil
+}
+
+func stacksOf(ctx context.Context, e engine.Engine) ([]api.Stack, error) {
+	service, dockerClient, err := apiService(e)
 	if err != nil {
 		return nil, err
 	}
@@ -268,13 +284,9 @@ func baseInterpolationMap() map[string]string {
 	}
 }
 
-func apiService() (api.Compose, client.APIClient, error) {
-	dockerCli, err := command.NewDockerCli()
+func apiService(e engine.Engine) (api.Compose, client.APIClient, error) {
+	dockerCli, err := e.CLI(nil)
 	if err != nil {
-		return nil, nil, err
-	}
-
-	if err := dockerCli.Initialize(&flags.ClientOptions{}); err != nil {
 		return nil, nil, err
 	}
 
@@ -288,8 +300,8 @@ func apiService() (api.Compose, client.APIClient, error) {
 	return service, dockerCli.Client(), nil
 }
 
-func ApiService() (api.Compose, client.APIClient, error) {
-	return apiService()
+func ApiService(e engine.Engine) (api.Compose, client.APIClient, error) {
+	return apiService(e)
 }
 
 func cleanup(workDir string) {

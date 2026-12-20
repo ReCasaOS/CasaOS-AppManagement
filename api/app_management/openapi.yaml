@@ -761,6 +761,14 @@ paths:
         # TODO remove the unused parameters later. 
         # the params is deprecated. because frontend is hard to know is the app is stable or not.
         - $ref: "#/components/parameters/Uncontrolled"
+        - name: engine
+          in: query
+          description: |
+            The engine the app is installed on. Absent, Docker, or the engine an app already installed
+            under this name is on: an app does not change engine without being uninstalled first (`409`).
+            `podman` needs Podman to answer (`400`), and the app then updates without a copy of its data.
+          schema:
+            $ref: "#/components/schemas/ContainerEngineKind"
       requestBody:
         $ref: "#/components/requestBodies/RequestComposeApp"
       responses:
@@ -3552,6 +3560,22 @@ paths:
         "403":
           $ref: "#/components/responses/ResponseForbidden"
 
+  /engines:
+    get:
+      summary: The container engines of the box
+      description: |-
+        Owner only. The engine the apps run on always, running or not, then Podman when it
+        answers on its own socket. An app goes on Podman when it is installed
+        with `engine=podman`.
+      operationId: getEngines
+      tags:
+        - Compose methods
+      responses:
+        "200":
+          $ref: "#/components/responses/EnginesOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+
   /before-update/{app}:
     get:
       summary: The copy of an app taken before its last update, and room for the next one
@@ -4415,6 +4439,19 @@ components:
                     type: array
                     items:
                       $ref: "#/components/schemas/HostDevice"
+
+    EnginesOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ContainerEngine"
 
     VisibilityOK:
       description: OK
@@ -5566,6 +5603,34 @@ components:
         title:
           type: string
           description: The app's title in English, its id if it has none.
+
+    ContainerEngineKind:
+      type: string
+      enum: [docker, podman]
+
+    ContainerEngine:
+      type: object
+      required: [kind, running, default, version, api_version, lacks]
+      properties:
+        kind:
+          $ref: "#/components/schemas/ContainerEngineKind"
+        running:
+          type: boolean
+        default:
+          type: boolean
+          description: The engine an app is installed on when nothing else is asked.
+        version:
+          type: string
+          description: Empty when the engine does not answer.
+        api_version:
+          type: string
+          description: The Docker API version it speaks, empty when it does not answer.
+        lacks:
+          type: array
+          description: What ReCasaOS cannot do with this engine.
+          items:
+            type: string
+            enum: [build_cache, gpu, move_data, restart_on_boot]
 
     HostDevice:
       type: object
@@ -8256,9 +8321,14 @@ components:
             A complete copy of the app taken before its last update exists: the owner can go
             back to the version before. Owner's grid only; absent means none.
           type: boolean
+        engine:
+          description: The engine the app runs on; absent means Docker.
+          allOf:
+            - $ref: "#/components/schemas/ContainerEngineKind"
         update_without_copy:
           description: |
-            The owner updates this app without a copy of its data (`PUT /update-without-copy/{app}`).
+            This app is updated without a copy of its data: the owner chose so
+            (`PUT /update-without-copy/{app}`), or it runs on Podman.
             Owner's grid only; absent means with one.
           type: boolean
         store_app_id:

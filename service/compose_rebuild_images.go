@@ -16,12 +16,11 @@ import (
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/distribution/reference"
-	"github.com/docker/cli/cli/command"
-	"github.com/docker/cli/cli/flags"
 	"github.com/docker/compose/v5/cmd/display"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/compose"
@@ -84,6 +83,9 @@ func (a *ComposeApp) RebuildImagesRefusal() error {
 	if isGitApp(a.Name) {
 		return ErrRebuildGitApp
 	}
+	if a.engine() == engine.Podman {
+		return ErrNotOnPodman
+	}
 
 	built := builtServiceNames(a.Services)
 	if len(built) == 0 {
@@ -144,7 +146,7 @@ func (a *ComposeApp) RebuildImages(ctx context.Context) error {
 		return err
 	}
 
-	service, dockerClient, err := applyDocker()
+	service, dockerClient, err := applyDocker(engine.Docker)
 	if err != nil {
 		end()
 		return err
@@ -372,11 +374,8 @@ type composeRebuildRuntime struct{}
 
 func (composeRebuildRuntime) Build(ctx context.Context, project *types.Project, services []string, out io.Writer) error {
 	// the build log goes where the caller says, as a git app's does (git_runtime.go)
-	dockerCli, err := command.NewDockerCli(command.WithOutputStream(out), command.WithErrorStream(out))
+	dockerCli, err := engine.Docker.CLI(out)
 	if err != nil {
-		return err
-	}
-	if err := dockerCli.Initialize(&flags.ClientOptions{}); err != nil {
 		return err
 	}
 	defer dockerCli.Client().Close()
@@ -392,7 +391,7 @@ func (composeRebuildRuntime) Build(ctx context.Context, project *types.Project, 
 func (composeRebuildRuntime) RunningImages(ctx context.Context, app string) map[string]string {
 	running := map[string]string{}
 
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return running
 	}
@@ -415,7 +414,7 @@ func (composeRebuildRuntime) RunningImages(ctx context.Context, app string) map[
 }
 
 func (composeRebuildRuntime) ImageID(ctx context.Context, ref string) (string, error) {
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return "", err
 	}
@@ -433,7 +432,7 @@ func (composeRebuildRuntime) ImageID(ctx context.Context, ref string) (string, e
 }
 
 func (composeRebuildRuntime) Tag(ctx context.Context, source, target string) error {
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}
@@ -445,7 +444,7 @@ func (composeRebuildRuntime) Tag(ctx context.Context, source, target string) err
 }
 
 func (composeRebuildRuntime) Untag(ctx context.Context, ref string) error {
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}

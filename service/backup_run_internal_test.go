@@ -50,7 +50,7 @@ type fakeBackupDocker struct {
 	asked       []string
 }
 
-func (f *fakeBackupDocker) VolumeMountpoints(_ context.Context, names []string) map[string]string {
+func (f *fakeBackupDocker) VolumeMountpoints(_ context.Context, _ string, names []string) map[string]string {
 	f.asked = append(f.asked, names...)
 	out := map[string]string{}
 	for _, name := range names {

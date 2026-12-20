@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/moby/moby/client"
 	"go.uber.org/zap"
@@ -229,7 +230,7 @@ func parseCopy(text []byte, app string) *BeforeUpdateManifest {
 // dockerVolumesRoot is where this box's Docker keeps named volumes: its root dir, which
 // can be moved, plus "volumes". A var so tests can change it.
 var dockerVolumesRoot = func(ctx context.Context) (string, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Moby()
 	if err != nil {
 		return "", err
 	}

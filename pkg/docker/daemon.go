@@ -3,11 +3,11 @@ package docker
 import (
 	"context"
 
-	"github.com/docker/docker/client"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 )
 
 func IsDaemonRunning() bool {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		return false
 	}
@@ -18,7 +18,7 @@ func IsDaemonRunning() bool {
 }
 
 func CurrentArchitecture() (string, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		return "", err
 	}

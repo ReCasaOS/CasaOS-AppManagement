@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,7 +39,7 @@ func TestARebuildAgainstTheDaemon(t *testing.T) {
 	write("version", "v1\n")
 	write("docker-compose.yml", "services:\n  web:\n    build: .\n")
 
-	backend, dockerClient, err := apiService()
+	backend, dockerClient, err := apiService(engine.Docker)
 	assert.NilError(t, err)
 	t.Cleanup(func() { _ = dockerClient.Close() })
 	t.Cleanup(func() {

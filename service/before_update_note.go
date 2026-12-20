@@ -241,7 +241,7 @@ func recoverInterrupted(ctx context.Context, n interruptedNote) error {
 		return err
 	}
 	defer end()
-	service, cli, err := applyDocker()
+	service, cli, err := applyDocker(EngineOf(n.App))
 	if err != nil {
 		return err
 	}

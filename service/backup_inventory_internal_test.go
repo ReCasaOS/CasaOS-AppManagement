@@ -35,6 +35,7 @@ func TestWhatIsNotAnAppsData(t *testing.T) {
 	}{
 		{"/var/run/docker.sock", "the Docker socket is a door, not data"},
 		{"/run/docker.sock", "the Docker socket is a door, not data"},
+		{"/run/podman/podman.sock", "the Podman socket is a door, not data"},
 		{"/etc/localtime", "the host's clock belongs to the host"},
 		{"/etc/timezone", "the host's clock belongs to the host"},
 		{"/dev/dri", "kernel interface, with no contents to copy"},

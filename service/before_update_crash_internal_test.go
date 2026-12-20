@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,7 +135,9 @@ func TestAPutBackCutOnACopyThatChangedTouchesNothing(t *testing.T) {
 func TestARecoveryWithoutDockerKeepsTheNote(t *testing.T) {
 	r := newCopyRig(t)
 	assert.NilError(t, writeInterruptedNote(interruptedNote{App: "web", Phase: notePhaseUpdate, ComposeFiles: []string{r.composeFile}}))
-	applyDocker = func() (api.Compose, client.APIClient, error) { return nil, nil, errors.New("docker is down") }
+	applyDocker = func(engine.Engine) (api.Compose, client.APIClient, error) {
+		return nil, nil, errors.New("docker is down")
+	}
 
 	RecoverInterruptedUpdates(context.Background())
 

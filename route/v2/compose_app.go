@@ -322,6 +322,19 @@ func conflictOrServerError(ctx echo.Context, err error) error {
 	return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
 }
 
+// installRefused is conflictOrServerError for an install, which may be refused its engine.
+func installRefused(ctx echo.Context, err error) error {
+	message := err.Error()
+	switch {
+	case errors.Is(err, service.ErrOtherEngine):
+		return ctx.JSON(http.StatusConflict, codegen.ResponseConflict{Message: &message})
+	case errors.Is(err, service.ErrPodmanMissing), errors.Is(err, service.ErrNotOnPodman), errors.Is(err, service.ErrUnknownEngine):
+		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
+	}
+
+	return conflictOrServerError(ctx, err)
+}
+
 // installedComposeApp resolves id to an installed app, or writes the error response and returns nil.
 func installedComposeApp(ctx echo.Context, id codegen.ComposeAppID) (*service.ComposeApp, error) {
 	if id == "" {
@@ -469,6 +482,11 @@ func (a *AppManagement) InstallComposeApp(ctx echo.Context, params codegen.Insta
 		}
 	}
 
+	kind := string(lo.FromPtr(params.Engine))
+	if _, err := service.EngineForInstall(ctx.Request().Context(), composeApp, kind); err != nil {
+		return installRefused(ctx, err)
+	}
+
 	if params.DryRun != nil && *params.DryRun {
 		return ctx.JSON(http.StatusOK, codegen.ComposeAppInstallOK{
 			Message: lo.ToPtr("only validation has been done because `dry_run` is specified - skipping compose app installation"),
@@ -483,7 +501,7 @@ func (a *AppManagement) InstallComposeApp(ctx echo.Context, params codegen.Insta
 	// attach context key/value pairs from upstream
 	backgroundCtx := common.WithProperties(context.Background(), PropertiesFromQueryParams(ctx))
 
-	if err := service.MyService.Compose().Install(backgroundCtx, composeApp, env); err != nil {
+	if err := service.MyService.Compose().Install(backgroundCtx, composeApp, env, kind); err != nil {
 		logger.Error("failed to start compose app installation", zap.Error(err))
 
 		message := err.Error()
@@ -491,7 +509,7 @@ func (a *AppManagement) InstallComposeApp(ctx echo.Context, params codegen.Insta
 			return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 		}
 
-		return conflictOrServerError(ctx, err)
+		return installRefused(ctx, err)
 	}
 
 	return ctx.JSON(http.StatusOK, codegen.ComposeAppInstallOK{

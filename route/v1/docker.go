@@ -10,6 +10,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/model"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	v2 "github.com/ReCasaOS/CasaOS-AppManagement/route/v2"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	v1 "github.com/ReCasaOS/CasaOS-AppManagement/service/v1"
@@ -157,6 +158,15 @@ func UpdateSetting(ctx echo.Context) error {
 
 	if err := m.ValidateCustomLabels(); err != nil {
 		return ctx.JSON(http.StatusBadRequest, modelCommon.Result{Success: common_err.INVALID_PARAMS, Message: err.Error()})
+	}
+
+	// the new container would be Docker's
+	on, err := engine.FindContainer(ctx.Request().Context(), id)
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, modelCommon.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
+	}
+	if on != engine.Docker {
+		return ctx.JSON(http.StatusBadRequest, modelCommon.Result{Success: common_err.INVALID_PARAMS, Message: service.ErrNotOnPodman.Error()})
 	}
 
 	if err := service.MyService.Docker().StopContainer(id); err != nil {
@@ -318,6 +328,11 @@ func AppUsageList(ctx echo.Context) error {
 }
 
 func uninstall(ctx context.Context, container *types.ContainerJSON, isDelete bool) error {
+	// asked before the container is gone
+	on, err := engine.FindContainer(ctx, container.ID)
+	if err != nil {
+		return err
+	}
 	// step：停止容器
 	if err := func() error {
 		go service.PublishEventWrapper(ctx, common.EventTypeContainerStopBegin, nil)
@@ -360,7 +375,7 @@ func uninstall(ctx context.Context, container *types.ContainerJSON, isDelete boo
 
 		defer service.PublishEventWrapper(ctx, common.EventTypeImageRemoveEnd, nil)
 
-		if err := service.MyService.Docker().RemoveImage(container.Config.Image); err != nil {
+		if err := service.MyService.Docker().RemoveImage(on, container.Config.Image); err != nil {
 			logger.Error("error when trying to remove docker image", zap.Error(err), zap.String("image", container.Config.Image))
 
 			go service.PublishEventWrapper(ctx, common.EventTypeImageRemoveError, map[string]string{

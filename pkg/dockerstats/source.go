@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/docker/docker/api/types/container"
-	client2 "github.com/docker/docker/client"
 )
 
 // Sampling cost: NOT MEASURED YET (docs/stats-sampling-cost.md). Strategy A, bounded
@@ -46,7 +46,7 @@ type dockerAPI interface {
 	Close() error
 }
 
-// DockerSource reads through one client shared for the life of the process.
+// DockerSource reads the containers of every engine through one client shared for the life of the process.
 type DockerSource struct {
 	api  dockerAPI
 	once sync.Once
@@ -54,7 +54,7 @@ type DockerSource struct {
 }
 
 func NewDockerSource() (*DockerSource, error) {
-	c, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	c, err := engine.NewEvery()
 	if err != nil {
 		return nil, err
 	}

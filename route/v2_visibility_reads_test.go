@@ -18,6 +18,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/dockerstats"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/logstore"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	"github.com/ReCasaOS/CasaOS-Common/pkg/stats"
@@ -64,7 +65,7 @@ func (d readsDocker) SampleContainerStats(context.Context, []string) map[string]
 }
 
 // VolumeMountpoints places no volume: the plan of an update says the copy's room cannot be told.
-func (d readsDocker) VolumeMountpoints(context.Context, []string) map[string]string {
+func (d readsDocker) VolumeMountpoints(context.Context, string, []string) map[string]string {
 	return map[string]string{}
 }
 
@@ -84,7 +85,9 @@ func (d readsDocker) CheckContainerHealth(id string) (bool, error) {
 	return true, nil
 }
 
-func (d readsDocker) VolumeUsage(context.Context) map[string]docker.VolumeSpace { return nil }
+func (d readsDocker) VolumeUsage(context.Context, engine.Engine) map[string]docker.VolumeSpace {
+	return nil
+}
 
 func (d readsDocker) DescribeContainer(_ context.Context, id string) (*types.ContainerJSON, error) {
 	if inspected, ok := d.inspected[id]; ok {

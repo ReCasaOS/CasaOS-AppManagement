@@ -671,7 +671,7 @@ func TestANamedVolumeIsCopiedAndPutBack(t *testing.T) {
 	asked := []string{}
 	was := beforeUpdateVolumeMountpoints
 	t.Cleanup(func() { beforeUpdateVolumeMountpoints = was })
-	beforeUpdateVolumeMountpoints = func(_ context.Context, names []string) map[string]string {
+	beforeUpdateVolumeMountpoints = func(_ context.Context, _ string, names []string) map[string]string {
 		asked = append(asked, names...)
 		return map[string]string{"web_db": data}
 	}
@@ -682,7 +682,7 @@ func TestANamedVolumeIsCopiedAndPutBack(t *testing.T) {
 	assert.Equal(t, r.read(t, filepath.Join(data, "db")), "v1")
 
 	// a volume Docker cannot place: no copy, and the app is never stopped for one
-	beforeUpdateVolumeMountpoints = func(context.Context, []string) map[string]string { return map[string]string{} }
+	beforeUpdateVolumeMountpoints = func(context.Context, string, []string) map[string]string { return map[string]string{} }
 	r.compose.stops = 0
 	err = r.app.pullAndApply(context.Background(), []byte(r.newCompose), nil, true, copyIfRoom)
 	assert.ErrorContains(t, err, "Docker cannot say where the volume")

@@ -111,15 +111,16 @@ func reapplyGlobals(properties map[string]string) {
 			logger.Error("failed to list the apps to give the global variables to", zap.Error(err))
 			return
 		}
-		compose, dockerClient, err := service.ApiService()
-		if err != nil {
-			logger.Error("failed to get the compose service", zap.Error(err))
-			return
-		}
-		defer dockerClient.Close()
 
 		for name, app := range apps {
-			if err := app.ReapplyGlobals(backgroundCtx, compose); err != nil {
+			compose, dockerClient, err := service.ApiService(service.EngineOf(name))
+			if err != nil {
+				logger.Error("failed to get the compose service", zap.Error(err), zap.String("name", name))
+				continue
+			}
+			err = app.ReapplyGlobals(backgroundCtx, compose)
+			dockerClient.Close()
+			if err != nil {
 				logger.Error("failed to give an app the global variables", zap.Error(err), zap.String("name", name))
 			}
 		}

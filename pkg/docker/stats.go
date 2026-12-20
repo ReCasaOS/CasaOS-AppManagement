@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
@@ -102,4 +103,31 @@ func SampleContainerStats(ctx context.Context, cli *client.Client, id string) (*
 	}
 
 	return &stats, nil
+}
+
+// SampleTwice is SampleContainerStats for Podman, whose stream writes a frame every five seconds:
+// two readings a second apart, the first one being what the second is compared with.
+func SampleTwice(ctx context.Context, cli *client.Client, id string) (*container.StatsResponse, error) {
+	var readings [2]container.StatsResponse
+	for i := range readings {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+		response, err := cli.ContainerStatsOneShot(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		err = json.NewDecoder(response.Body).Decode(&readings[i])
+		response.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	readings[1].PreCPUStats = readings[0].CPUStats
+
+	return &readings[1], nil
 }

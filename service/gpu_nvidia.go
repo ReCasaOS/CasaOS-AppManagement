@@ -8,10 +8,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
-	client2 "github.com/docker/docker/client"
 	"go.uber.org/zap"
 )
 
@@ -38,7 +38,7 @@ var nvidiaProbes = func() gpu.Probes {
 			return err
 		},
 		Docker: func(ctx context.Context) (runtimes, devices []string, err error) {
-			cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+			cli, err := engine.Docker.Client()
 			if err != nil {
 				return nil, nil, err
 			}

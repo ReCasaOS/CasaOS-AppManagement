@@ -12,6 +12,9 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
+	"github.com/docker/compose/v5/pkg/api"
+	"github.com/moby/moby/client"
 	"gotest.tools/v3/assert"
 )
 
@@ -34,7 +37,7 @@ func checkRig(t *testing.T, answer func(current, candidate string) (imageCompari
 		forgetUpdateCheck("web")
 	})
 	registryDigestOf = func(string) (string, error) { return newDigest, nil }
-	pullForCheck = func(_ context.Context, ref string) error {
+	pullForCheck = func(_ context.Context, _ engine.Engine, ref string) error {
 		assert.Assert(t, strings.Contains(ref, "@"), "a pull by tag moves the tag: %s", ref)
 		r.daemon.tags[ref] = "sha256:new"
 		return nil
@@ -75,6 +78,27 @@ func TestUpdateCheckSaysWhatIsFixedAndTouchesNothing(t *testing.T) {
 	left, err := filepath.Glob(filepath.Join(filepath.Dir(r.composeFile), ".update-check-*"))
 	assert.NilError(t, err)
 	assert.Equal(t, len(left), 0)
+}
+
+// Looked for on the other engine, the app's images would not be found, or be another app's.
+func TestUpdateCheckUsesTheEngineOfTheApp(t *testing.T) {
+	r := checkRig(t, parted([]string{"CVE-1"}, nil))
+	was, daemon, pull := PodmanAppsPath, applyDocker, pullForCheck
+	PodmanAppsPath = filepath.Join(t.TempDir(), "podman-apps.json")
+	t.Cleanup(func() { PodmanAppsPath, applyDocker = was, daemon })
+	assert.NilError(t, PodmanApps.Set("web", true))
+	asked := []engine.Engine{}
+	applyDocker = func(on engine.Engine) (api.Compose, client.APIClient, error) {
+		asked = append(asked, on)
+		return daemon(on)
+	}
+	pullForCheck = func(ctx context.Context, on engine.Engine, ref string) error {
+		asked = append(asked, on)
+		return pull(ctx, on, ref)
+	}
+
+	assert.Equal(t, r.app.lookAtUpdate(context.Background(), []byte(gatedNext), nil).view.State, updateCheckDone)
+	assert.DeepEqual(t, asked, []engine.Engine{engine.Podman, engine.Podman})
 }
 
 func TestUpdateCheckRemovesAnImageThatFixesNothing(t *testing.T) {
@@ -158,7 +182,7 @@ func TestUpdateCheckNeverGuesses(t *testing.T) {
 
 func TestUpdateCheckFailsWhenTheImageCannotBeDownloaded(t *testing.T) {
 	r := checkRig(t, parted(nil, nil))
-	pullForCheck = func(context.Context, string) error { return errors.New("no space left on device") }
+	pullForCheck = func(context.Context, engine.Engine, string) error { return errors.New("no space left on device") }
 
 	check := r.app.lookAtUpdate(context.Background(), []byte(gatedNext), nil)
 	assert.Equal(t, check.view.State, updateCheckFailed)

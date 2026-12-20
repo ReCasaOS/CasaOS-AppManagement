@@ -16,6 +16,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
 	"github.com/ReCasaOS/CasaOS-AppManagement/route"
 	v1 "github.com/ReCasaOS/CasaOS-AppManagement/route/v1"
@@ -24,7 +25,6 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/utils/file"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/coreos/go-systemd/daemon"
-	client2 "github.com/docker/docker/client"
 	"github.com/robfig/cron/v3"
 	"go.uber.org/zap"
 
@@ -256,7 +256,9 @@ func main() {
 		// An app's container that crashes, turns unhealthy or keeps restarting, told on
 		// the message bus for the core's alerts. Docker's own events rather than a tick:
 		// a crash is news the moment it happens.
-		go service.WatchDocker(ctx)
+		go service.WatchDocker(ctx, engine.Docker)
+		go service.WatchDocker(ctx, engine.Podman)
+		go service.StartPodmanAppsAfterBoot(ctx)
 
 		crontab.Start()
 		defer crontab.Stop()
@@ -285,7 +287,7 @@ func main() {
 
 	// Every app container's lines and events, kept on /DATA. The store opens in the
 	// background: /DATA may not be mounted yet.
-	dockerClient, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	dockerClient, err := engine.NewEvery()
 	if err == nil {
 		err = service.StartLogs(ctx, dockerClient)
 	}
