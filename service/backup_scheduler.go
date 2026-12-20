@@ -174,7 +174,7 @@ func RunDueBackups(ctx context.Context, now time.Time, runner backupRunner) {
 
 		// Stopped for the copy of another app, which can take hours: waiting for it would hold up
 		// every backup behind this one. Its slot stays unrun for the next tick.
-		if schedule.HoldStill && StoppedForCopyOf(schedule.App) != "" {
+		if StoppedForCopyOf(schedule.App) != "" {
 			listed()
 			pass.drop(done)
 			continue

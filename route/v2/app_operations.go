@@ -23,7 +23,8 @@ func (a *AppManagement) AppOperations(ctx echo.Context) error {
 			app = "sync"
 		}
 		out := codegen.AppOperation{App: app, Kind: operation.Kind}
-		if copied := stoppedForCopyOf(operation.App); copied != "" && visible(copied) {
+		// read after the list: only a linked hold has a copy to name, whatever came since
+		if copied := stoppedForCopyOf(operation.App); operation.Kind == "linked-backup" && copied != "" && visible(copied) {
 			out.CopyOf = &copied
 		}
 		operations = append(operations, out)

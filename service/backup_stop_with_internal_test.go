@@ -488,3 +488,18 @@ func TestATickLeavesAnAppStoppedForAnothersCopyForLater(t *testing.T) {
 	RunDueBackups(context.Background(), at(10, 7, 1), runner)
 	assert.Equal(t, len(runner.ran), 2, "the next tick finds the slot unrun")
 }
+
+// An app backed up live, or about to be backed up by the tick, is marked, not held: stopping it
+// would make its own backup wait for the whole of another's copy.
+func TestAMarkedAppIsNotStoppedWithAnother(t *testing.T) {
+	done := markInProgress("freshrss", "backup")
+	defer done()
+
+	_, err := beginLinked("freshrss", "redis")
+	assertBusy(t, err)
+	done()
+
+	end, err := beginLinked("freshrss", "redis")
+	assert.NilError(t, err)
+	end()
+}

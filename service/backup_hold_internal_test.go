@@ -156,9 +156,26 @@ func TestEveryContainerIsStartedEvenAfterOneFails(t *testing.T) {
 		t.Fatalf("the others still came back: %v", docker.started)
 	}
 
+	// only what is still off: a startup must not start c1 if the owner stops it meanwhile
 	held, err := readHeld()
-	if err != nil || len(held) != 1 {
-		t.Fatalf("the note stays for the next startup: %v %v", held, err)
+	if err != nil || strings.Join(held["demo"].Containers, ",") != "c2" {
+		t.Fatalf("the note keeps c2 alone for the next startup: %v %v", held, err)
+	}
+
+	// a later hold of the same app does not drop it, and a start that works does
+	docker.failStart = nil
+	release, err = holdApp(context.Background(), docker, "demo", lists([2]string{"c1", "running"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := readHeld(); strings.Join(held["demo"].Containers, ",") != "c2,c1" {
+		t.Fatalf("c2 is still owed: %v", held)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := readHeld(); strings.Join(held["demo"].Containers, ",") != "c2" {
+		t.Fatalf("this hold did not start c2, so it is still owed: %v", held)
 	}
 }
 

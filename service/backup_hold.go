@@ -40,6 +40,8 @@ type heldApp struct {
 	docker  containerStopStarter
 	app     string
 	stopped []string
+	// noted is what the note holds for this hold: what was running, stopped or not yet
+	noted []string
 }
 
 // runningContainerIDs is every container of the app that is up, in a stable order.
@@ -76,9 +78,8 @@ func runningContainerIDs(containerLists map[string][]codegen.ContainerSummary) [
 // has already put some containers down that must come back up. Returning nil on
 // the error path is how half an app stays stopped.
 func holdApp(ctx context.Context, docker containerStopStarter, app string, containerLists map[string][]codegen.ContainerSummary) (release func() error, err error) {
-	held := &heldApp{docker: docker, app: app}
-
 	running := runningContainerIDs(containerLists)
+	held := &heldApp{docker: docker, app: app, noted: running}
 
 	// Written down BEFORE the first stop. A process killed between the two is
 	// exactly what this note exists for, and one written afterwards would not be
@@ -127,17 +128,22 @@ func (h *heldApp) release() error {
 	}
 	h.stopped = nil
 
-	failures := []error{}
+	failures, off := []error{}, []string{}
 	for _, id := range failed {
 		if err := h.docker.StartContainer(id); err != nil {
 			failures = append(failures, fmt.Errorf("container %s did not start again: %w", id, err))
+			off = append(off, id)
 		}
 	}
 
-	// The note stays when a container is still off: the next startup tries again.
-	if len(failures) > 0 {
-		return errors.Join(failures...)
+	// What is still off stays in the note: the next startup tries again. What this hold never
+	// reached was never stopped. A note that cannot be updated is said, but does not make the
+	// app any less back.
+	done := slices.DeleteFunc(h.noted, func(id string) bool { return slices.Contains(off, id) })
+	h.noted = nil
+	if err := forgetHeld(h.app, done); err != nil {
+		logger.Error("could not update the hold note", zap.Error(err), zap.String("app", h.app))
 	}
 
-	return forgetHeld(h.app)
+	return errors.Join(failures...)
 }

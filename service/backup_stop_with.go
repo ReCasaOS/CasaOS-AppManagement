@@ -372,16 +372,35 @@ func containersReady(containerLists map[string][]codegen.ContainerSummary, ids [
 	return found == len(ids), checked
 }
 
-// beginLinked claims app for as long as it is stopped for the copy of main.
+// beginLinked claims app for as long as it is stopped for the copy of main. Unlike Begin it
+// refuses an app that is only marked too: a backup copying it live, or one the scheduler is
+// about to run, which would otherwise wait for the whole of another's copy.
 func beginLinked(app, main string) (end func(), err error) {
-	end, err = Begin(app, linkedBackupKind)
-	if err == nil {
-		appOperations.Lock()
-		defer appOperations.Unlock()
-		appOperations.linkedTo[app] = main
-	}
+	appOperations.Lock()
+	defer appOperations.Unlock()
 
-	return end, err
+	if kinds := appOperations.marked[app]; len(kinds) > 0 {
+		return nil, ErrAppBusy{App: app, Running: kinds[0]}
+	}
+	if running, ok := appOperations.running[app]; ok {
+		return nil, ErrAppBusy{App: app, Running: running}
+	}
+	if appOperations.cleaning {
+		return nil, ErrAppBusy{App: app, Running: "cleanup"}
+	}
+	appOperations.running[app] = linkedBackupKind
+	appOperations.linkedTo[app] = main
+
+	var once sync.Once
+
+	return func() {
+		once.Do(func() {
+			appOperations.Lock()
+			defer appOperations.Unlock()
+			delete(appOperations.running, app)
+			delete(appOperations.linkedTo, app)
+		})
+	}, nil
 }
 
 // StoppedForCopyOf is the app whose copy keeps app stopped, "" when none does.
