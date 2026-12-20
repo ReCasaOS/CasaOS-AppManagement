@@ -146,7 +146,7 @@ func CreateGitApp(ctx context.Context, registration GitAppRegistration) (*GitApp
 	if err != nil {
 		return nil, err
 	}
-	if _, taken := projects[name]; taken || pathExists(gitAppFile(name, ".json")) {
+	if _, taken := projects[name]; taken || PodmanApps.Has(name) || pathExists(gitAppFile(name, ".json")) {
 		return nil, ErrGitAppNameTaken
 	}
 

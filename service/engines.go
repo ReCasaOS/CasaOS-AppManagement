@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
@@ -51,6 +50,9 @@ func EngineOf(app string) engine.Engine {
 
 func (a *ComposeApp) engine() engine.Engine { return EngineOf(a.Name) }
 
+// podmanListTimeout is a variable so a test does not wait.
+var podmanListTimeout = engine.ListTimeout
+
 // listOfStacks is stacksOf, given so that a test needs no engine.
 type listOfStacks func(ctx context.Context, e engine.Engine) ([]api.Stack, error)
 
@@ -66,7 +68,9 @@ func withPodmanStacks(ctx context.Context, docker []api.Stack, here bool, list l
 	var podman []api.Stack
 	err := ErrPodmanMissing
 	if here {
+		ctx, cancel := context.WithTimeout(ctx, podmanListTimeout)
 		podman, err = list(ctx, engine.Podman)
+		cancel()
 	}
 	if err != nil {
 		logger.Error("Podman's apps cannot be listed, they are read from their files", zap.Error(err))
@@ -133,19 +137,13 @@ func settlePodmanApp(app string, on bool) {
 	}
 }
 
-// installEngineMu keeps two installs of one name from each finding the other engine free.
-var installEngineMu sync.Mutex
-
-// ChooseEngine settles the engine an app is installed on, before anything of it is written. Asked
-// for none, an app keeps the one it has. An app whose containers are on one engine is not installed
-// on the other: the first ones would go on running, under nobody.
-func ChooseEngine(ctx context.Context, app *ComposeApp, kind string) error {
-	installEngineMu.Lock()
-	defer installEngineMu.Unlock()
-
+// EngineForInstall is the engine an app is to be installed on. Asked for none, an app keeps the one
+// it has. An app whose containers are on one engine is not installed on the other: the first ones
+// would go on running, under nobody.
+func EngineForInstall(ctx context.Context, app *ComposeApp, kind string) (engine.Engine, error) {
 	stacks, err := ListComposeStacks(ctx)
 	if err != nil {
-		return err
+		return engine.Docker, err
 	}
 	installed := slices.ContainsFunc(stacks, func(s api.Stack) bool { return s.ID == app.Name })
 
@@ -160,26 +158,29 @@ func ChooseEngine(ctx context.Context, app *ComposeApp, kind string) error {
 	case engine.KindPodman:
 		wanted = engine.Podman
 	default:
-		return fmt.Errorf("%w: `%s`", ErrUnknownEngine, kind)
+		return engine.Docker, fmt.Errorf("%w: `%s`", ErrUnknownEngine, kind)
 	}
 
 	if wanted == engine.Podman {
 		if err := podmanAnswers(ctx); err != nil {
-			return fmt.Errorf("%w: %w", ErrPodmanMissing, err)
+			return engine.Docker, fmt.Errorf("%w: %w", ErrPodmanMissing, err)
+		}
+		if pathExists(gitAppFile(app.Name, ".json")) {
+			return engine.Docker, fmt.Errorf("`%s` is built from a repository: %w", app.Name, ErrNotOnPodman)
 		}
 		for _, name := range sortedServiceNames(app.Services) {
 			// compose would have Podman build it
 			if s := app.Services[name]; s.Build != nil && s.Image == "" {
-				return fmt.Errorf("service `%s` is built on the box: %w", name, ErrNotOnPodman)
+				return engine.Docker, fmt.Errorf("service `%s` is built on the box: %w", name, ErrNotOnPodman)
 			}
 		}
 	}
 
 	if installed && app.engine() != wanted {
-		return ErrOtherEngine
+		return engine.Docker, ErrOtherEngine
 	}
 
-	return PodmanApps.Set(app.Name, wanted == engine.Podman)
+	return wanted, nil
 }
 
 // podmanAnswers is a variable so tests need no Podman.
@@ -192,6 +193,8 @@ var podmanAnswers = func(ctx context.Context) error {
 		return err
 	}
 	defer cli.Close()
+	ctx, cancel := context.WithTimeout(ctx, engine.ListTimeout)
+	defer cancel()
 	_, err = cli.Ping(ctx)
 
 	return err

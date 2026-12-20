@@ -1465,6 +1465,13 @@ func uninstallDownOptions(deleteConfigFolder bool) api.DownOptions {
 }
 
 func (a *ComposeApp) Uninstall(ctx context.Context, deleteConfigFolder bool) error {
+	if a.engine() == engine.Podman && engine.PodmanRemoved() {
+		// its containers went with Podman: what is left is files
+		a.removeUninstalledFolders(ctx, deleteConfigFolder)
+
+		return forgetBackupSchedules(a.Name)
+	}
+
 	service, dockerClient, err := apiService(a.engine())
 	if err != nil {
 		return err

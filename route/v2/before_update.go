@@ -9,6 +9,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	"github.com/labstack/echo/v4"
 	"github.com/samber/lo"
@@ -98,7 +99,7 @@ func (a *AppManagement) DeleteBeforeUpdate(ctx echo.Context, app codegen.Visibil
 }
 
 func updateWithoutCopyOK(ctx echo.Context, app string) error {
-	return ctx.JSON(http.StatusOK, codegen.UpdateWithoutCopyOK{Data: &codegen.UpdateWithoutCopy{On: service.UpdateWithoutCopy.Has(app)}})
+	return ctx.JSON(http.StatusOK, codegen.UpdateWithoutCopyOK{Data: &codegen.UpdateWithoutCopy{On: service.UpdateWithoutCopy.Has(app) || service.EngineOf(app) == engine.Podman}})
 }
 
 // GetUpdateWithoutCopy tells whether the app's updates take no copy of its data.

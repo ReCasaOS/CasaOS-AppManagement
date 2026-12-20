@@ -50,7 +50,7 @@ var (
 type DockerService interface {
 	// image
 	PullLatestImage(ctx context.Context, imageName string) (bool, error)
-	RemoveImage(name string) error
+	RemoveImage(e engine.Engine, name string) error
 
 	// container
 	CheckContainerHealth(id string) (bool, error)

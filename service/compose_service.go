@@ -51,8 +51,8 @@ func (s *ComposeService) IsInstalling(appName string) bool {
 }
 
 // Install writes the app's compose file, and env as its .env beside it when there is one (see
-// NewComposeAppWithEnv), then installs it.
-func (s *ComposeService) Install(ctx context.Context, composeApp *ComposeApp, env []byte) error {
+// NewComposeAppWithEnv), then installs it on the engine asked for, see EngineForInstall.
+func (s *ComposeService) Install(ctx context.Context, composeApp *ComposeApp, env []byte, kind string) error {
 	end, err := Begin(composeApp.Name, "install")
 	if err != nil {
 		return err
@@ -64,6 +64,15 @@ func (s *ComposeService) Install(ctx context.Context, composeApp *ComposeApp, en
 			end()
 		}
 	}()
+
+	// once the app is held, so that two installs of one name cannot change each other's engine
+	on, err := EngineForInstall(ctx, composeApp, kind)
+	if err != nil {
+		return err
+	}
+	if err := PodmanApps.Set(composeApp.Name, on == engine.Podman); err != nil {
+		return err
+	}
 
 	// set store_app_id (by convention is the same as app name at install time if it does not exist)
 	_, isStoreApp := composeApp.SetStoreAppID(composeApp.Name)

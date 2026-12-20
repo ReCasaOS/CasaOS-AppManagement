@@ -97,8 +97,8 @@ func (ds *dockerService) PullLatestImage(ctx context.Context, imageName string) 
 }
 
 // 删除镜像
-func (ds *dockerService) RemoveImage(name string) error {
-	cli, err := engine.Docker.Client()
+func (ds *dockerService) RemoveImage(e engine.Engine, name string) error {
+	cli, err := e.Client()
 	if err != nil {
 		return err
 	}

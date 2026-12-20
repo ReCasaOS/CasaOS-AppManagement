@@ -415,6 +415,11 @@ func (w *dockerWatch) follow(ctx context.Context) error {
 		if health, err = w.engine.ByHealth(ctx); err != nil {
 			return err
 		}
+		all, err := cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("label", api.ProjectLabel))})
+		if err != nil {
+			return err
+		}
+		recallPodmanStopped(ctx, all, w.engine.StoppedByPerson)
 	}
 	running, apps := map[string]bool{}, map[string]string{}
 	for _, c := range list {

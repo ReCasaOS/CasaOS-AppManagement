@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,10 @@ const (
 
 	dockerSocket = "/var/run/docker.sock"
 	probeTimeout = 3 * time.Second
+
+	// ListTimeout is how long Podman has to list what it runs. One that takes the question and never
+	// answers must not hold Docker's apps.
+	ListTimeout = 5 * time.Second
 )
 
 // podmanSocket is a variable so tests can put another one there.
@@ -66,6 +71,13 @@ func PodmanHere() bool {
 	return err != nil || !os.SameFile(podman, docker)
 }
 
+// PodmanRemoved says Podman is not installed any more, rather than stopped: nothing can run on it.
+func PodmanRemoved() bool {
+	_, err := exec.LookPath("podman")
+
+	return err != nil && !PodmanHere()
+}
+
 // All is the engines of the box, Docker first.
 func All() []Engine {
 	if PodmanHere() {
@@ -78,7 +90,12 @@ func All() []Engine {
 // OfContainer is the engine that has the container: Docker unless only Podman knows it. For an id,
 // which no two engines share; a name can be in both, and Docker's wins.
 func OfContainer(ctx context.Context, id string) Engine {
-	if !PodmanHere() || Docker.hasContainer(ctx, id) || !Podman.hasContainer(ctx, id) {
+	if !PodmanHere() || Docker.hasContainer(ctx, id) {
+		return Docker
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	if !Podman.hasContainer(ctx, id) {
 		return Docker
 	}
 
@@ -87,6 +104,8 @@ func OfContainer(ctx context.Context, id string) Engine {
 
 // Health is what the last health check of the container found, "" when there is none.
 func (e Engine) Health(ctx context.Context, id string) string {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
 	cli, err := e.Client()
 	if err != nil {
 		return ""
@@ -103,6 +122,8 @@ func (e Engine) Health(ctx context.Context, id string) string {
 // ByHealth is the ids of the running containers and their health, which Podman leaves out of the
 // status line Docker writes it in.
 func (e Engine) ByHealth(ctx context.Context) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, ListTimeout)
+	defer cancel()
 	cli, err := e.Client()
 	if err != nil {
 		return nil, err
@@ -125,6 +146,8 @@ func (e Engine) ByHealth(ctx context.Context) (map[string]string, error) {
 // StoppedByPerson says whether somebody stopped the container, which only Podman's own API tells.
 // One that is gone was removed: somebody's doing as well.
 func (e Engine) StoppedByPerson(ctx context.Context, id string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
 	cli, err := e.Client()
 	if err != nil {
 		return false, err

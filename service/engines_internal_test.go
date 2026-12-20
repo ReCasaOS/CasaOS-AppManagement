@@ -92,27 +92,63 @@ func TestTheEngineOfAnInstall(t *testing.T) {
 	podmanAnswers = func(context.Context) error { return nil }
 	ctx := context.Background()
 	app := func(name string) *ComposeApp { return &ComposeApp{Name: name} }
+	is := func(want engine.Engine, a *ComposeApp, kind string) {
+		t.Helper()
+		got, err := EngineForInstall(ctx, a, kind)
+		assert.NilError(t, err)
+		assert.Equal(t, got, want)
+	}
+	refused := func(want error, a *ComposeApp, kind string) {
+		t.Helper()
+		_, err := EngineForInstall(ctx, a, kind)
+		assert.ErrorIs(t, err, want)
+	}
 
-	assert.NilError(t, ChooseEngine(ctx, app("new"), ""))
-	assert.Equal(t, EngineOf("new"), engine.Docker)
-	assert.NilError(t, ChooseEngine(ctx, app("new"), "podman"))
-	assert.Equal(t, EngineOf("new"), engine.Podman)
+	is(engine.Docker, app("new"), "")
+	is(engine.Podman, app("new"), "podman")
+	is(engine.Podman, app("on-podman"), "")
+	refused(ErrOtherEngine, app("on-podman"), "docker")
+	refused(ErrOtherEngine, app("on-docker"), "podman")
+	refused(ErrUnknownEngine, app("new"), "lxc")
 	// an install that left nothing: the next one starts from Docker again
-	assert.NilError(t, ChooseEngine(ctx, app("new"), ""))
-	assert.Equal(t, EngineOf("new"), engine.Docker)
+	assert.NilError(t, PodmanApps.Set("new", true))
+	is(engine.Docker, app("new"), "")
 
-	assert.NilError(t, ChooseEngine(ctx, app("on-podman"), ""))
-	assert.Equal(t, EngineOf("on-podman"), engine.Podman)
-	assert.ErrorIs(t, ChooseEngine(ctx, app("on-podman"), "docker"), ErrOtherEngine)
-	assert.ErrorIs(t, ChooseEngine(ctx, app("on-docker"), "podman"), ErrOtherEngine)
-	assert.ErrorIs(t, ChooseEngine(ctx, app("new"), "lxc"), ErrUnknownEngine)
-
-	built := &ComposeApp{Name: "built", Services: types.Services{"web": {Name: "web", Build: &types.BuildConfig{Context: "."}}}}
-	assert.ErrorIs(t, ChooseEngine(ctx, built, "podman"), ErrNotOnPodman)
+	refused(ErrNotOnPodman, &ComposeApp{Name: "built", Services: types.Services{"web": {Name: "web", Build: &types.BuildConfig{Context: "."}}}}, "podman")
 
 	podmanAnswers = func(context.Context) error { return errors.New("down") }
-	assert.ErrorIs(t, ChooseEngine(ctx, app("new"), "podman"), ErrPodmanMissing)
-	assert.Equal(t, EngineOf("new"), engine.Docker)
+	refused(ErrPodmanMissing, app("new"), "podman")
+}
+
+// A Podman that takes the question and never answers holds nobody for long.
+func TestAMutePodmanDoesNotHoldDockersApps(t *testing.T) {
+	podmanFiles(t)
+	was := podmanListTimeout
+	t.Cleanup(func() { podmanListTimeout = was })
+	podmanListTimeout = 10 * time.Millisecond
+
+	got := withPodmanStacks(context.Background(), stacksNamed("docker"), true,
+		func(ctx context.Context, _ engine.Engine) ([]api.Stack, error) { <-ctx.Done(); return nil, ctx.Err() })
+
+	assert.DeepEqual(t, namesOf(got), []string{"docker"})
+}
+
+func TestWhatAPersonStoppedIsRecalled(t *testing.T) {
+	podmanFiles(t)
+	for _, id := range []string{"started-since", "removed", "before-the-boot"} {
+		rememberPodmanStopped(id, true)
+	}
+	is := func(id string, state container.ContainerState) container.Summary {
+		return container.Summary{ID: id, State: state}
+	}
+
+	recallPodmanStopped(context.Background(), []container.Summary{
+		is("started-since", "running"), is("before-the-boot", "exited"), is("unseen", "exited"), is("crashed", "exited"),
+	}, func(_ context.Context, id string) (bool, error) { return id == "unseen", nil })
+
+	got := podmanStopped.List()
+	slices.Sort(got)
+	assert.DeepEqual(t, got, []string{"before-the-boot", "unseen"})
 }
 
 // What a virtual machine's Podman 5.7 sent, read as Docker's events.
@@ -122,7 +158,7 @@ func TestPodmansEventsReadAsDockers(t *testing.T) {
 	w := newDockerWatch()
 	health, stopped := "", false
 	see := func(action, exitCode string) (out []string) {
-		for _, a := range w.podmanActions("web", action, exitCode, podmanAsk{func() string { return health }, func() bool { return stopped }}) {
+		for _, a := range w.podmanActions("web", action, podmanAsk{func() string { return health }, func() bool { return stopped }}) {
 			for _, p := range w.observe(containerEvent{at: at(), app: "app", container: "web", action: a, exitCode: exitCode}, false) {
 				out = append(out, p.eventType.Name)
 			}
@@ -151,6 +187,18 @@ func TestPodmansEventsReadAsDockers(t *testing.T) {
 	health = "healthy"
 	nothing(see("health_status", ""))
 	assert.Assert(t, !w.containers["web"].unhealthy)
+	// stopped and started by a person, again and again: no loop, whatever the exit code
+	stopped = true
+	for range restartsForALoop + 1 {
+		nothing(see("die", "0"))
+		nothing(see("start", ""))
+	}
+	stopped = false
+	// a quiet container the watch forgot says nothing at its next check
+	delete(w.containers, "web")
+	nothing(see("health_status", ""))
+	assert.Equal(t, len(w.containers), 0)
+	nothing(see("start", ""))
 	// a crash loop: `restart` after each die; the first start of all counts too
 	for i := 1; i <= restartsForALoop; i++ {
 		assert.DeepEqual(t, see("die", "3"), []string{common.EventTypeAppContainerDied.Name})
@@ -213,12 +261,10 @@ func TestPodmansAppsStartOnceAfterABoot(t *testing.T) {
 
 		return f.started
 	}
-	rememberPodmanStopped("stopped", true)
-	rememberPodmanStopped("always-stopped", true)
 
-	// the first time, nothing was written of what a person stopped
+	// the first time, nothing says why a container is stopped: it stays so
 	boot("one")
-	assert.Equal(t, len(run(&fakePodman{policies: policies()})), 0)
+	assert.Equal(t, len(run(&fakePodman{policies: map[string]container.RestartPolicyMode{"stopped": "unless-stopped", "always-stopped": "always"}})), 0)
 	// the service starts again within the same boot
 	assert.Equal(t, len(run(&fakePodman{policies: policies()})), 0)
 	boot("two")

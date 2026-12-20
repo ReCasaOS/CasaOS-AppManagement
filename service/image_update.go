@@ -106,7 +106,12 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 			return nil, err
 		}
 		defer cli.Close()
-		containers, err := containersByService(ctx, cli, "")
+		listing, cancel := ctx, context.CancelFunc(func() {})
+		if e == engine.Podman {
+			listing, cancel = context.WithTimeout(ctx, engine.ListTimeout)
+		}
+		containers, err := containersByService(listing, cli, "")
+		cancel()
 		if err != nil && e == engine.Docker {
 			return nil, err
 		}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/events"
 	"go.uber.org/zap"
 )
@@ -22,7 +23,7 @@ type podmanAsk struct {
 }
 
 // podmanActions is the actions Docker would have sent for one of Podman's.
-func (w *dockerWatch) podmanActions(name, action, exitCode string, ask podmanAsk) []string {
+func (w *dockerWatch) podmanActions(name, action string, ask podmanAsk) []string {
 	c := w.containers[name]
 	switch action {
 	case "restart":
@@ -33,7 +34,7 @@ func (w *dockerWatch) podmanActions(name, action, exitCode string, ask podmanAsk
 
 		return nil
 	case "die":
-		if exitCode != "0" && ask.stopped() {
+		if ask.stopped() {
 			return []string{"kill", "die"}
 		}
 	case "health_status":
@@ -41,7 +42,8 @@ func (w *dockerWatch) podmanActions(name, action, exitCode string, ask podmanAsk
 		switch health := ask.health(); {
 		case health == "unhealthy" && (c == nil || !c.unhealthy):
 			return []string{"health_status: unhealthy"}
-		case health == "healthy" && (c == nil || !c.running || c.unhealthy):
+		// one the watch forgot was well
+		case health == "healthy" && c != nil && (!c.running || c.unhealthy):
 			return []string{"health_status: healthy"}
 		}
 
@@ -68,9 +70,8 @@ func (w *dockerWatch) podmanMessages(ctx context.Context, m events.Message, ofAn
 	}
 	switch action {
 	case "die":
-		// kept whatever the exit code, for the next boot
 		byPerson, stopping := stopped(), boxIsStopping()
-		if byPerson && !stopping {
+		if byPerson && !stopping && ofAnApp {
 			rememberPodmanStopped(id, true)
 		}
 		stopped = func() bool { return byPerson || stopping }
@@ -79,7 +80,7 @@ func (w *dockerWatch) podmanMessages(ctx context.Context, m events.Message, ofAn
 	}
 
 	var out []events.Message
-	for _, a := range w.podmanActions(m.Actor.Attributes["name"], action, m.Actor.Attributes["exitCode"], podmanAsk{
+	for _, a := range w.podmanActions(m.Actor.Attributes["name"], action, podmanAsk{
 		health:  func() string { return engine.Podman.Health(ctx, id) },
 		stopped: stopped,
 	}) {
@@ -88,6 +89,33 @@ func (w *dockerWatch) podmanMessages(ctx context.Context, m events.Message, ofAn
 	}
 
 	return out
+}
+
+// recallPodmanStopped settles podmanStopped on the containers as they are, after a time nobody
+// watched. Podman forgets who stopped a container when the box starts: what is written is kept.
+func recallPodmanStopped(ctx context.Context, list []container.Summary, byPerson func(ctx context.Context, id string) (bool, error)) {
+	there := map[string]bool{}
+	for _, c := range list {
+		there[c.ID] = true
+		switch c.State {
+		case container.StateRunning:
+			rememberPodmanStopped(c.ID, false)
+		case container.StateExited:
+			if podmanStopped.Has(c.ID) {
+				continue
+			}
+			if yes, err := byPerson(ctx, c.ID); err != nil {
+				logger.Error("Podman does not say whether a container was stopped by somebody", zap.Error(err), zap.String("container", c.ID))
+			} else if yes {
+				rememberPodmanStopped(c.ID, true)
+			}
+		}
+	}
+	for _, id := range podmanStopped.List() {
+		if !there[id] {
+			rememberPodmanStopped(id, false)
+		}
+	}
 }
 
 func rememberPodmanStopped(id string, stopped bool) {

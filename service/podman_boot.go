@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,8 +69,13 @@ func startPodmanAppsAfterBoot(ctx context.Context, open func() (podmanContainers
 	if err == nil && string(last) == string(now) {
 		return
 	}
-	// the first time, nothing says which containers a person stopped before: start none
-	if err == nil {
+	if err != nil {
+		// the first time, nothing says why a container is stopped: it stays so until somebody starts it
+		if err := rememberAllStopped(ctx, open); err != nil && !errors.Is(err, ErrPodmanMissing) {
+			logger.Error("Podman's stopped containers cannot be listed", zap.Error(err))
+			return // the next start of the service takes it up again
+		}
+	} else {
 		for started := time.Now(); ; {
 			done, err := startPodmanContainers(ctx, open)
 			if done {
@@ -95,6 +101,26 @@ func startPodmanAppsAfterBoot(ctx context.Context, open func() (podmanContainers
 	}
 }
 
+func rememberAllStopped(ctx context.Context, open func() (podmanContainers, func(), error)) error {
+	cli, closeIt, err := open()
+	if err != nil {
+		return err
+	}
+	defer closeIt()
+	list, err := exitedOfApps(ctx, cli)
+	for _, c := range list {
+		rememberPodmanStopped(c.ID, true)
+	}
+
+	return err
+}
+
+func exitedOfApps(ctx context.Context, cli podmanContainers) ([]container.Summary, error) {
+	return cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(
+		filters.Arg("label", api.ProjectLabel), filters.Arg("status", string(container.StateExited)),
+	)})
+}
+
 // startPodmanContainers is one pass. It is done when nothing is left to try again.
 func startPodmanContainers(ctx context.Context, open func() (podmanContainers, func(), error)) (bool, error) {
 	cli, closeIt, err := open()
@@ -104,9 +130,7 @@ func startPodmanContainers(ctx context.Context, open func() (podmanContainers, f
 	defer closeIt()
 
 	// one-off containers are left out below: somebody's `compose run`, not the app
-	list, err := cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(
-		filters.Arg("label", api.ProjectLabel), filters.Arg("status", string(container.StateExited)),
-	)})
+	list, err := exitedOfApps(ctx, cli)
 	if err != nil {
 		return false, err
 	}

@@ -762,6 +762,10 @@ func installFromBackup(ctx context.Context, name string, compose, env []byte) (*
 		return nil, err
 	}
 
+	// back on Docker, whatever an install that failed left written
+	if err := service.PodmanApps.Set(name, false); err != nil {
+		return nil, err
+	}
 	if err := composeApp.PullAndInstall(ctx); err != nil {
 		return nil, err
 	}

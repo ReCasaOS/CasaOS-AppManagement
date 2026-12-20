@@ -72,6 +72,8 @@ func hostPathSkipReason(hostPath string) string {
 		return "the whole filesystem is not an app's data"
 	case "/var/run/docker.sock", "/run/docker.sock":
 		return "the Docker socket is a door, not data"
+	case "/var/run/podman/podman.sock", "/run/podman/podman.sock":
+		return "the Podman socket is a door, not data"
 	case "/etc/localtime", "/etc/timezone":
 		return "the host's clock belongs to the host"
 	}
