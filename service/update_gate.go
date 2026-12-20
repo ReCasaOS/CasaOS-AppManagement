@@ -61,6 +61,9 @@ func (e *UpdateBlockedError) Error() string {
 // gateTimeout covers the whole app, all its services together.
 var gateTimeout = 10 * time.Minute
 
+// moduleReadTimeout bounds a read of what the module keeps. A variable so a test can shorten it.
+var moduleReadTimeout = time.Minute
+
 const (
 	vulnScanURLFile = "vuln-scan.url"
 	updateUnchecked = "update-unchecked"
@@ -112,6 +115,13 @@ var compareWithModule = func(ctx context.Context, current, candidate string) (im
 // callModule asks the scan module on this box, with the internal secret, and decodes the `data`
 // of its answer into out. Any answer but a 200 is an error.
 func callModule(ctx context.Context, method, path string, body []byte, out any) error {
+	// a read answers from what the module keeps: one that stalls must not hold its caller (the
+	// night's checks wait on it under a lock). A compare scans, its caller sets the limit.
+	if method == http.MethodGet {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, moduleReadTimeout)
+		defer cancel()
+	}
 	base, err := os.ReadFile(filepath.Join(config.CommonInfo.RuntimePath, vulnScanURLFile))
 	if err != nil {
 		return err
@@ -241,6 +251,10 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 		return nil
 	}
 
+	// containers that cannot be listed are none to compare: the update goes on. Found before
+	// the gate's limit starts, so a slow inspection cannot use up the time of the scans
+	candidates, _ := candidateImages(ctx, cli, running, next)
+
 	ctx, cancel := context.WithTimeout(ctx, gateTimeout)
 	defer cancel()
 
@@ -252,8 +266,6 @@ var checkCandidates = func(ctx context.Context, cli imageTagger, running *Compos
 			RecordAppEvent(running.Name, updateUnchecked, "", "", reason)
 		}
 	}
-	// containers that cannot be listed are none to compare: the update goes on
-	candidates, _ := candidateImages(ctx, cli, running, next)
 services:
 	for _, next := range candidates {
 		if !published {

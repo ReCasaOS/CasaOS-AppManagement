@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
+
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/logstore"
@@ -276,6 +278,28 @@ func TestGateGivesUpAfterTimeout(t *testing.T) {
 	assert.NilError(t, checkCandidates(context.Background(), d, gateApp(map[string]string{"app": "app:1"}), gateApp(map[string]string{"app": "app:2"})))
 }
 
+// slowInspect takes longer than the gate to inspect an image.
+type slowInspect struct{ *fakeTagger }
+
+func (d slowInspect) ImageInspect(ctx context.Context, ref string, o ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+	time.Sleep(30 * time.Millisecond)
+	return d.fakeTagger.ImageInspect(ctx, ref, o...)
+}
+
+// A slow inspection does not use up the gate's time: a worse image is still blocked.
+func TestGateSlowInspectionStillBlocks(t *testing.T) {
+	theGate(t, true, worse)
+	old := gateTimeout
+	t.Cleanup(func() { gateTimeout = old })
+	gateTimeout = 20 * time.Millisecond
+	d := slowInspect{gateDaemon(map[string]string{"app:2": "sha256:new"}, aContainer("web", "app", "sha256:old"))}
+
+	err := checkCandidates(context.Background(), d, gateApp(map[string]string{"app": "app:1"}), gateApp(map[string]string{"app": "app:2"}))
+
+	var blocked *UpdateBlockedError
+	assert.Assert(t, errors.As(err, &blocked), "%v", err)
+}
+
 func TestGateWritesUncheckedToTheAppJournal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -392,4 +416,20 @@ func TestCompareImagesDoesNotFollowRedirects(t *testing.T) {
 
 	_, _, _, _, err := compareImages(context.Background(), "a", "b")
 	assert.Assert(t, err != nil)
+}
+
+// A module that takes a read and never answers does not hold the caller.
+func TestAModuleReadHasADeadline(t *testing.T) {
+	stuck := make(chan struct{})
+	module := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stuck }))
+	t.Cleanup(func() { close(stuck); module.Close() })
+	setRuntimePathForTest(t)
+	assert.NilError(t, os.WriteFile(filepath.Join(config.CommonInfo.RuntimePath, vulnScanURLFile), []byte(module.URL), 0o600))
+	old := moduleReadTimeout
+	t.Cleanup(func() { moduleReadTimeout = old })
+	moduleReadTimeout = 20 * time.Millisecond
+
+	var out any
+	err := callModule(context.Background(), http.MethodGet, "/v2/vuln_scan/status", nil, &out)
+	assert.Assert(t, errors.Is(err, context.DeadlineExceeded), "%v", err)
 }
