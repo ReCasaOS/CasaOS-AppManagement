@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ReCasaOS/CasaOS-Common/utils/appdata"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"go.uber.org/zap"
 )
@@ -98,6 +99,12 @@ func cleanLocalRoot(root string) (string, error) {
 	}
 	if !underLocalRoots(real) {
 		return "", fmt.Errorf("%s leads to %s through a link, which is not under %s", root, real, strings.Join(localRoots, ", "))
+	}
+	if err := appdata.RefuseManagedOverlap(root); err != nil {
+		return "", err
+	}
+	if err := appdata.RefuseManagedOverlap(real); err != nil {
+		return "", err
 	}
 
 	return root, nil

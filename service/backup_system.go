@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-Common/utils/appdata"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"go.uber.org/zap"
 )
@@ -397,6 +398,9 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 	systemRestoreMu.Lock()
 	defer systemRestoreMu.Unlock()
 	report := RestoreReport{Restored: []BackupOperation{}, Missing: []BackupOperation{}, Skipped: []BackupEntry{}}
+	if appdata.ReadSystemPolicy().State != appdata.Legacy {
+		return report, errors.New("system restore requires staged verification of the managed directory policy and disk mappings")
+	}
 	// the VMs this machine had before its copy of the definitions was set aside
 	var vmsHere []heldVM
 	if opts.Destination == "" {
@@ -421,6 +425,18 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 	}
 	if manifest.App != SystemBackupName {
 		return report, fmt.Errorf("the backup at %s is of `%s`, not of this box", root, manifest.App)
+	}
+	// A settings archive can describe another machine's placement. It must
+	// never enroll this machine or overwrite the live policy as a side effect.
+	configRestoreCtx := ctx
+	for _, operation := range manifest.Operations {
+		if operation.Target == "/etc/casaos" && operation.Directory {
+			configRestoreCtx, err = leavingAlone(ctx, restorer, []string{"data-directories.ini"})
+			if err != nil {
+				return report, err
+			}
+			break
+		}
 	}
 	report.Skipped = append(report.Skipped, manifest.Skipped...)
 
@@ -550,11 +566,15 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 					return err
 				}
 			}
+			folderCtx := ctx
+			if operation.Target == "/etc/casaos" {
+				folderCtx = configRestoreCtx
+			}
 			switch {
 			case operation.Directory && operation.Empty:
-				err = restoreMarkedFolder(ctx, restorer, opts.Destination, remote, operation.Source)
+				err = restoreMarkedFolder(folderCtx, restorer, opts.Destination, remote, operation.Source)
 			case operation.Directory:
-				err = restorer.RestoreDirectory(ctx, opts.Destination, remote, operation.Source)
+				err = restorer.RestoreDirectory(folderCtx, opts.Destination, remote, operation.Source)
 			default:
 				err = restorer.RestoreFile(ctx, opts.Destination, remote, operation.Source)
 			}

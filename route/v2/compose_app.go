@@ -12,6 +12,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	"github.com/ReCasaOS/CasaOS-Common/utils"
+	"github.com/ReCasaOS/CasaOS-Common/utils/appdata"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/labstack/echo/v4"
@@ -293,6 +294,12 @@ func (a *AppManagement) ApplyComposeAppSettings(ctx echo.Context, id codegen.Com
 		}
 	}
 
+	if err := checkDataAccessConfirmation(ctx, params.ConfirmDataAccess, func(confirm string) error {
+		return composeApp.ReviewManagedSettings(ctx.Request().Context(), buf, nil, confirm, params.DryRun == nil || !*params.DryRun)
+	}); err != nil {
+		return dataAccessRefusal(ctx, err)
+	}
+
 	if params.DryRun != nil && *params.DryRun {
 		return ctx.JSON(http.StatusOK, codegen.ComposeAppInstallOK{
 			Message: lo.ToPtr("only validation has been done because `dry_run` is specified - skipping compose app installation"),
@@ -320,6 +327,31 @@ func conflictOrServerError(ctx echo.Context, err error) error {
 	}
 
 	return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
+}
+
+func checkDataAccessConfirmation(ctx echo.Context, confirmation *codegen.ConfirmDataAccess, review func(string) error) error {
+	value := ""
+	if confirmation != nil {
+		if !isOwner(ctx) || isInternal(ctx) {
+			return echo.ErrForbidden
+		}
+		value = string(*confirmation)
+	}
+	return review(value)
+}
+
+func dataAccessRefusal(ctx echo.Context, err error) error {
+	var warning *service.ParentBindWarning
+	if errors.As(err, &warning) {
+		return ctx.JSON(http.StatusConflict, map[string]any{
+			"code": "DATA_ACCESS_CONFIRMATION_REQUIRED", "message": warning.Error(), "data": warning,
+		})
+	}
+	if errors.Is(err, echo.ErrForbidden) {
+		return echo.ErrForbidden
+	}
+	message := err.Error()
+	return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 }
 
 // installedComposeApp resolves id to an installed app, or writes the error response and returns nil.
@@ -372,7 +404,7 @@ func (a *AppManagement) ApplyComposeAppEnv(ctx echo.Context, id codegen.ComposeA
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 	}
 
-	if params.DryRun != nil && *params.DryRun {
+	if params.DryRun != nil && *params.DryRun && appdata.ReadSystemPolicy().State == appdata.Legacy {
 		return ctx.JSON(http.StatusOK, codegen.ComposeAppUpdateSettingsOK{
 			Message: lo.ToPtr("only validation has been done because `dry_run` is specified - skipping .env update"),
 		})
@@ -381,6 +413,14 @@ func (a *AppManagement) ApplyComposeAppEnv(ctx echo.Context, id codegen.ComposeA
 	composeApp, err := installedComposeApp(ctx, id)
 	if composeApp == nil {
 		return err
+	}
+	if err := checkDataAccessConfirmation(ctx, params.ConfirmDataAccess, func(confirm string) error {
+		return composeApp.ReviewManagedEnv(ctx.Request().Context(), body, confirm, params.DryRun == nil || !*params.DryRun)
+	}); err != nil {
+		return dataAccessRefusal(ctx, err)
+	}
+	if params.DryRun != nil && *params.DryRun {
+		return ctx.JSON(http.StatusOK, codegen.ComposeAppUpdateSettingsOK{Message: lo.ToPtr("only validation has been done")})
 	}
 
 	backgroundCtx := common.WithProperties(context.Background(), PropertiesFromQueryParams(ctx))
@@ -467,6 +507,12 @@ func (a *AppManagement) InstallComposeApp(ctx echo.Context, params codegen.Insta
 				Data:    &validationErrors,
 			})
 		}
+	}
+
+	if err := checkDataAccessConfirmation(ctx, params.ConfirmDataAccess, func(confirm string) error {
+		return checked.ReviewManagedBinds(ctx.Request().Context(), confirm, params.DryRun == nil || !*params.DryRun)
+	}); err != nil {
+		return dataAccessRefusal(ctx, err)
 	}
 
 	if params.DryRun != nil && *params.DryRun {

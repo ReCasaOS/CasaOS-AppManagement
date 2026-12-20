@@ -112,6 +112,11 @@ func setGitAccess(st *gitApp, access, token string) error {
 // CreateGitApp registers an app to deploy from a repository. Nothing is cloned: a check
 // does that, once the owner has given the repository the deploy key.
 func CreateGitApp(ctx context.Context, registration GitAppRegistration) (*GitAppView, error) {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Close()
 	name := registration.Name
 	if name == "" || name != loader.NormalizeProjectName(name) {
 		return nil, GitRequestError(fmt.Sprintf("`%s` is not an app name: lowercase letters, digits, - and _, starting with a letter or a digit", name))
@@ -245,6 +250,11 @@ func adoptGitApp(ctx context.Context, st *gitApp) error {
 // UpdateGitApp changes the branch, the automatic rebuild, the access, the webhook or the mode
 // of a git app, and adopts an adoptable one.
 func UpdateGitApp(ctx context.Context, name string, changes GitAppChanges) (*GitAppView, error) {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Close()
 	end, err := Begin(name, "settings change")
 	if err != nil {
 		return nil, err

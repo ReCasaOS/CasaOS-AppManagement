@@ -68,6 +68,11 @@ const backupPatience = 10 * time.Minute
 // half-way leaves files and no manifest, which reads as what it is -- an
 // incomplete backup -- rather than as a complete one missing its contents.
 func RunBackup(ctx context.Context, app *ComposeApp, docker backupDocker, copier BackupCopier, opts BackupOptions) (BackupManifest, error) {
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return BackupManifest{}, err
+	}
+	defer lease.Close()
 	if opts.Destination == "" {
 		return BackupManifest{}, errors.New("a backup needs a destination")
 	}
@@ -206,6 +211,11 @@ func copyPlan(ctx context.Context, manifest *BackupManifest, copier BackupCopier
 
 	manifest.MarksEmpty = true
 
+	lease, err := appDataLease(ctx)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
 	return writeManifest(ctx, *manifest, copier, destinationName, root)
 }
 
