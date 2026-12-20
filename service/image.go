@@ -10,9 +10,9 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/docker/api/types/image"
-	client2 "github.com/docker/docker/client"
 	"github.com/docker/docker/pkg/jsonmessage"
 	"go.uber.org/zap"
 )
@@ -98,7 +98,7 @@ func (ds *dockerService) PullLatestImage(ctx context.Context, imageName string) 
 
 // 删除镜像
 func (ds *dockerService) RemoveImage(name string) error {
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		return err
 	}

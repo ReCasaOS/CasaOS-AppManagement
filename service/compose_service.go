@@ -10,13 +10,12 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/file"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	timeutils "github.com/ReCasaOS/CasaOS-Common/utils/time"
 	"gopkg.in/yaml.v3"
 
-	"github.com/docker/cli/cli/command"
-	"github.com/docker/cli/cli/flags"
 	"github.com/docker/compose/v5/cmd/display"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/compose"
@@ -268,12 +267,8 @@ func baseInterpolationMap() map[string]string {
 }
 
 func apiService() (api.Compose, client.APIClient, error) {
-	dockerCli, err := command.NewDockerCli()
+	dockerCli, err := engine.Docker.CLI(nil)
 	if err != nil {
-		return nil, nil, err
-	}
-
-	if err := dockerCli.Initialize(&flags.ClientOptions{}); err != nil {
 		return nil, nil, err
 	}
 

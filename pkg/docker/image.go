@@ -7,12 +7,12 @@ import (
 	"context"
 	"io"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/client"
 )
 
 func Image(ctx context.Context, imageName string) (*types.ImageInspect, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +27,7 @@ func Image(ctx context.Context, imageName string) (*types.ImageInspect, error) {
 }
 
 func PullImage(ctx context.Context, imageName string, handleOut func(io.ReadCloser)) error {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		return err
 	}
@@ -56,7 +56,7 @@ func PullImage(ctx context.Context, imageName string, handleOut func(io.ReadClos
 }
 
 func HasNewImage(ctx context.Context, imageName string, currentImageID string) (bool, string, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		return false, currentImageID, err
 	}

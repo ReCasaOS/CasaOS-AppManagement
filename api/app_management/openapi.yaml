@@ -3552,6 +3552,21 @@ paths:
         "403":
           $ref: "#/components/responses/ResponseForbidden"
 
+  /engines:
+    get:
+      summary: The container engines of the box
+      description: |-
+        Owner only. The engine the apps run on always, running or not, then Podman when it
+        answers on its own socket. Podman is only listed: no app is installed on it yet.
+      operationId: getEngines
+      tags:
+        - Compose methods
+      responses:
+        "200":
+          $ref: "#/components/responses/EnginesOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+
   /before-update/{app}:
     get:
       summary: The copy of an app taken before its last update, and room for the next one
@@ -4358,6 +4373,19 @@ components:
                     type: array
                     items:
                       $ref: "#/components/schemas/HostDevice"
+
+    EnginesOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ContainerEngine"
 
     VisibilityOK:
       description: OK
@@ -5447,6 +5475,31 @@ components:
         title:
           type: string
           description: The app's title in English, its id if it has none.
+
+    ContainerEngine:
+      type: object
+      required: [kind, running, default, version, api_version, lacks]
+      properties:
+        kind:
+          type: string
+          enum: [docker, podman]
+        running:
+          type: boolean
+        default:
+          type: boolean
+          description: The engine the apps run on.
+        version:
+          type: string
+          description: Empty when the engine does not answer.
+        api_version:
+          type: string
+          description: The Docker API version it speaks, empty when it does not answer.
+        lacks:
+          type: array
+          description: What ReCasaOS cannot do with this engine.
+          items:
+            type: string
+            enum: [build_cache, gpu, move_data, restart_on_boot]
 
     HostDevice:
       type: object

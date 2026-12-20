@@ -10,12 +10,12 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen/message_bus"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
-	client2 "github.com/docker/docker/client"
 	"go.uber.org/zap"
 )
 
@@ -361,7 +361,7 @@ func WatchDocker(ctx context.Context) {
 
 // follow reads one stream of events until it breaks, and returns why.
 func (w *dockerWatch) follow(ctx context.Context) error {
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		return err
 	}
