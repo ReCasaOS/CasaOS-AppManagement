@@ -46,7 +46,7 @@ type dockerAPI interface {
 	Close() error
 }
 
-// DockerSource reads through one client shared for the life of the process.
+// DockerSource reads the containers of every engine through one client shared for the life of the process.
 type DockerSource struct {
 	api  dockerAPI
 	once sync.Once
@@ -54,7 +54,7 @@ type DockerSource struct {
 }
 
 func NewDockerSource() (*DockerSource, error) {
-	c, err := engine.Docker.Client()
+	c, err := engine.NewEvery()
 	if err != nil {
 		return nil, err
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	dockerclient "github.com/moby/moby/client"
 	"gotest.tools/v3/assert"
@@ -22,7 +23,7 @@ func TestPullAndApplyRestoresDotEnvOnFailure(t *testing.T) {
 		// rest of the process and every goleak-checked test after this one would fail
 		t.Skip("the docker named pipe leaks a goroutine that trips goleak in later tests")
 	}
-	if _, client, err := apiService(); err != nil {
+	if _, client, err := apiService(engine.Docker); err != nil {
 		t.Skip("no docker cli:", err)
 	} else {
 		client.Close()
@@ -55,7 +56,7 @@ func TestPullAndApplyRestoresDotEnvOnFailure(t *testing.T) {
 
 	// loads and pulls, then the daemon refuses the container: the app failed to start, both
 	// files go back. Before, success was recorded before the start was examined.
-	_, client, err := apiService()
+	_, client, err := apiService(engine.Docker)
 	assert.NilError(t, err)
 	defer client.Close()
 	// cleaned up through the daemon client, not compose's Down: compose-go's WithServicesTransform

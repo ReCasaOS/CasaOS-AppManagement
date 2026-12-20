@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	cliconfig "github.com/docker/cli/cli/config"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/docker/cli/cli/config/types"
 )
 
@@ -188,7 +189,7 @@ func TestALoginIsTakenByARealRegistryAndServesAPull(t *testing.T) {
 	t.Cleanup(func() { cliconfig.SetDir(previous) })
 	image := server + "/nothing/here:latest"
 	pull := func() string {
-		err := PullImage(context.Background(), image, func(out io.ReadCloser) { _, _ = io.Copy(io.Discard, out) })
+		err := PullImage(context.Background(), engine.Docker, image, func(out io.ReadCloser) { _, _ = io.Copy(io.Discard, out) })
 		if err == nil {
 			t.Fatal("an image that is not there was pulled")
 		}

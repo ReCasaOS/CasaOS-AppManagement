@@ -58,7 +58,7 @@ func (ds *dockerService) PullLatestImage(ctx context.Context, imageName string) 
 		return false, fmt.Errorf("%s", message)
 	}
 
-	imageInfo1, err := docker.Image(ctx, imageName)
+	imageInfo1, err := docker.Image(ctx, engine.Docker, imageName)
 	if err != nil {
 		go PublishEventWrapper(ctx, common.EventTypeImagePullError, map[string]string{
 			common.PropertyTypeImageName.Name: imageName,
@@ -73,7 +73,7 @@ func (ds *dockerService) PullLatestImage(ctx context.Context, imageName string) 
 		return false, nil
 	}
 
-	if err = docker.PullImage(ctx, imageName, func(out io.ReadCloser) {
+	if err = docker.PullImage(ctx, engine.Docker, imageName, func(out io.ReadCloser) {
 		pullImageProgress(ctx, out, imageName, 1, 1)
 	}); err != nil {
 		go PublishEventWrapper(ctx, common.EventTypeImagePullError, map[string]string{
@@ -83,7 +83,7 @@ func (ds *dockerService) PullLatestImage(ctx context.Context, imageName string) 
 		return false, err
 	}
 
-	imageInfo2, err := docker.Image(ctx, imageName)
+	imageInfo2, err := docker.Image(ctx, engine.Docker, imageName)
 	if err != nil {
 		go PublishEventWrapper(ctx, common.EventTypeImagePullError, map[string]string{
 			common.PropertyTypeImageName.Name: imageName,
@@ -97,8 +97,8 @@ func (ds *dockerService) PullLatestImage(ctx context.Context, imageName string) 
 }
 
 // 删除镜像
-func (ds *dockerService) RemoveImage(name string) error {
-	cli, err := engine.Docker.Client()
+func (ds *dockerService) RemoveImage(e engine.Engine, name string) error {
+	cli, err := e.Client()
 	if err != nil {
 		return err
 	}

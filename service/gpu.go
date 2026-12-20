@@ -11,6 +11,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/ReCasaOS/CasaOS-Common/utils/file"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -123,8 +124,18 @@ func (a *ComposeApp) forComposeOn() (*codegen.ComposeApp, gpu.Host) {
 	if !a.wantsGPU() {
 		return (*codegen.ComposeApp)(a), gpu.Host{}
 	}
-	host := detectGPU()
+	host := a.gpuOfEngine(detectGPU())
 	return (*codegen.ComposeApp)(a.withGPU(host)), host
+}
+
+// gpuOfEngine is what the app's engine can give of the host's cards: Podman's API ignores a device
+// request, so /dev/dri alone.
+func (a *ComposeApp) gpuOfEngine(host gpu.Host) gpu.Host {
+	if a.engine() == engine.Podman {
+		host.NVIDIA, host.NVIDIACDI = gpu.NvidiaNone, false
+	}
+
+	return host
 }
 
 // withoutOurNVIDIA is the project to create and start again when the start of project failed
@@ -350,7 +361,7 @@ func inspectManualServices(ctx context.Context, a *ComposeApp) map[string][]dock
 // inspectServicesWhere inspects the containers of the services keep accepts. With lenient, a container
 // that cannot be inspected is logged and left out, and the others are still read.
 func inspectServicesWhere(ctx context.Context, a *ComposeApp, keep func(types.ServiceConfig) bool, lenient bool) (map[string][]dockertypes.ContainerJSON, error) {
-	apiService, dockerClient, err := apiService()
+	apiService, dockerClient, err := apiService(a.engine())
 	if err != nil {
 		return nil, err
 	}
@@ -397,6 +408,7 @@ func containerIDsWhere(a *ComposeApp, summaries []api.ContainerSummary, keep fun
 // is active as soon as one of them has the GPU. Docker is asked only if a service asks for it; if
 // it fails the answer is logged and the states are those of an app with no container.
 func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[string]string {
+	host = a.gpuOfEngine(host)
 	var containers map[string][]dockertypes.ContainerJSON
 	if a.wantsGPU() {
 		var err error
@@ -433,6 +445,7 @@ func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[str
 // GPUAppHasCard reports whether a running container of a was given the GPU. Unlike GPUServiceStates
 // it hands Docker's error back: a list of the apps that have the card must not take a failure for a no.
 func GPUAppHasCard(ctx context.Context, a *ComposeApp, host gpu.Host) (bool, error) {
+	host = a.gpuOfEngine(host)
 	if !a.wantsGPU() {
 		return false, nil
 	}

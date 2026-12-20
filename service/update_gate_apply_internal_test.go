@@ -15,6 +15,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen/message_bus"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/bluele/gcache"
 	"github.com/compose-spec/compose-go/v2/types"
@@ -156,7 +157,7 @@ func newGateRig(t *testing.T, verdict error) *gateRig {
 
 	wasDocker, wasCheck := applyDocker, checkCandidates
 	t.Cleanup(func() { applyDocker, checkCandidates = wasDocker, wasCheck })
-	applyDocker = func() (api.Compose, client.APIClient, error) { return r.compose, r.daemon, nil }
+	applyDocker = func(engine.Engine) (api.Compose, client.APIClient, error) { return r.compose, r.daemon, nil }
 	checkCandidates = func(_ context.Context, _ imageTagger, running, next *ComposeApp) error {
 		r.mu.Lock()
 		defer r.mu.Unlock()

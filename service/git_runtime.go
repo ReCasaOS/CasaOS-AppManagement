@@ -214,7 +214,7 @@ var gitSettleDelay = 10 * time.Second
 type composeGitRuntime struct{}
 
 func (composeGitRuntime) Projects(ctx context.Context) (map[string]string, error) {
-	backend, dockerClient, err := apiService()
+	backend, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +287,7 @@ func (composeGitRuntime) Retag(ctx context.Context, app, dir, commit string) err
 		return err
 	}
 
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}
@@ -314,7 +314,7 @@ func (composeGitRuntime) TagRunning(ctx context.Context, app, dir, commit string
 		return nil, err
 	}
 
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +364,7 @@ func (composeGitRuntime) Start(ctx context.Context, app, dir string) error {
 		return err
 	}
 
-	backend, dockerClient, err := apiService()
+	backend, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}
@@ -398,7 +398,7 @@ func (composeGitRuntime) Start(ctx context.Context, app, dir string) error {
 }
 
 func (composeGitRuntime) Stop(ctx context.Context, app string) error {
-	backend, dockerClient, err := apiService()
+	backend, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}
@@ -408,7 +408,7 @@ func (composeGitRuntime) Stop(ctx context.Context, app string) error {
 }
 
 func (composeGitRuntime) Remove(ctx context.Context, app string) error {
-	backend, dockerClient, err := apiService()
+	backend, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}
@@ -418,7 +418,7 @@ func (composeGitRuntime) Remove(ctx context.Context, app string) error {
 }
 
 func (composeGitRuntime) ImagesExist(ctx context.Context, images map[string]string) bool {
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return false
 	}
@@ -434,7 +434,7 @@ func (composeGitRuntime) ImagesExist(ctx context.Context, images map[string]stri
 }
 
 func (composeGitRuntime) RemoveImages(ctx context.Context, images []string) {
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		logger.Error("cannot remove the images of old deployments", zap.Error(err))
 		return

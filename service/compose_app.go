@@ -22,6 +22,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/ReCasaOS/CasaOS-Common/external"
 	"github.com/ReCasaOS/CasaOS-Common/utils"
@@ -707,7 +708,7 @@ func (a *ComposeApp) MainTag() (string, error) {
 }
 
 func (a *ComposeApp) Containers(ctx context.Context) (map[string][]api.ContainerSummary, error) {
-	service, dockerClient, err := apiService()
+	service, dockerClient, err := apiService(a.engine())
 	if err != nil {
 		return nil, err
 	}
@@ -728,7 +729,7 @@ func (a *ComposeApp) Containers(ctx context.Context) (map[string][]api.Container
 }
 
 func (a *ComposeApp) Pull(ctx context.Context) error {
-	serviceNames := pullServiceNames(ctx, a.Services)
+	serviceNames := pullServiceNames(ctx, a.engine(), a.Services)
 	serviceNum := len(serviceNames)
 	pulled := serviceNum > 0 // a failed pull is published, not returned
 
@@ -743,7 +744,7 @@ func (a *ComposeApp) Pull(ctx context.Context) error {
 				common.PropertyTypeImageName.Name: app.Image,
 			})
 
-			if err := docker.PullImage(ctx, app.Image, func(out io.ReadCloser) {
+			if err := docker.PullImage(ctx, a.engine(), app.Image, func(out io.ReadCloser) {
 				pullImageProgress(ctx, out, app.Image, serviceNum, i+1)
 			}); err != nil {
 				go publishEvent(ctx, common.EventTypeImagePullError, map[string]string{
@@ -765,9 +766,9 @@ func (a *ComposeApp) Pull(ctx context.Context) error {
 	return nil
 }
 
-// imageIsHere reports whether an image is on this box already, a var for the tests.
-var imageIsHere = func(ctx context.Context, image string) bool {
-	_, err := docker.Image(ctx, image)
+// imageIsHere reports whether the engine has an image already, a var for the tests.
+var imageIsHere = func(ctx context.Context, e engine.Engine, image string) bool {
+	_, err := docker.Image(ctx, e, image)
 	return err == nil
 }
 
@@ -776,10 +777,10 @@ var imageIsHere = func(ctx context.Context, image string) bool {
 // and names an image a registry holds (`build:` and `image:` together, as a CI that pushes it
 // does): installed here there is nothing to build it from, and no pull left its container with
 // "No such image". An image that is here, built on this box or pulled before, is left as it is.
-func pullServiceNames(ctx context.Context, services types.Services) []string {
+func pullServiceNames(ctx context.Context, e engine.Engine, services types.Services) []string {
 	names := pulledServiceNames(services)
 	for _, name := range sortedServiceNames(services) {
-		if s := services[name]; s.Build != nil && s.Image != "" && !imageIsHere(ctx, s.Image) {
+		if s := services[name]; s.Build != nil && s.Image != "" && !imageIsHere(ctx, e, s.Image) {
 			names = append(names, name)
 		}
 	}
@@ -1168,7 +1169,7 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 	}
 
 	// start compose app
-	service, dockerClient, err := applyDocker()
+	service, dockerClient, err := applyDocker(a.engine())
 	if err != nil {
 		return copied, nothingNew, err
 	}
@@ -1354,7 +1355,7 @@ func (a *ComposeApp) Create(ctx context.Context, options api.CreateOptions, serv
 }
 
 func (a *ComposeApp) PullAndInstall(ctx context.Context) error {
-	service, dockerClient, err := apiService()
+	service, dockerClient, err := apiService(a.engine())
 	if err != nil {
 		return err
 	}
@@ -1464,7 +1465,15 @@ func uninstallDownOptions(deleteConfigFolder bool) api.DownOptions {
 }
 
 func (a *ComposeApp) Uninstall(ctx context.Context, deleteConfigFolder bool) error {
-	service, dockerClient, err := apiService()
+	if a.engine() == engine.Podman && engine.PodmanRemoved() {
+		// its containers went with Podman: what is left is files
+		a.removeUninstalledFolders(ctx, deleteConfigFolder)
+		forgetBeforeUpdate(ctx, nil, a.Name)
+
+		return forgetBackupSchedules(a.Name)
+	}
+
+	service, dockerClient, err := apiService(a.engine())
 	if err != nil {
 		return err
 	}
@@ -1686,7 +1695,7 @@ func (a *ComposeApp) apply(ctx context.Context, newComposeYAML []byte, newEnv *[
 }
 
 func (a *ComposeApp) SetStatus(ctx context.Context, status codegen.RequestComposeAppStatus) error {
-	service, dockerClient, err := apiService()
+	service, dockerClient, err := apiService(a.engine())
 	if err != nil {
 		return err
 	}
@@ -1786,7 +1795,7 @@ func (a *ComposeApp) SetStatus(ctx context.Context, status codegen.RequestCompos
 // Logs returns the logs of the app. Naming services narrows it to those; naming none
 // keeps every service of the app, which is what the app-wide viewer asks for.
 func (a *ComposeApp) Logs(ctx context.Context, lines int, services ...string) ([]byte, error) {
-	service, dockerClient, err := apiService()
+	service, dockerClient, err := apiService(a.engine())
 	if err != nil {
 		return nil, err
 	}

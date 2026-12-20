@@ -54,7 +54,7 @@ type BackupOptions struct {
 // backupDocker is the half of DockerService a run needs.
 type backupDocker interface {
 	containerStopStarter
-	VolumeMountpoints(ctx context.Context, names []string) map[string]string
+	VolumeMountpoints(ctx context.Context, app string, names []string) map[string]string
 }
 
 // backupPatience is how long a backup held still waits for whatever else holds the
@@ -123,7 +123,7 @@ func runBackup(ctx context.Context, app *ComposeApp, docker backupDocker, copier
 	}
 
 	mountpoints := map[string]string{}
-	for dockerName, mountpoint := range docker.VolumeMountpoints(ctx, wanted) {
+	for dockerName, mountpoint := range docker.VolumeMountpoints(ctx, app.Name, wanted) {
 		mountpoints[byDockerName[dockerName]] = mountpoint
 	}
 

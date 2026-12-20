@@ -90,6 +90,7 @@ type MyAppList struct {
 	ComposeProject string `json:"compose_project,omitempty"`
 	// the compose files that project was started from, as its containers record them
 	ComposeConfigFiles string `json:"-"`
+	OnPodman           bool   `json:"-"`
 }
 
 type Ports struct {

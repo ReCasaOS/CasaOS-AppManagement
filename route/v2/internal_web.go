@@ -55,6 +55,7 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 	dashboardHidden := service.DashboardHidden.List()
 	updateChecksOff := service.UpdateChecksOff.List()
 	updateWithoutCopy := service.UpdateWithoutCopy.List()
+	podmanApps := service.PodmanApps.List() // settled by the list of apps above
 	v2AppGridItems := lo.FilterMap(lo.Values(composeAppsWithStoreInfo), func(app codegen.ComposeAppWithStoreInfo, i int) (codegen.WebAppGridItem, bool) {
 		item, err := WebAppGridItemAdapterV2(&app)
 		if err != nil {
@@ -79,6 +80,13 @@ func (a *AppManagement) GetAppGrid(ctx echo.Context) error {
 			}
 		}
 
+		if item.Name != nil && slices.Contains(podmanApps, *item.Name) {
+			item.Engine = lo.ToPtr(codegen.Podman)
+			item.Built = nil // not rebuilt from here yet
+			if owner {
+				item.UpdateWithoutCopy = lo.ToPtr(true)
+			}
+		}
 		if item.Name != nil && slices.Contains(dashboardHidden, *item.Name) {
 			item.HiddenOnDashboard = lo.ToPtr(true)
 		}
@@ -305,6 +313,9 @@ func WebAppGridItemAdapterContainer(container *model.MyAppList) (*codegen.WebApp
 
 	// Empty rather than absent for several of these, so only what is really known
 	// reaches the dashboard: a port of "" drawn as a port is worse than no port.
+	if container.OnPodman {
+		item.Engine = lo.ToPtr(codegen.Podman)
+	}
 	if container.Port != "" {
 		item.Port = &container.Port
 	}

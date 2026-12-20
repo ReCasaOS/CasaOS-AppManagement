@@ -50,6 +50,9 @@ var systemExclusions = []struct{ pattern, reason string }{
 	{"update", "the installers checked for an update, fetched and checked again at the next one"},
 	// put back, a move a backup caught half-way would be finished or undone again
 	{"docker-location.json", "where this machine keeps Docker's data and how its last move went: its disks, not its settings"},
+	{"podman-apps.json", "which apps run on Podman here: a rebuild installs its apps on Docker"},
+	{"podman-stopped.json", "the containers of this machine's Podman that were stopped"},
+	{"podman-boot-id", "the last start of this machine"},
 	{"*.notified", "a notice already shown, not state"},
 	{"upgraded-from", "a marker of this machine's last upgrade"},
 	{"fork-release", "a marker of this machine's release"},
