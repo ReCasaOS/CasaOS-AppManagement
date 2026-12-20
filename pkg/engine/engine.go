@@ -46,23 +46,22 @@ var (
 
 // Client is a client of the engine, at the API version the engine speaks.
 func (e Engine) Client(opts ...client.Opt) (*client.Client, error) {
-	all := []client.Opt{client.FromEnv}
+	// the environment is Docker's: its certificates do not go to another engine's socket
+	address := client.FromEnv
 	if e.Host != "" {
-		all = append(all, client.WithHost(e.Host))
+		address = client.WithHost(e.Host)
 	}
-	all = append(all, client.WithAPIVersionNegotiation())
 
-	return client.NewClientWithOpts(append(all, opts...)...)
+	return client.NewClientWithOpts(append([]client.Opt{address, client.WithAPIVersionNegotiation()}, opts...)...)
 }
 
 // Moby is the same client from Docker's newer SDK, the one Compose uses.
 func (e Engine) Moby() (*mobyclient.Client, error) {
-	opts := []mobyclient.Opt{mobyclient.FromEnv}
 	if e.Host != "" {
-		opts = append(opts, mobyclient.WithHost(e.Host))
+		return mobyclient.New(mobyclient.WithHost(e.Host))
 	}
 
-	return mobyclient.New(opts...)
+	return mobyclient.New(mobyclient.FromEnv)
 }
 
 // CLI is what Compose works through. What it prints goes to out, or to this

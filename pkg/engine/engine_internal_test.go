@@ -113,3 +113,17 @@ func TestAnEngineWithoutComponentsIsDocker(t *testing.T) {
 		t.Errorf("kind = %q", got)
 	}
 }
+
+func TestDockersCertificatesStayOffPodman(t *testing.T) {
+	t.Setenv("DOCKER_CERT_PATH", t.TempDir()) // no certificate there: Docker's client cannot be made
+
+	if _, err := Docker.Client(); err == nil {
+		t.Fatal("Docker's client ignored DOCKER_CERT_PATH")
+	}
+	if _, err := Podman.Client(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Podman.Moby(); err != nil {
+		t.Fatal(err)
+	}
+}
