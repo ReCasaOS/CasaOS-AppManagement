@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -62,6 +63,11 @@ func (w *dockerWatch) podmanMessages(ctx context.Context, m events.Message, ofAn
 	}
 	stopped := func() bool {
 		yes, err := engine.Podman.StoppedByPerson(ctx, id)
+		if err != nil {
+			// it answers 500 of a container being removed: gone in a moment
+			time.Sleep(time.Second)
+			yes, err = engine.Podman.StoppedByPerson(ctx, id)
+		}
 		if err != nil {
 			logger.Error("Podman does not say whether a container was stopped by somebody", zap.Error(err), zap.String("container", id))
 		}
