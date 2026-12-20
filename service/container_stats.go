@@ -5,9 +5,9 @@ import (
 	"sync"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/docker/api/types/container"
-	client2 "github.com/docker/docker/client"
 	"go.uber.org/zap"
 )
 
@@ -33,7 +33,7 @@ func (ds *dockerService) SampleContainerStats(ctx context.Context, ids []string)
 		return out
 	}
 
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		logger.Error("failed to open a docker client for stats", zap.Error(err))
 		return out
@@ -82,7 +82,7 @@ func (ds *dockerService) VolumeMountpoints(ctx context.Context, names []string) 
 		return out
 	}
 
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		logger.Error("failed to open a docker client for volumes", zap.Error(err))
 		return out
@@ -110,7 +110,7 @@ func (ds *dockerService) VolumeMountpoints(ctx context.Context, names []string) 
 // to open. An empty answer means the daemon could not say, which every caller
 // must read as "do not offer to delete anything".
 func (ds *dockerService) VolumeUsage(ctx context.Context) map[string]docker.VolumeSpace {
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		logger.Error("failed to open a docker client for volume usage", zap.Error(err))
 		return map[string]docker.VolumeSpace{}
@@ -130,7 +130,7 @@ func (ds *dockerService) VolumeUsage(ctx context.Context) map[string]docker.Volu
 // anything still uses it, which is a second guard behind the decision that
 // already declined to offer such a volume.
 func (ds *dockerService) RemoveVolume(ctx context.Context, name string) error {
-	cli, err := client2.NewClientWithOpts(client2.FromEnv, client2.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		return err
 	}

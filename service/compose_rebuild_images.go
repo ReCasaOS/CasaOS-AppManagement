@@ -16,12 +16,11 @@ import (
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/distribution/reference"
-	"github.com/docker/cli/cli/command"
-	"github.com/docker/cli/cli/flags"
 	"github.com/docker/compose/v5/cmd/display"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/docker/compose/v5/pkg/compose"
@@ -372,11 +371,8 @@ type composeRebuildRuntime struct{}
 
 func (composeRebuildRuntime) Build(ctx context.Context, project *types.Project, services []string, out io.Writer) error {
 	// the build log goes where the caller says, as a git app's does (git_runtime.go)
-	dockerCli, err := command.NewDockerCli(command.WithOutputStream(out), command.WithErrorStream(out))
+	dockerCli, err := engine.Docker.CLI(out)
 	if err != nil {
-		return err
-	}
-	if err := dockerCli.Initialize(&flags.ClientOptions{}); err != nil {
 		return err
 	}
 	defer dockerCli.Client().Close()

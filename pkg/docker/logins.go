@@ -8,11 +8,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	cliconfig "github.com/docker/cli/cli/config"
 	"github.com/docker/cli/cli/config/configfile"
 	"github.com/docker/cli/cli/config/types"
 	"github.com/docker/docker/api/types/registry"
-	"github.com/docker/docker/client"
 )
 
 // HubServer is the name `docker login` files Docker Hub under: the address of its first API.
@@ -97,7 +97,7 @@ func Logins() ([]Login, error) {
 // checkLogin asks the Docker daemon to sign in to the registry: the daemon is what pulls, with
 // its own rules (the registries it takes over plain HTTP, its proxy). Replaced in tests.
 var checkLogin = func(ctx context.Context, server, username, password string) error {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := engine.Docker.Client()
 	if err != nil {
 		return err
 	}
