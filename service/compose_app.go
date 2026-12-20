@@ -1468,6 +1468,7 @@ func (a *ComposeApp) Uninstall(ctx context.Context, deleteConfigFolder bool) err
 	if a.engine() == engine.Podman && engine.PodmanRemoved() {
 		// its containers went with Podman: what is left is files
 		a.removeUninstalledFolders(ctx, deleteConfigFolder)
+		forgetBeforeUpdate(ctx, nil, a.Name)
 
 		return forgetBackupSchedules(a.Name)
 	}

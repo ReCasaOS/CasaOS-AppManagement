@@ -70,9 +70,15 @@ func (s *ComposeService) Install(ctx context.Context, composeApp *ComposeApp, en
 	if err != nil {
 		return err
 	}
-	if err := PodmanApps.Set(composeApp.Name, on == engine.Podman); err != nil {
+	name, was := composeApp.Name, PodmanApps.Has(composeApp.Name)
+	if err := PodmanApps.Set(name, on == engine.Podman); err != nil {
 		return err
 	}
+	defer func() {
+		if !handedOff {
+			settlePodmanApp(name, was)
+		}
+	}()
 
 	// set store_app_id (by convention is the same as app name at install time if it does not exist)
 	_, isStoreApp := composeApp.SetStoreAppID(composeApp.Name)

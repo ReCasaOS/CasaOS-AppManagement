@@ -161,6 +161,10 @@ func EngineForInstall(ctx context.Context, app *ComposeApp, kind string) (engine
 		return engine.Docker, fmt.Errorf("%w: `%s`", ErrUnknownEngine, kind)
 	}
 
+	if installed && app.engine() != wanted {
+		return engine.Docker, ErrOtherEngine
+	}
+
 	if wanted == engine.Podman {
 		if err := podmanAnswers(ctx); err != nil {
 			return engine.Docker, fmt.Errorf("%w: %w", ErrPodmanMissing, err)
@@ -174,10 +178,6 @@ func EngineForInstall(ctx context.Context, app *ComposeApp, kind string) (engine
 				return engine.Docker, fmt.Errorf("service `%s` is built on the box: %w", name, ErrNotOnPodman)
 			}
 		}
-	}
-
-	if installed && app.engine() != wanted {
-		return engine.Docker, ErrOtherEngine
 	}
 
 	return wanted, nil

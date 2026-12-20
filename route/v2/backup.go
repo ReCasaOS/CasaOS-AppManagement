@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -22,6 +23,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	"github.com/ReCasaOS/CasaOS-Common/utils"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"github.com/docker/compose/v5/pkg/api"
 	"github.com/labstack/echo/v4"
 	"go.uber.org/zap"
 )
@@ -762,9 +764,16 @@ func installFromBackup(ctx context.Context, name string, compose, env []byte) (*
 		return nil, err
 	}
 
-	// back on Docker, whatever an install that failed left written
-	if err := service.PodmanApps.Set(name, false); err != nil {
+	// back on Docker, whatever an install that failed left written. One whose containers are still
+	// there, under a compose file that does not load, stays on its engine
+	stacks, err := service.ListComposeStacks(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if !slices.ContainsFunc(stacks, func(s api.Stack) bool { return s.ID == name }) {
+		if err := service.PodmanApps.Set(name, false); err != nil {
+			return nil, err
+		}
 	}
 	if err := composeApp.PullAndInstall(ctx); err != nil {
 		return nil, err

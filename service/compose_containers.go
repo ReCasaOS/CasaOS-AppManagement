@@ -29,6 +29,9 @@ var ListAllComposeContainers = func(ctx context.Context) (map[string]map[string]
 	podman, err := composeContainersOf(listing, engine.Podman)
 	if err != nil {
 		// its apps read as having no container, which is what can be said of them
+		for _, app := range PodmanApps.List() {
+			delete(groups, app)
+		}
 		logger.Error("Podman's containers cannot be listed", zap.Error(err))
 		return groups, nil
 	}

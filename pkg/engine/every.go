@@ -24,7 +24,7 @@ func NewEvery() (*Every, error) {
 	if err != nil {
 		return nil, err
 	}
-	podman, err := Podman.Client()
+	podman, err := Podman.client()
 	if err != nil {
 		docker.Close()
 		return nil, err
@@ -42,7 +42,7 @@ func (e *Every) Close() error {
 // answer takes nothing from Docker's: the list of the engines says it is down.
 func (e *Every) ContainerList(ctx context.Context, o container.ListOptions) ([]container.Summary, error) {
 	list, err := e.docker.ContainerList(ctx, o)
-	if err != nil || !PodmanHere() {
+	if err != nil || !PodmanHere() || Podman.answers() != nil {
 		return list, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -80,10 +80,15 @@ func (e *Every) ContainerStatsOneShot(ctx context.Context, id string) (container
 // Podman alone for one its last list had.
 func ask[T any](e *Every, id string, question func(*client.Client) (T, error)) (T, error) {
 	if e.OnPodman(id) {
+		if err := Podman.answers(); err != nil {
+			var none T
+			return none, err
+		}
+
 		return question(e.podman)
 	}
 	answer, err := question(e.docker)
-	if cerrdefs.IsNotFound(err) && PodmanHere() {
+	if cerrdefs.IsNotFound(err) && PodmanHere() && Podman.answers() == nil {
 		if other, otherErr := question(e.podman); otherErr == nil {
 			return other, nil
 		}

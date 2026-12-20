@@ -58,7 +58,11 @@ func (a *AppManagement) DeleteContainer(ctx echo.Context, id codegen.ContainerID
 	// common case and should not need one.
 	_ = ctx.Bind(&request)
 
-	on := engine.OfContainer(ctx.Request().Context(), string(id))
+	on, err := engine.FindContainer(ctx.Request().Context(), string(id))
+	if err != nil {
+		message := err.Error()
+		return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
+	}
 	inspected, err := service.MyService.Docker().DescribeContainer(ctx.Request().Context(), string(id))
 	if err != nil {
 		message := err.Error()

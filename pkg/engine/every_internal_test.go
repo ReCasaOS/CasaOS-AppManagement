@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
@@ -90,11 +92,41 @@ func TestPodmanBehindDockersHostIsNoSecondEngine(t *testing.T) {
 	was := podmanSocket
 	t.Cleanup(func() { podmanSocket = was })
 	podmanSocket = onSocket(t, "one")
+	t.Setenv(client.EnvOverrideHost, "")
 	if !PodmanHere() {
 		t.Fatal("Podman's socket is there")
 	}
 	t.Setenv(client.EnvOverrideHost, Podman.Host)
 	if PodmanHere() {
 		t.Error("the engine behind Docker's host counts twice")
+	}
+}
+
+// A Podman that takes the questions and never answers costs one wait, not one a question.
+func TestAMutePodmanIsAskedOnce(t *testing.T) {
+	wasSocket, wasPodman := podmanSocket, Podman
+	t.Cleanup(func() { podmanSocket, Podman, mute.until = wasSocket, wasPodman, time.Time{} })
+	t.Setenv(client.EnvOverrideHost, "unix://"+onSocket(t, "in-docker"))
+	podmanSocket = filepath.Join(t.TempDir(), "mute.sock")
+	listener, err := net.Listen("unix", podmanSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	Podman = Engine{Host: "unix://" + podmanSocket}
+
+	if _, err := Podman.Client(); !errors.Is(err, ErrMute) {
+		t.Fatalf("a mute Podman: %v", err)
+	}
+	asked := time.Now()
+	if on, err := FindContainer(context.Background(), "in-docker"); err != nil || on != Docker {
+		t.Errorf("Docker's container: %v, %v", on, err)
+	}
+	// it could be Podman's: nothing is to be done on it
+	if _, err := FindContainer(context.Background(), "nowhere"); !errors.Is(err, ErrMute) {
+		t.Errorf("a container Docker does not have: %v", err)
+	}
+	if waited := time.Since(asked); waited > time.Second {
+		t.Errorf("asked again for %s", waited)
 	}
 }

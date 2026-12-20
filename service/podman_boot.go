@@ -108,11 +108,16 @@ func rememberAllStopped(ctx context.Context, open func() (podmanContainers, func
 	}
 	defer closeIt()
 	list, err := exitedOfApps(ctx, cli)
+	if err != nil {
+		return err
+	}
 	for _, c := range list {
-		rememberPodmanStopped(c.ID, true)
+		if err := podmanStopped.Set(c.ID, true); err != nil {
+			return err
+		}
 	}
 
-	return err
+	return nil
 }
 
 func exitedOfApps(ctx context.Context, cli podmanContainers) ([]container.Summary, error) {
@@ -150,11 +155,15 @@ func startPodmanContainers(ctx context.Context, open func() (podmanContainers, f
 			continue
 		}
 		app := c.Labels[api.ProjectLabel]
-		if busy(app) {
-			done = false
+		// held, or a restore could begin and copy under a container that starts
+		end, err := Begin(app, "boot start")
+		if err != nil {
+			done, last = false, err
 			continue
 		}
-		if err := cli.ContainerStart(ctx, c.ID, container.StartOptions{}); err != nil {
+		err = cli.ContainerStart(ctx, c.ID, container.StartOptions{})
+		end()
+		if err != nil {
 			logger.Error("a container of Podman did not start after the boot", zap.Error(err), zap.String("app", app), zap.String("container", strings.Join(c.Names, " ")))
 			done, last = false, err
 		}

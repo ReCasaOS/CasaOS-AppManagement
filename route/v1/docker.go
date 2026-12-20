@@ -161,7 +161,11 @@ func UpdateSetting(ctx echo.Context) error {
 	}
 
 	// the new container would be Docker's
-	if engine.OfContainer(ctx.Request().Context(), id) != engine.Docker {
+	on, err := engine.FindContainer(ctx.Request().Context(), id)
+	if err != nil {
+		return ctx.JSON(http.StatusInternalServerError, modelCommon.Result{Success: common_err.SERVICE_ERROR, Message: err.Error()})
+	}
+	if on != engine.Docker {
 		return ctx.JSON(http.StatusBadRequest, modelCommon.Result{Success: common_err.INVALID_PARAMS, Message: service.ErrNotOnPodman.Error()})
 	}
 
@@ -324,7 +328,11 @@ func AppUsageList(ctx echo.Context) error {
 }
 
 func uninstall(ctx context.Context, container *types.ContainerJSON, isDelete bool) error {
-	on := engine.OfContainer(ctx, container.ID) // asked before the container is gone
+	// asked before the container is gone
+	on, err := engine.FindContainer(ctx, container.ID)
+	if err != nil {
+		return err
+	}
 	// step：停止容器
 	if err := func() error {
 		go service.PublishEventWrapper(ctx, common.EventTypeContainerStopBegin, nil)

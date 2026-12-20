@@ -6,6 +6,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -63,8 +64,11 @@ var (
 // boxes have no Podman and must pay nothing for it.
 func PodmanHere() bool {
 	podman, err := os.Stat(podmanSocket)
-	if err != nil || os.Getenv(client.EnvOverrideHost) == Podman.Host {
+	if err != nil {
 		return false
+	}
+	if host := os.Getenv(client.EnvOverrideHost); host != "" {
+		return host != Podman.Host
 	}
 	docker, err := os.Stat(dockerSocket)
 
@@ -90,16 +94,29 @@ func All() []Engine {
 // OfContainer is the engine that has the container: Docker unless only Podman knows it. For an id,
 // which no two engines share; a name can be in both, and Docker's wins.
 func OfContainer(ctx context.Context, id string) Engine {
-	if !PodmanHere() || Docker.hasContainer(ctx, id) {
-		return Docker
+	on, _ := FindContainer(ctx, id)
+
+	return on
+}
+
+// FindContainer is OfContainer for what must not be done on the wrong engine: it fails when an
+// engine could not be asked.
+func FindContainer(ctx context.Context, id string) (Engine, error) {
+	if !PodmanHere() {
+		return Docker, nil
+	}
+	inDocker, errDocker := Docker.hasContainer(ctx, id)
+	if inDocker {
+		return Docker, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	if !Podman.hasContainer(ctx, id) {
-		return Docker
+	inPodman, errPodman := Podman.hasContainer(ctx, id)
+	if inPodman {
+		return Podman, nil
 	}
 
-	return Podman
+	return Docker, errors.Join(errDocker, errPodman)
 }
 
 // Health is what the last health check of the container found, "" when there is none.
@@ -175,19 +192,68 @@ func (e Engine) StoppedByPerson(ctx context.Context, id string) (bool, error) {
 	return c.State.StoppedByUser, err
 }
 
-func (e Engine) hasContainer(ctx context.Context, id string) bool {
+func (e Engine) hasContainer(ctx context.Context, id string) (bool, error) {
 	cli, err := e.Client()
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer cli.Close()
 	_, err = cli.ContainerInspect(ctx, id)
+	if client.IsErrNotFound(err) {
+		return false, nil
+	}
 
-	return err == nil
+	return err == nil, err
+}
+
+// ErrMute is a Podman that takes the questions and does not answer them.
+var ErrMute = errors.New("Podman does not answer")
+
+// muteFor is how long a mute Podman is not asked again: each question costs its whole timeout, and
+// the dashboard asks every few seconds.
+const muteFor = 30 * time.Second
+
+var mute struct {
+	sync.Mutex
+	until time.Time
+}
+
+// answers fails for a Podman that is mute, so that nobody waits for it: most of what is asked of an
+// engine has no deadline of its own. One that is stopped says so by itself, and at once.
+func (e Engine) answers() error {
+	if e == Docker {
+		return nil
+	}
+	mute.Lock()
+	defer mute.Unlock()
+	if time.Now().Before(mute.until) {
+		return ErrMute
+	}
+	cli, err := e.client()
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	if _, _ = cli.Ping(ctx); ctx.Err() != nil {
+		mute.until = time.Now().Add(muteFor)
+		return ErrMute
+	}
+
+	return nil
 }
 
 // Client is a client of the engine, at the API version the engine speaks.
 func (e Engine) Client(opts ...client.Opt) (*client.Client, error) {
+	if err := e.answers(); err != nil {
+		return nil, err
+	}
+
+	return e.client(opts...)
+}
+
+func (e Engine) client(opts ...client.Opt) (*client.Client, error) {
 	// the environment is Docker's: its certificates do not go to another engine's socket
 	address := client.FromEnv
 	if e.Host != "" {
@@ -199,6 +265,9 @@ func (e Engine) Client(opts ...client.Opt) (*client.Client, error) {
 
 // Moby is the same client from Docker's newer SDK, the one Compose uses.
 func (e Engine) Moby() (*mobyclient.Client, error) {
+	if err := e.answers(); err != nil {
+		return nil, err
+	}
 	if e.Host != "" {
 		return mobyclient.New(mobyclient.WithHost(e.Host))
 	}
@@ -209,6 +278,9 @@ func (e Engine) Moby() (*mobyclient.Client, error) {
 // CLI is what Compose works through. What it prints goes to out, or to this
 // process's own output when out is nil.
 func (e Engine) CLI(out io.Writer) (*command.DockerCli, error) {
+	if err := e.answers(); err != nil {
+		return nil, err
+	}
 	var opts []command.CLIOption
 	if out != nil {
 		opts = append(opts, command.WithOutputStream(out), command.WithErrorStream(out))
