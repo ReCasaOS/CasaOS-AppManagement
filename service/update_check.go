@@ -240,7 +240,8 @@ func (a *ComposeApp) StartUpdateCheck() error {
 
 // lookAtUpdate is the check itself. before is the images an earlier one left.
 func (a *ComposeApp) lookAtUpdate(ctx context.Context, newComposeYAML []byte, before []string) updateCheck {
-	check := updateCheck{view: codegen.UpdateCheck{Images: []codegen.UpdateCheckImage{}, UnchangedIds: []string{}}}
+	// what an earlier check left stays this one's until it is looked at again
+	check := updateCheck{pulled: slices.Clone(before), view: codegen.UpdateCheck{Images: []codegen.UpdateCheckImage{}, UnchangedIds: []string{}}}
 	failed := func(err error) updateCheck {
 		logger.Info("the update could not be checked", zap.Error(err), zap.String("name", a.Name))
 		message := err.Error()
@@ -334,23 +335,25 @@ type checkedImages struct {
 // pullCandidates downloads the images of next and says what the update would change. What was
 // brought is filled on an error too.
 func (a *ComposeApp) pullCandidates(ctx context.Context, cli imageTagger, next *ComposeApp) (found checkedImages, err error) {
-	names := map[string]string{} // what the compose file calls each image of refs
+	names := map[string]string{} // what the compose file calls each service's image
 	pinned := map[string]string{}
 	for _, name := range pulledServiceNames(next.Services) {
 		service := next.Services[name]
 		if service.Image == "" {
 			continue
 		}
+		names[name] = service.Image
 		if _, ok := pinned[service.Image]; !ok {
 			ref, brought, err := fetchByDigest(ctx, a.engine(), cli, service.Image)
-			if err != nil {
-				return found, fmt.Errorf("%s could not be downloaded: %w", service.Image, err)
-			}
-			pinned[service.Image], names[ref] = ref, service.Image
-			found.refs = append(found.refs, ref)
+			// downloaded and then not readable is still this check's to remove
 			if brought {
 				found.brought = append(found.brought, ref)
 			}
+			if err != nil {
+				return found, fmt.Errorf("%s could not be downloaded: %w", service.Image, err)
+			}
+			pinned[service.Image] = ref
+			found.refs = append(found.refs, ref)
 		}
 		// next is this check's own copy: from here on it names the images by digest
 		service.Image = pinned[service.Image]
@@ -362,7 +365,7 @@ func (a *ComposeApp) pullCandidates(ctx context.Context, cli imageTagger, next *
 	}
 	changes := map[string]bool{}
 	for i, c := range found.candidates {
-		if name, ok := names[c.ref]; ok {
+		if name, ok := names[c.service]; ok {
 			found.candidates[i].ref = name
 		}
 		for _, old := range c.olds {
@@ -385,7 +388,9 @@ func (a *ComposeApp) pullCandidates(ctx context.Context, cli imageTagger, next *
 		if !stays || changes[c.Labels[api.ServiceLabel]+" "+c.ImageID] || slices.Contains(found.unchanged, c.ImageID) {
 			continue
 		}
-		if _, err := cli.ImageInspect(ctx, service.Image); err == nil {
+		// unchanged only when it is the very image, or what its tag holds for its platform: an
+		// image candidateImages could not read is not said to stay
+		if img, err := cli.ImageInspect(ctx, service.Image); err == nil && (img.ID == c.ImageID || runsPulled(ctx, cli, c, service)) {
 			found.unchanged = append(found.unchanged, c.ImageID)
 		}
 	}

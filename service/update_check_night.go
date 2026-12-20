@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -115,7 +116,8 @@ func (a *ComposeApp) checkAtNight(ctx context.Context) (busy bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	if a.updateCheckHolds(ctx, refs) {
+	// a local tag can name another image under the same words: only digests are confirmed
+	if !slices.ContainsFunc(refs, func(ref string) bool { return !strings.Contains(ref, "@") }) && a.updateCheckHolds(ctx, refs) {
 		return false, nil
 	}
 	if room, err := dockerRoom(ctx); err != nil || room < updateCheckMinRoom {
@@ -125,7 +127,8 @@ func (a *ComposeApp) checkAtNight(ctx context.Context) (busy bool, err error) {
 	if err := a.StartUpdateCheck(); err != nil {
 		return errors.As(err, &ErrAppBusy{}), err
 	}
-	for UpdateCheckOf(a.Name).State == updateCheckRunning {
+	// the worker, not its answer: an uninstall drops the answer while the worker still runs
+	for appOperationRunning(a.Name, updateCheckKind+"-scan") {
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()

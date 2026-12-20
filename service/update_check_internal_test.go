@@ -190,6 +190,15 @@ func TestUpdateCheckFailsWhenTheImageCannotBeDownloaded(t *testing.T) {
 	assert.Equal(t, r.daemon.tags["app:latest"], "sha256:old")
 }
 
+// A check that fails before it looks at anything keeps what an earlier one left to remove.
+func TestUpdateCheckFailingEarlyKeepsWhatWasLeft(t *testing.T) {
+	r := checkRig(t, parted(nil, nil))
+
+	check := r.app.lookAtUpdate(context.Background(), []byte("services: ["), []string{"app@" + otherDigest})
+	assert.Equal(t, check.view.State, updateCheckFailed)
+	assert.DeepEqual(t, check.pulled, []string{"app@" + otherDigest})
+}
+
 // One service moves, the other does not, and one the update drops is spoken of nowhere.
 func TestUpdateCheckTellsUnchangedFromDropped(t *testing.T) {
 	r := checkRig(t, parted([]string{"CVE-1"}, nil))

@@ -3656,9 +3656,10 @@ paths:
     get:
       summary: Which vulnerabilities the app's update would fix, as last checked
       description: |-
-        Owner only. `state` is `none` when nothing was checked, or too long ago (a day), or
-        before this service started. An image in neither `images` nor `unchanged_ids` was not
-        looked at.
+        Owner only. `state` is `none` when nothing was checked, or the answer no longer holds:
+        older than eight days, or 48 hours without the night confirming that the registry still
+        publishes what was looked at. Answers are kept on disk across restarts. An image in
+        neither `images` nor `unchanged_ids` was not looked at.
       operationId: getUpdateCheck
       tags:
         - Compose methods
