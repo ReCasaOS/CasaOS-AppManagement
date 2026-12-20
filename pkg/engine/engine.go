@@ -210,8 +210,8 @@ func (e Engine) hasContainer(ctx context.Context, id string) (bool, error) {
 var ErrMute = errors.New("Podman does not answer")
 
 // muteFor is how long a mute Podman is not asked again: each question costs its whole timeout, and
-// the dashboard asks every few seconds.
-const muteFor = 30 * time.Second
+// the dashboard asks every few seconds. Its apps read as unknown for as long once it answers again.
+const muteFor = 10 * time.Second
 
 var mute struct {
 	sync.Mutex
