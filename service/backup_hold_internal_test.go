@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,7 +122,8 @@ func TestAFailureToStopPutsBackWhatWasAlreadyDown(t *testing.T) {
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(docker.started, ",") != "c1" {
+	// c2 too: a stop that reports an error can have worked, and a start of what runs does nothing
+	if strings.Join(docker.started, ",") != "c2,c1" {
 		t.Fatalf("what went down comes back up: %v", docker.started)
 	}
 }
@@ -152,6 +154,44 @@ func TestEveryContainerIsStartedEvenAfterOneFails(t *testing.T) {
 
 	if strings.Join(docker.started, ",") != "c3,c1" {
 		t.Fatalf("the others still came back: %v", docker.started)
+	}
+
+	held, err := readHeld()
+	if err != nil || len(held) != 1 {
+		t.Fatalf("the note stays for the next startup: %v %v", held, err)
+	}
+}
+
+// networkDocker refuses to start client while server, whose network it uses, is off.
+type networkDocker struct {
+	fakeDocker
+	client, server string
+}
+
+func (d *networkDocker) StartContainer(id string) error {
+	if id == d.client && !slices.Contains(d.started, d.server) {
+		return errors.New("cannot join network of a non running container")
+	}
+
+	return d.fakeDocker.StartContainer(id)
+}
+
+func TestAContainerThatNeedsAnotherGetsASecondTry(t *testing.T) {
+	holdNoteInTempDir(t)
+
+	docker := &networkDocker{client: "c2", server: "c1"}
+	release, err := holdApp(context.Background(), docker, "vpn", lists([2]string{"c1", "running"}, [2]string{"c2", "running"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(docker.started, ",") != "c1,c2" {
+		t.Fatalf("both came back: %v", docker.started)
+	}
+	if held, err := readHeld(); err != nil || len(held) != 0 {
+		t.Fatalf("nothing left to bring back: %v %v", held, err)
 	}
 }
 

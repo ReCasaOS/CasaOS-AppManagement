@@ -27,6 +27,10 @@ type ErrAppBusy struct {
 }
 
 func (e ErrAppBusy) Error() string {
+	if e.Running == linkedBackupKind {
+		return fmt.Sprintf("`%s` is busy: %s", e.App, linkedBusyReason)
+	}
+
 	return fmt.Sprintf("`%s` is busy: %s in progress", e.App, e.Running)
 }
 
@@ -35,9 +39,11 @@ var appOperations = struct {
 	running map[string]string
 	// marked is what runs on an app without holding it: see markInProgress
 	marked map[string][]string
+	// linkedTo is, for an app held as linkedBackupKind, the app whose copy it is stopped for
+	linkedTo map[string]string
 	// cleaning is set while a cleanup decides what is nobody's and deletes it: see beginCleanup
 	cleaning bool
-}{running: map[string]string{}, marked: map[string][]string{}}
+}{running: map[string]string{}, marked: map[string][]string{}, linkedTo: map[string]string{}}
 
 // Begin claims app for an operation of the given kind, or refuses with ErrAppBusy. end
 // releases it; calling it more than once is harmless.
@@ -60,6 +66,7 @@ func Begin(app, kind string) (end func(), err error) {
 			appOperations.Lock()
 			defer appOperations.Unlock()
 			delete(appOperations.running, app)
+			delete(appOperations.linkedTo, app)
 		})
 	}, nil
 }
@@ -209,16 +216,20 @@ func beginWaiting(ctx context.Context, app, kind string, patience time.Duration)
 			return end, nil
 		}
 
+		var busy ErrAppBusy
+		_ = errors.As(err, &busy)
 		if !waited {
 			waited = true
 
-			var busy ErrAppBusy
-			_ = errors.As(err, &busy)
 			logger.Info("waiting for the app to come free",
 				zap.String("app", app), zap.String("for", kind), zap.String("held_by", busy.Running))
 		}
 
-		if time.Now().After(deadline) {
+		// an app stopped for another's copy comes free when that copy ends, however long it is:
+		// its own backup is not lost for that, and has all its patience for what comes next
+		if kind == "backup" && busy.Running == linkedBackupKind {
+			deadline = time.Now().Add(patience)
+		} else if time.Now().After(deadline) {
 			return nil, err
 		}
 

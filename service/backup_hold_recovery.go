@@ -133,7 +133,9 @@ func RecoverHeldApps(docker containerStopStarter) {
 	for app := range held {
 		apps = append(apps, app)
 	}
+	// the last stopped first, as a release does: an app goes down after those that use it
 	sort.Strings(apps)
+	sort.SliceStable(apps, func(i, j int) bool { return held[apps[i]].Since.After(held[apps[j]].Since) })
 
 	for _, app := range apps {
 		record := held[app]

@@ -581,6 +581,8 @@ func runsFor(ctx echo.Context, records []service.BackupRunRecord) []codegen.Back
 				record.Error = "failed"
 			}
 		}
+		// nor the names of the linked apps the caller does not see
+		record.AlsoStopped, record.NotStopped = only(record.AlsoStopped, visible), only(record.NotStopped, visible)
 		out = append(out, backupRunOut(record))
 	}
 
@@ -797,8 +799,18 @@ func backupRunOut(record service.BackupRunRecord) codegen.BackupRunRecord {
 		Scheduled: &record.Scheduled, ContainersStopped: &record.ContainersStopped,
 		Copied: &record.Copied, SkippedCount: &record.SkippedCount, Bytes: &record.Bytes,
 		Error: &record.Error, Restore: &record.Restore, Warning: &record.Warning,
-		FleetAsOf: timeOrNil(record.FleetAsOf),
+		FleetAsOf:   timeOrNil(record.FleetAsOf),
+		AlsoStopped: namesOrNil(record.AlsoStopped), NotStopped: namesOrNil(record.NotStopped),
 	}
+}
+
+// namesOrNil leaves an empty list out of the answer.
+func namesOrNil(names []string) *[]string {
+	if len(names) == 0 {
+		return nil
+	}
+
+	return &names
 }
 
 // timeOrNil leaves a zero time out of the answer.
@@ -1059,4 +1071,60 @@ func (a *AppManagement) SetBackupExclusions(ctx echo.Context) error {
 	}
 
 	return a.BackupExclusions(ctx)
+}
+
+// only is the names keep says yes to.
+func only(names []string, keep func(string) bool) []string {
+	kept := []string{}
+	for _, name := range names {
+		if keep(name) {
+			kept = append(kept, name)
+		}
+	}
+
+	return kept
+}
+
+// BackupStopWith lists, by app, the apps stopped along with it for its copy.
+func (a *AppManagement) BackupStopWith(ctx echo.Context) error {
+	links, err := service.BackupStopWith()
+	if err != nil {
+		return backupError(ctx, err)
+	}
+
+	visible := visibleFilter(ctx)
+	out := map[string][]string{}
+	for app, others := range links {
+		if others = only(others, visible); visible(app) && len(others) > 0 {
+			out[app] = others
+		}
+	}
+
+	return ctx.JSON(http.StatusOK, codegen.BackupStopWithOK{Data: &codegen.BackupStopWith{Links: out}})
+}
+
+// SetBackupStopWith replaces them. Read strictly, as the exclusions are.
+func (a *AppManagement) SetBackupStopWith(ctx echo.Context) error {
+	var body struct {
+		Links *map[string][]string `json:"links"`
+	}
+	decoder := json.NewDecoder(ctx.Request().Body)
+	decoder.DisallowUnknownFields()
+	err := decoder.Decode(&body)
+	if err == nil && decoder.Decode(&struct{}{}) != io.EOF {
+		err = errors.New("trailing data")
+	}
+	if err != nil || body.Links == nil {
+		return backupBadRequest(ctx, errors.New("linked apps are JSON with links, a list of apps by app"))
+	}
+
+	err = service.SetBackupStopWith(*body.Links)
+	if errors.Is(err, service.ErrInvalidBackupStopWith) {
+		return backupBadRequest(ctx, err)
+	}
+	if err != nil {
+		return backupError(ctx, err)
+	}
+
+	return a.BackupStopWith(ctx)
 }

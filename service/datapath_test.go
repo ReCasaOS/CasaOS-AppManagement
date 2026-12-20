@@ -11,10 +11,10 @@ import (
 func TestApplyDataPath(t *testing.T) {
 	prevStats, prevGit, prevLog, prevHold, prevSched, prevImg := StatsDir, gitAppsDir, BackupLogPath, BackupHoldPath, BackupSchedulePath, imageUpdateStatePath
 	prevKey, prevCache, prevChecks, prevExclusions, prevVisibility, prevHidden := restic.KeyDir, restic.CacheDir, ResticCheckPath, BackupExclusionsPath, VisibilityPath, DashboardHiddenPath
-	prevRoot := systemDataRoot
+	prevRoot, prevStopWith := systemDataRoot, BackupStopWithPath
 	t.Cleanup(func() {
 		// the box backup's tests count on the data folder being where it was
-		systemDataRoot = prevRoot
+		systemDataRoot, BackupStopWithPath = prevRoot, prevStopWith
 		StatsDir, gitAppsDir, BackupLogPath, BackupHoldPath, BackupSchedulePath, imageUpdateStatePath = prevStats, prevGit, prevLog, prevHold, prevSched, prevImg
 		restic.KeyDir, restic.CacheDir, ResticCheckPath, BackupExclusionsPath, VisibilityPath, DashboardHiddenPath = prevKey, prevCache, prevChecks, prevExclusions, prevVisibility, prevHidden
 	})
@@ -31,6 +31,7 @@ func TestApplyDataPath(t *testing.T) {
 		"BackupHoldPath":       filepath.Join(root, "backups", "holding.json"),
 		"BackupSchedulePath":   filepath.Join(root, "backups", "schedules.json"),
 		"BackupExclusionsPath": filepath.Join(root, "backups", "exclusions.json"),
+		"BackupStopWithPath":   filepath.Join(root, "backups", "stop-with.json"),
 		"imageUpdateStatePath": filepath.Join(root, "image_updates.json"),
 		"ResticCheckPath":      filepath.Join(root, "backups", "restic-checks.json"),
 		"VisibilityPath":       filepath.Join(root, "visibility.json"),
@@ -43,6 +44,7 @@ func TestApplyDataPath(t *testing.T) {
 		"BackupHoldPath":       BackupHoldPath,
 		"BackupSchedulePath":   BackupSchedulePath,
 		"BackupExclusionsPath": BackupExclusionsPath,
+		"BackupStopWithPath":   BackupStopWithPath,
 		"imageUpdateStatePath": imageUpdateStatePath,
 		"ResticCheckPath":      ResticCheckPath,
 		"VisibilityPath":       VisibilityPath,

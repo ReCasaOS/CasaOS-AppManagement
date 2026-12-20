@@ -127,6 +127,8 @@ func ForceSchedules(ctx context.Context, request ForceRequest, runner backupRunn
 			refuse(schedule, "this schedule cannot be read: "+unreadable.Error())
 		case running:
 			refuse(schedule, "already running")
+		case busy[schedule.App] == linkedBackupKind:
+			refuse(schedule, linkedBusyReason)
 		case busy[schedule.App] != "":
 			refuse(schedule, fmt.Sprintf("another operation is running on this app (%s)", busy[schedule.App]))
 		default:

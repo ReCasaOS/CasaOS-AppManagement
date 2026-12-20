@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // A restore of the box sets files aside while it copies: no test does so in the host's own
@@ -15,6 +16,9 @@ func TestMain(m *testing.M) {
 	}
 	moduleKeptDir = filepath.Join(dir, "modules-kept")
 	vmHandoffDir = filepath.Join(dir, "virt-definitions-restored")
+	// no link of the host's is followed, and nothing waits for an app to be ready
+	BackupStopWithPath = filepath.Join(dir, "stop-with.json")
+	linkedPatience, linkedSettle, linkedPoll = 50*time.Millisecond, 0, time.Millisecond
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

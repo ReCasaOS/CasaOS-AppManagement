@@ -22,7 +22,11 @@ func (a *AppManagement) AppOperations(ctx echo.Context) error {
 		if operation.Kind == "sync" && !owner {
 			app = "sync"
 		}
-		operations = append(operations, codegen.AppOperation{App: app, Kind: operation.Kind})
+		out := codegen.AppOperation{App: app, Kind: operation.Kind}
+		if copied := stoppedForCopyOf(operation.App); copied != "" && visible(copied) {
+			out.CopyOf = &copied
+		}
+		operations = append(operations, out)
 	}
 
 	// an upgrade that cannot be ruled out is told as open, as the scheduler reads it
@@ -36,3 +40,6 @@ var osUpgradeOpen = service.OSUpgradeOpen
 
 // runningOperations is a variable so a test can run a sync without a pass.
 var runningOperations = service.RunningOperations
+
+// stoppedForCopyOf is a variable so a test can link two apps without a copy.
+var stoppedForCopyOf = service.StoppedForCopyOf

@@ -67,6 +67,11 @@ type BackupManifest struct {
 	// copied. A backup taken from a running database may not restore, and the only
 	// thing worse than knowing that is not knowing it.
 	ContainersStopped bool `json:"containers_stopped"`
+	// AlsoStopped is the linked apps stopped for this copy, and NotStopped those that were to
+	// be and were not: busy, or answering DNS (see holdLinked). Optional, so the format version
+	// stays.
+	AlsoStopped []string `json:"also_stopped,omitempty"`
+	NotStopped  []string `json:"not_stopped,omitempty"`
 	// Git is where the code of an app deployed from its repository comes from. Optional, so
 	// the format version stays: an older reader ignores it.
 	Git *BackupGit `json:"git,omitempty"`

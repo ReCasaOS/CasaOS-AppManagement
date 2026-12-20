@@ -44,6 +44,7 @@ func finishBackupRecordWith(record *BackupRunRecord, manifest BackupManifest, er
 	record.FinishedAt = backupClock()
 	if !record.Restore {
 		record.ContainersStopped = manifest.ContainersStopped
+		record.AlsoStopped, record.NotStopped = manifest.AlsoStopped, manifest.NotStopped
 	}
 	record.Copied = len(manifest.Operations)
 	record.SkippedCount = len(manifest.Skipped)

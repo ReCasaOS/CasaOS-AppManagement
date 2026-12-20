@@ -52,6 +52,12 @@ func (a *AppManagement) SetComposeAppContainerStatus(ctx echo.Context, id codege
 		return ctx.JSON(http.StatusNotFound, codegen.ResponseNotFound{Message: &message})
 	}
 
+	if codegen.SetComposeAppContainerStatusJSONBody(action) != codegen.SetComposeAppContainerStatusJSONBodyStop {
+		if err := service.HeldForCopy(id); err != nil {
+			return conflictOrServerError(ctx, err)
+		}
+	}
+
 	// The app in the path is what authorises the container in the path. Without
 	// this, any container ID on the host could be stopped through the route of an
 	// app that has nothing to do with it.
