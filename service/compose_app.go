@@ -1194,6 +1194,9 @@ func (a *ComposeApp) pullAndApplyCopy(ctx context.Context, newComposeYAML []byte
 		if policy != copyNone || success {
 			forgetInterruptedNote(a.Name)
 		}
+		if success {
+			forgetUpdateCheck(a.Name)
+		}
 	}()
 	var blocked *UpdateBlockedError
 	noRoom := false // no room for the copy, or none told: stopped before anything was touched, like a blocked update

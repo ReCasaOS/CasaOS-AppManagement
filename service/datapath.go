@@ -28,6 +28,7 @@ func ApplyDataPath(root string) string {
 	DashboardHiddenPath = filepath.Join(root, "dashboard-hidden.json")
 	UpdateChecksOffPath = filepath.Join(root, "update-checks-off.json")
 	UpdateWithoutCopyPath = filepath.Join(root, "update-without-copy.json")
+	UpdateChecksPath = filepath.Join(root, "update-checks.json")
 	PodmanAppsPath = filepath.Join(root, "podman-apps.json")
 	PodmanStoppedPath = filepath.Join(root, "podman-stopped.json")
 	podmanBootPath = filepath.Join(root, "podman-boot-id")

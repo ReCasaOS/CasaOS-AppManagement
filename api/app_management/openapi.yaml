@@ -3652,6 +3652,53 @@ paths:
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
+  /update-check/{app}:
+    get:
+      summary: Which vulnerabilities the app's update would fix, as last checked
+      description: |-
+        Owner only. `state` is `none` when nothing was checked, or the answer no longer holds:
+        older than eight days, or 48 hours without the night confirming that the registry still
+        publishes what was looked at. Answers are kept on disk across restarts. An image in
+        neither `images` nor `unchanged_ids` was not looked at.
+      operationId: getUpdateCheck
+      tags:
+        - Compose methods
+      parameters:
+        - $ref: "#/components/parameters/VisibilityApp"
+      responses:
+        "200":
+          $ref: "#/components/responses/UpdateCheckOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+
+    post:
+      summary: Check which vulnerabilities the app's update would fix, without updating
+      description: |-
+        Owner only. Downloads the images of the update and has the scan module compare them
+        with those the app runs, in the background. The app is left as it is, and no
+        tag moves. 400 without the scan module, 409 when another operation holds the app or
+        a check of it runs.
+      operationId: startUpdateCheck
+      tags:
+        - Compose methods
+      parameters:
+        - $ref: "#/components/parameters/VisibilityApp"
+      responses:
+        "202":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/ResponseConflict"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
   /update-without-copy/{app}:
     get:
       summary: Whether an app is updated without a copy of its data
@@ -4336,6 +4383,17 @@ components:
               - properties:
                   data:
                     $ref: "#/components/schemas/BeforeUpdate"
+
+    UpdateCheckOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    $ref: "#/components/schemas/UpdateCheck"
 
     UpdateWithoutCopyOK:
       description: OK
@@ -5398,6 +5456,68 @@ components:
           description: The folders the app uses that the copy does not hold, and a go-back does not write.
           items:
             type: string
+
+    UpdateCheck:
+      type: object
+      required: [state, images, unchanged_ids]
+      properties:
+        state:
+          description: "`none`, `running`, `done` or `failed`."
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        message:
+          description: Why the check failed.
+          type: string
+        images:
+          description: The images the update would change.
+          type: array
+          items:
+            $ref: "#/components/schemas/UpdateCheckImage"
+        unchanged_ids:
+          description: The images the app runs that the update leaves as they are, by ID.
+          type: array
+          items:
+            type: string
+
+    UpdateCheckImage:
+      type: object
+      required: [service, image, current_id, candidate_id, verdict, fixed_ids, remaining_ids, added]
+      properties:
+        service:
+          type: string
+        image:
+          description: The image in the update's compose file.
+          type: string
+        current_id:
+          type: string
+        candidate_id:
+          type: string
+        verdict:
+          description: "`worse` (more critical vulnerabilities), `not_worse` or `unknown`."
+          type: string
+        reason:
+          description: Why the verdict is unknown.
+          type: string
+        fixed_ids:
+          description: The vulnerabilities of the current image, critical and high, that the update no longer has.
+          type: array
+          items:
+            type: string
+        remaining_ids:
+          description: Those it still has. One in neither list was not looked for.
+          type: array
+          items:
+            type: string
+        added:
+          description: The critical vulnerabilities the update brings.
+          type: array
+          items:
+            $ref: "#/components/schemas/BlockedFinding"
 
     UpdateWithoutCopy:
       type: object

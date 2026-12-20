@@ -244,6 +244,15 @@ func main() {
 			panic(err)
 		}
 
+		// Each night, once the scan module has scanned, the updates of the apps it flags are
+		// looked at, so an update that fixes nothing is no longer offered as the fix. Ten
+		// minutes so that an app busy at the first tick is tried again.
+		if _, err := crontab.AddFunc("@every 10m", func() {
+			service.RunDueUpdateChecks(ctx, service.BoxNow())
+		}); err != nil {
+			panic(err)
+		}
+
 		// An app's container that crashes, turns unhealthy or keeps restarting, told on
 		// the message bus for the core's alerts. Docker's own events rather than a tick:
 		// a crash is news the moment it happens.

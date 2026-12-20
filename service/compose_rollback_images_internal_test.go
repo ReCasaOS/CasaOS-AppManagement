@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
@@ -65,10 +67,17 @@ func cutLabel(value string) (string, string, bool) {
 func (d *fakeTagger) ImageInspect(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 	id, ok := d.tags[ref]
 	if !ok {
-		return client.ImageInspectResult{}, errors.New("No such image: " + ref)
+		return client.ImageInspectResult{}, fmt.Errorf("No such image: %s: %w", ref, cerrdefs.ErrNotFound)
+	}
+	repoTags := []string{}
+	for name, of := range d.tags {
+		// a `name@digest` too, as containerd's image store does
+		if of == id && !strings.HasPrefix(name, "sha256:") {
+			repoTags = append(repoTags, name)
+		}
 	}
 
-	return client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: id, RepoDigests: d.digests[ref], Manifests: d.manifests[ref]}}, nil
+	return client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: id, RepoTags: repoTags, RepoDigests: d.digests[ref], Manifests: d.manifests[ref]}}, nil
 }
 
 func (d *fakeTagger) ImageTag(_ context.Context, options client.ImageTagOptions) (client.ImageTagResult, error) {
