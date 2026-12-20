@@ -40,7 +40,7 @@ type idleDocker struct{}
 
 func (idleDocker) StopContainer(string) error  { return nil }
 func (idleDocker) StartContainer(string) error { return nil }
-func (idleDocker) VolumeMountpoints(context.Context, []string) map[string]string {
+func (idleDocker) VolumeMountpoints(context.Context, string, []string) map[string]string {
 	return map[string]string{}
 }
 

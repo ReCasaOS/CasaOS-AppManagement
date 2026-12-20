@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/config"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/file"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/compose/v5/pkg/api"
@@ -79,7 +80,7 @@ func isAppStoppedByUser(appName string) bool {
 }
 
 func (s *ComposeService) containerStates(ctx context.Context, projectName string) ([]string, error) {
-	apiService, dockerClient, err := apiService()
+	apiService, dockerClient, err := apiService(EngineOf(projectName))
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +143,8 @@ func (s *ComposeService) recoverStorageBlockedApps(ctx context.Context) {
 	}
 
 	for name, app := range apps {
-		if isAppStoppedByUser(name) {
+		// Podman starts nothing by itself: StartPodmanAppsAfterBoot does, and tries again by itself
+		if isAppStoppedByUser(name) || app.engine() == engine.Podman {
 			continue
 		}
 

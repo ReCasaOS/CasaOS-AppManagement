@@ -8,6 +8,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	v1 "github.com/ReCasaOS/CasaOS-AppManagement/service/v1"
 	"github.com/ReCasaOS/CasaOS-Common/utils"
@@ -23,6 +24,11 @@ func (a *AppManagement) PullImages(ctx echo.Context, params codegen.PullImagesPa
 	if params.ContainerIds != nil {
 		containerIDs := strings.Split(*params.ContainerIds, ",")
 		for _, containerID := range containerIDs {
+
+			// its image is in Podman's store: the update of its app pulls it there
+			if engine.OfContainer(backgroundCtx, containerID) == engine.Podman {
+				continue
+			}
 
 			container, err := docker.Container(backgroundCtx, containerID)
 			if err != nil {

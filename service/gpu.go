@@ -11,6 +11,7 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/gpu"
 	"github.com/ReCasaOS/CasaOS-Common/utils/file"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
@@ -124,6 +125,10 @@ func (a *ComposeApp) forComposeOn() (*codegen.ComposeApp, gpu.Host) {
 		return (*codegen.ComposeApp)(a), gpu.Host{}
 	}
 	host := detectGPU()
+	if a.engine() == engine.Podman {
+		// Podman's API ignores a device request: /dev/dri alone is given
+		host.NVIDIA, host.NVIDIACDI = gpu.NvidiaNone, false
+	}
 	return (*codegen.ComposeApp)(a.withGPU(host)), host
 }
 
@@ -350,7 +355,7 @@ func inspectManualServices(ctx context.Context, a *ComposeApp) map[string][]dock
 // inspectServicesWhere inspects the containers of the services keep accepts. With lenient, a container
 // that cannot be inspected is logged and left out, and the others are still read.
 func inspectServicesWhere(ctx context.Context, a *ComposeApp, keep func(types.ServiceConfig) bool, lenient bool) (map[string][]dockertypes.ContainerJSON, error) {
-	apiService, dockerClient, err := apiService()
+	apiService, dockerClient, err := apiService(a.engine())
 	if err != nil {
 		return nil, err
 	}

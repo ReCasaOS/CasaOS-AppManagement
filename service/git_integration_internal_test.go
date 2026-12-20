@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,7 +43,7 @@ func daemonTestRemote(t *testing.T) (name, url, work string, dockerClient client
 	url = "file://" + filepath.Join(root, "remote.git")
 	gitShell(t, work, "git symbolic-ref HEAD refs/heads/main")
 
-	backend, dockerClient, err := apiService()
+	backend, dockerClient, err := apiService(engine.Docker)
 	assert.NilError(t, err)
 	t.Cleanup(func() { _ = dockerClient.Close() })
 	t.Cleanup(func() {

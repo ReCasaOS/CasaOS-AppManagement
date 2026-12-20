@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/compose/v5/pkg/api"
@@ -18,7 +19,7 @@ import (
 type beforeUpdatePolicy int
 
 const (
-	// copyNone: settings saves, git apps, apps the owner updates without a copy
+	// copyNone: settings saves, git apps, apps on Podman, apps the owner updates without a copy
 	copyNone beforeUpdatePolicy = iota
 	// copyRequired: no room for the copy stops the update
 	copyRequired
@@ -34,7 +35,9 @@ var ErrCopyRoomUnknown = errors.New("the room for the copy before the update can
 // beforeUpdatePolicy is the copy an update of the app takes. withoutCopy is the owner's
 // "update without a copy if there is no room".
 func (a *ComposeApp) beforeUpdatePolicy(withoutCopy bool) beforeUpdatePolicy {
-	if UpdateWithoutCopy.Has(a.Name) {
+	// shortcut: an app on Podman is updated without a copy, the grid says so; take one once the copy
+	// knows Podman's volumes and its image names
+	if UpdateWithoutCopy.Has(a.Name) || a.engine() == engine.Podman {
 		return copyNone
 	}
 	// a git app file that cannot be read is still a git app's
@@ -50,8 +53,8 @@ func (a *ComposeApp) beforeUpdatePolicy(withoutCopy bool) beforeUpdatePolicy {
 
 // beforeUpdateVolumeMountpoints is where Docker keeps the named volumes, as a backup asks
 // it. A var so a test answers without a daemon.
-var beforeUpdateVolumeMountpoints = func(ctx context.Context, names []string) map[string]string {
-	return MyService.Docker().VolumeMountpoints(ctx, names)
+var beforeUpdateVolumeMountpoints = func(ctx context.Context, app string, names []string) map[string]string {
+	return MyService.Docker().VolumeMountpoints(ctx, app, names)
 }
 
 // beforeUpdateCovered is what the copy takes and what it leaves out, named volumes placed
@@ -73,7 +76,7 @@ func (a *ComposeApp) beforeUpdateCovered(ctx context.Context) (covered, notCover
 	}
 	mountpoints := map[string]string{}
 	if len(wanted) > 0 {
-		mountpoints = beforeUpdateVolumeMountpoints(ctx, wanted)
+		mountpoints = beforeUpdateVolumeMountpoints(ctx, a.Name, wanted)
 	}
 
 	seen := map[string]bool{}

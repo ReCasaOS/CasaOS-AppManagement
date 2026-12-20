@@ -480,6 +480,18 @@ func (a *AppManagement) InstallComposeApp(ctx echo.Context, params codegen.Insta
 		return ctx.JSON(http.StatusConflict, codegen.ComposeAppBadRequest{Message: &message})
 	}
 
+	if err := service.ChooseEngine(ctx.Request().Context(), composeApp, string(lo.FromPtr(params.Engine))); err != nil {
+		message := err.Error()
+		switch {
+		case errors.Is(err, service.ErrOtherEngine):
+			return ctx.JSON(http.StatusConflict, codegen.ResponseConflict{Message: &message})
+		case errors.Is(err, service.ErrPodmanMissing), errors.Is(err, service.ErrNotOnPodman), errors.Is(err, service.ErrUnknownEngine):
+			return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
+		}
+
+		return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
+	}
+
 	// attach context key/value pairs from upstream
 	backgroundCtx := common.WithProperties(context.Background(), PropertiesFromQueryParams(ctx))
 

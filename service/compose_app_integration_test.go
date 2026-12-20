@@ -11,6 +11,7 @@ import (
 	"time"
 
 	appdocker "github.com/ReCasaOS/CasaOS-AppManagement/pkg/docker"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	"github.com/docker/compose/v5/pkg/api"
 )
@@ -51,7 +52,7 @@ func TestComposeAppLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	composeService, dockerClient, err := service.ApiService()
+	composeService, dockerClient, err := service.ApiService(engine.Docker)
 	if err != nil {
 		t.Fatal(err)
 	}

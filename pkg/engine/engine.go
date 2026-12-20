@@ -1,11 +1,15 @@
 // Package engine names the container engines of the box and is the one place that
-// creates their clients. Docker is the engine everything goes to; Podman, through its
-// Docker-compatible API, is only seen so far.
+// creates their clients: Docker, and Podman through its Docker-compatible API, for the apps
+// installed on it.
 package engine
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -15,6 +19,8 @@ import (
 	"github.com/docker/cli/cli/command"
 	"github.com/docker/cli/cli/flags"
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/client"
 	mobyclient "github.com/moby/moby/client"
 )
@@ -29,9 +35,12 @@ const (
 	LacksMoveData      = "move_data"       // only Docker's folders are moved
 	LacksRebootRestart = "restart_on_boot" // "unless-stopped" containers stay down after a reboot
 
-	podmanSocket = "/run/podman/podman.sock"
+	dockerSocket = "/var/run/docker.sock"
 	probeTimeout = 3 * time.Second
 )
+
+// podmanSocket is a variable so tests can put another one there.
+var podmanSocket = "/run/podman/podman.sock"
 
 // Engine is one address that speaks the Docker API.
 type Engine struct {
@@ -43,6 +52,116 @@ var (
 	Docker = Engine{}
 	Podman = Engine{Host: "unix://" + podmanSocket}
 )
+
+// PodmanHere says Podman's socket is there, and is not Docker's own (podman-docker links one to
+// the other: the same engine, which Docker names). A look at the disk, no question asked: most
+// boxes have no Podman and must pay nothing for it.
+func PodmanHere() bool {
+	podman, err := os.Stat(podmanSocket)
+	if err != nil || os.Getenv(client.EnvOverrideHost) == Podman.Host {
+		return false
+	}
+	docker, err := os.Stat(dockerSocket)
+
+	return err != nil || !os.SameFile(podman, docker)
+}
+
+// All is the engines of the box, Docker first.
+func All() []Engine {
+	if PodmanHere() {
+		return []Engine{Docker, Podman}
+	}
+
+	return []Engine{Docker}
+}
+
+// OfContainer is the engine that has the container: Docker unless only Podman knows it. For an id,
+// which no two engines share; a name can be in both, and Docker's wins.
+func OfContainer(ctx context.Context, id string) Engine {
+	if !PodmanHere() || Docker.hasContainer(ctx, id) || !Podman.hasContainer(ctx, id) {
+		return Docker
+	}
+
+	return Podman
+}
+
+// Health is what the last health check of the container found, "" when there is none.
+func (e Engine) Health(ctx context.Context, id string) string {
+	cli, err := e.Client()
+	if err != nil {
+		return ""
+	}
+	defer cli.Close()
+	c, err := cli.ContainerInspect(ctx, id)
+	if err != nil || c.State == nil || c.State.Health == nil {
+		return ""
+	}
+
+	return string(c.State.Health.Status)
+}
+
+// ByHealth is the ids of the running containers and their health, which Podman leaves out of the
+// status line Docker writes it in.
+func (e Engine) ByHealth(ctx context.Context) (map[string]string, error) {
+	cli, err := e.Client()
+	if err != nil {
+		return nil, err
+	}
+	defer cli.Close()
+	out := map[string]string{}
+	for _, health := range []string{"healthy", "unhealthy", "starting"} {
+		list, err := cli.ContainerList(ctx, container.ListOptions{Filters: filters.NewArgs(filters.Arg("health", health))})
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range list {
+			out[c.ID] = health
+		}
+	}
+
+	return out, nil
+}
+
+// StoppedByPerson says whether somebody stopped the container, which only Podman's own API tells.
+// One that is gone was removed: somebody's doing as well.
+func (e Engine) StoppedByPerson(ctx context.Context, id string) (bool, error) {
+	cli, err := e.Client()
+	if err != nil {
+		return false, err
+	}
+	defer cli.Close()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://podman/v4.0.0/libpod/containers/"+url.PathEscape(id)+"/json", nil)
+	if err != nil {
+		return false, err
+	}
+	response, err := cli.HTTPClient().Do(request)
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusNotFound:
+		return true, nil
+	case http.StatusOK:
+	default:
+		return false, fmt.Errorf("Podman answered %s", response.Status)
+	}
+	var c struct{ State struct{ StoppedByUser bool } }
+	err = json.NewDecoder(response.Body).Decode(&c)
+
+	return c.State.StoppedByUser, err
+}
+
+func (e Engine) hasContainer(ctx context.Context, id string) bool {
+	cli, err := e.Client()
+	if err != nil {
+		return false
+	}
+	defer cli.Close()
+	_, err = cli.ContainerInspect(ctx, id)
+
+	return err == nil
+}
 
 // Client is a client of the engine, at the API version the engine speaks.
 func (e Engine) Client(opts ...client.Opt) (*client.Client, error) {
@@ -100,7 +219,7 @@ type Status struct {
 // List is the engines of the box: the default one always, Podman when it answers.
 func List(ctx context.Context) []Status {
 	podman := Podman
-	if _, err := os.Stat(podmanSocket); err != nil {
+	if !PodmanHere() {
 		return list(ctx, Docker, nil)
 	}
 

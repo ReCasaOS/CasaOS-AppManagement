@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	"github.com/ReCasaOS/CasaOS-Common/utils"
 	"github.com/docker/docker/api/types"
@@ -57,6 +58,7 @@ func (a *AppManagement) DeleteContainer(ctx echo.Context, id codegen.ContainerID
 	// common case and should not need one.
 	_ = ctx.Bind(&request)
 
+	on := engine.OfContainer(ctx.Request().Context(), string(id))
 	inspected, err := service.MyService.Docker().DescribeContainer(ctx.Request().Context(), string(id))
 	if err != nil {
 		message := err.Error()
@@ -83,7 +85,7 @@ func (a *AppManagement) DeleteContainer(ctx echo.Context, id codegen.ContainerID
 
 	// Decided again here against what the daemon says NOW, never against what the
 	// screen was drawn from.
-	remove, refused := service.VolumesToRemove(namedVolumesOf(ctx.Request().Context(), inspected), wanted)
+	remove, refused := service.VolumesToRemove(namedVolumesOf(ctx.Request().Context(), on, inspected), wanted)
 
 	if err := service.MyService.Docker().RemoveContainer(string(id), false); err != nil {
 		message := err.Error()
@@ -92,7 +94,7 @@ func (a *AppManagement) DeleteContainer(ctx echo.Context, id codegen.ContainerID
 
 	removed := []string{}
 	for _, name := range remove {
-		if err := service.MyService.Docker().RemoveVolume(ctx.Request().Context(), name); err != nil {
+		if err := service.MyService.Docker().RemoveVolume(ctx.Request().Context(), on, name); err != nil {
 			// The container is already gone, so this is not a failure of the whole
 			// operation -- but it is not a success either, and saying which volumes
 			// survived beats a green tick over a disk that did not shrink.
@@ -122,13 +124,13 @@ func composeProjectOf(inspected *types.ContainerJSON) string {
 
 // namedVolumesOf reads the container's named volumes and asks the daemon what it
 // knows about each.
-func namedVolumesOf(ctx context.Context, inspected *types.ContainerJSON) []service.ContainerVolume {
+func namedVolumesOf(ctx context.Context, on engine.Engine, inspected *types.ContainerJSON) []service.ContainerVolume {
 	volumes := []service.ContainerVolume{}
 	if inspected == nil {
 		return volumes
 	}
 
-	usage := service.MyService.Docker().VolumeUsage(ctx)
+	usage := service.MyService.Docker().VolumeUsage(ctx, on)
 
 	for _, mount := range inspected.Mounts {
 		if mount.Type != "volume" {
@@ -207,7 +209,7 @@ func describeContainer(ctx context.Context, inspected *types.ContainerJSON) code
 	sort.Slice(binds, func(i, j int) bool { return *binds[i].Target < *binds[j].Target })
 	detail.Binds = &binds
 
-	described := service.DescribeVolumesForRemoval(namedVolumesOf(ctx, inspected))
+	described := service.DescribeVolumesForRemoval(namedVolumesOf(ctx, engine.OfContainer(ctx, inspected.ID), inspected))
 	volumes := make([]codegen.ContainerVolume, 0, len(described))
 	for _, volume := range described {
 		volume := volume

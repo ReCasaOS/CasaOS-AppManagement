@@ -83,6 +83,9 @@ func (a *ComposeApp) RebuildImagesRefusal() error {
 	if isGitApp(a.Name) {
 		return ErrRebuildGitApp
 	}
+	if a.engine() == engine.Podman {
+		return ErrNotOnPodman
+	}
 
 	built := builtServiceNames(a.Services)
 	if len(built) == 0 {
@@ -143,7 +146,7 @@ func (a *ComposeApp) RebuildImages(ctx context.Context) error {
 		return err
 	}
 
-	service, dockerClient, err := applyDocker()
+	service, dockerClient, err := applyDocker(engine.Docker)
 	if err != nil {
 		end()
 		return err
@@ -388,7 +391,7 @@ func (composeRebuildRuntime) Build(ctx context.Context, project *types.Project, 
 func (composeRebuildRuntime) RunningImages(ctx context.Context, app string) map[string]string {
 	running := map[string]string{}
 
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return running
 	}
@@ -411,7 +414,7 @@ func (composeRebuildRuntime) RunningImages(ctx context.Context, app string) map[
 }
 
 func (composeRebuildRuntime) ImageID(ctx context.Context, ref string) (string, error) {
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return "", err
 	}
@@ -429,7 +432,7 @@ func (composeRebuildRuntime) ImageID(ctx context.Context, ref string) (string, e
 }
 
 func (composeRebuildRuntime) Tag(ctx context.Context, source, target string) error {
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}
@@ -441,7 +444,7 @@ func (composeRebuildRuntime) Tag(ctx context.Context, source, target string) err
 }
 
 func (composeRebuildRuntime) Untag(ctx context.Context, ref string) error {
-	_, dockerClient, err := apiService()
+	_, dockerClient, err := apiService(engine.Docker)
 	if err != nil {
 		return err
 	}

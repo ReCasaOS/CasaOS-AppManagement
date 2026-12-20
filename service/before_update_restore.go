@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/distribution/reference"
 	"github.com/docker/compose/v5/pkg/api"
@@ -99,7 +100,7 @@ func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateMani
 	if err != nil {
 		return err
 	}
-	service, cli, err := applyDocker()
+	service, cli, err := applyDocker(a.engine())
 	if err != nil {
 		return err
 	}
@@ -165,7 +166,7 @@ func (a *ComposeApp) goBackBeforeUpdate(ctx context.Context, m *BeforeUpdateMani
 
 // checkGoBack is checkGoBackWith on a client of its own.
 func (a *ComposeApp) checkGoBack(ctx context.Context, m *BeforeUpdateManifest) error {
-	_, cli, err := applyDocker()
+	_, cli, err := applyDocker(a.engine())
 	if err != nil {
 		return err
 	}
@@ -286,7 +287,7 @@ func (a *ComposeApp) dropCopyBehind(ctx context.Context) {
 	if _, err := loadGitApp(a.Name); !errors.Is(err, ErrGitAppNotFound) {
 		return
 	}
-	_, cli, err := applyDocker()
+	_, cli, err := applyDocker(a.engine())
 	if err != nil {
 		logger.Error("the copy of an earlier update is kept: no Docker client", zap.Error(err), zap.String("app", a.Name))
 		return
@@ -352,7 +353,7 @@ func CleanBeforeUpdateCopies(ctx context.Context) {
 		return
 	}
 
-	_, cli, err := applyDocker()
+	_, cli, err := applyDocker(engine.Docker)
 	if err != nil {
 		return
 	}
@@ -434,7 +435,7 @@ func DropBeforeUpdateCopy(ctx context.Context, app string) error {
 		return err
 	}
 	defer end()
-	_, cli, err := applyDocker()
+	_, cli, err := applyDocker(EngineOf(app))
 	if err != nil {
 		return err
 	}

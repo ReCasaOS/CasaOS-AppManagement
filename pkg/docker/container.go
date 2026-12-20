@@ -29,7 +29,7 @@ func ImageName(containerInfo *types.ContainerJSON) string {
 }
 
 func Container(ctx context.Context, id string) (*types.ContainerJSON, error) {
-	cli, err := engine.Docker.Client()
+	cli, err := engine.OfContainer(ctx, id).Client()
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +49,7 @@ func CloneContainer(ctx context.Context, id string, newName string) (string, err
 		return "", err
 	}
 
-	imageInfo, err := Image(ctx, containerInfo.Image)
+	imageInfo, err := Image(ctx, engine.Docker, containerInfo.Image)
 	if err != nil {
 		return "", err
 	}
@@ -59,7 +59,7 @@ func CloneContainer(ctx context.Context, id string, newName string) (string, err
 	networkConfig := &network.NetworkingConfig{EndpointsConfig: containerInfo.NetworkSettings.Networks}
 	simpleNetworkConfig := simpleNetworkConfig(networkConfig)
 
-	cli, err := engine.Docker.Client()
+	cli, err := engine.OfContainer(ctx, id).Client()
 	if err != nil {
 		return "", err
 	}
@@ -88,7 +88,7 @@ func CloneContainer(ctx context.Context, id string, newName string) (string, err
 }
 
 func RemoveContainer(ctx context.Context, id string) error {
-	cli, err := engine.Docker.Client()
+	cli, err := engine.OfContainer(ctx, id).Client()
 	if err != nil {
 		return err
 	}
@@ -98,7 +98,7 @@ func RemoveContainer(ctx context.Context, id string) error {
 }
 
 func RenameContainer(ctx context.Context, id string, name string) error {
-	cli, err := engine.Docker.Client()
+	cli, err := engine.OfContainer(ctx, id).Client()
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,7 @@ func RenameContainer(ctx context.Context, id string, name string) error {
 }
 
 func StartContainer(ctx context.Context, id string) error {
-	cli, err := engine.Docker.Client()
+	cli, err := engine.OfContainer(ctx, id).Client()
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func StartContainer(ctx context.Context, id string) error {
 // race anything that reads the container in between, and would have to reinvent
 // the stop timeout the daemon already applies.
 func RestartContainer(ctx context.Context, id string) error {
-	cli, err := engine.Docker.Client()
+	cli, err := engine.OfContainer(ctx, id).Client()
 	if err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func RestartContainer(ctx context.Context, id string) error {
 }
 
 func StopContainer(ctx context.Context, id string) error {
-	cli, err := engine.Docker.Client()
+	cli, err := engine.OfContainer(ctx, id).Client()
 	if err != nil {
 		return err
 	}
@@ -166,7 +166,7 @@ func StopContainer(ctx context.Context, id string) error {
 }
 
 func WaitContainer(ctx context.Context, id string, condition container.WaitCondition) error {
-	cli, err := engine.Docker.Client()
+	cli, err := engine.OfContainer(ctx, id).Client()
 	if err != nil {
 		return err
 	}

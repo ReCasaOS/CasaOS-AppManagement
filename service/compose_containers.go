@@ -6,9 +6,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/docker/compose/v5/pkg/api"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
+	"go.uber.org/zap"
 )
 
 // ListAllComposeContainers is every compose container of the box, grouped by project, then by
@@ -17,7 +20,38 @@ import (
 // Docker a list and an inspect per container for every app, every five seconds (CasaOS#223). A route
 // test replaces it, as there is no daemon to ask there.
 var ListAllComposeContainers = func(ctx context.Context) (map[string]map[string][]api.ContainerSummary, error) {
-	_, dockerClient, err := apiService()
+	groups, err := composeContainersOf(ctx, engine.Docker)
+	if err != nil || !engine.PodmanHere() {
+		return groups, err
+	}
+	podman, err := composeContainersOf(ctx, engine.Podman)
+	if err != nil {
+		// its apps read as having no container, which is what can be said of them
+		logger.Error("Podman's containers cannot be listed", zap.Error(err))
+		return groups, nil
+	}
+	health, err := engine.Podman.ByHealth(ctx)
+	if err != nil {
+		logger.Error("the health of Podman's containers cannot be read", zap.Error(err))
+	}
+	for project, services := range podman {
+		// a name both engines have is one app, on its own engine
+		if groups[project] != nil && EngineOf(project) != engine.Podman {
+			continue
+		}
+		for _, containers := range services {
+			for i := range containers {
+				containers[i].Health = container.HealthStatus(health[containers[i].ID])
+			}
+		}
+		groups[project] = services
+	}
+
+	return groups, nil
+}
+
+func composeContainersOf(ctx context.Context, e engine.Engine) (map[string]map[string][]api.ContainerSummary, error) {
+	_, dockerClient, err := apiService(e)
 	if err != nil {
 		return nil, err
 	}

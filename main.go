@@ -247,7 +247,9 @@ func main() {
 		// An app's container that crashes, turns unhealthy or keeps restarting, told on
 		// the message bus for the core's alerts. Docker's own events rather than a tick:
 		// a crash is news the moment it happens.
-		go service.WatchDocker(ctx)
+		go service.WatchDocker(ctx, engine.Docker)
+		go service.WatchDocker(ctx, engine.Podman)
+		go service.StartPodmanAppsAfterBoot(ctx)
 
 		crontab.Start()
 		defer crontab.Stop()
@@ -276,7 +278,7 @@ func main() {
 
 	// Every app container's lines and events, kept on /DATA. The store opens in the
 	// background: /DATA may not be mounted yet.
-	dockerClient, err := engine.Docker.Client()
+	dockerClient, err := engine.NewEvery()
 	if err == nil {
 		err = service.StartLogs(ctx, dockerClient)
 	}

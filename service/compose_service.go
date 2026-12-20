@@ -185,6 +185,7 @@ func (s *ComposeService) Uninstall(ctx context.Context, composeApp *ComposeApp, 
 			logger.Error("failed to uninstall compose app", zap.Error(err), zap.String("name", composeApp.Name))
 			return
 		}
+		settlePodmanApp(composeApp.Name, false)
 		RecordAppEvent(composeApp.Name, "uninstalled", "", "", "")
 	}(ctx)
 
@@ -192,15 +193,7 @@ func (s *ComposeService) Uninstall(ctx context.Context, composeApp *ComposeApp, 
 }
 
 func (s *ComposeService) Status(ctx context.Context, appID string) (string, error) {
-	service, dockerClient, err := apiService()
-	if err != nil {
-		return "", err
-	}
-	defer dockerClient.Close()
-
-	stackList, err := service.List(ctx, api.ListOptions{
-		All: true,
-	})
+	stackList, err := ListComposeStacks(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -214,10 +207,19 @@ func (s *ComposeService) Status(ctx context.Context, appID string) (string, erro
 	return "", ErrComposeAppNotFound
 }
 
-// ListComposeStacks is what Docker Compose reports; a route test replaces it, as there is no
-// daemon to ask there.
+// ListComposeStacks is what Compose reports of every engine; a route test replaces it, as there is
+// no daemon to ask there.
 var ListComposeStacks = func(ctx context.Context) ([]api.Stack, error) {
-	service, dockerClient, err := apiService()
+	stacks, err := stacksOf(ctx, engine.Docker)
+	if err != nil {
+		return nil, err
+	}
+
+	return withPodmanStacks(ctx, stacks, engine.PodmanHere(), stacksOf), nil
+}
+
+func stacksOf(ctx context.Context, e engine.Engine) ([]api.Stack, error) {
+	service, dockerClient, err := apiService(e)
 	if err != nil {
 		return nil, err
 	}
@@ -266,8 +268,8 @@ func baseInterpolationMap() map[string]string {
 	}
 }
 
-func apiService() (api.Compose, client.APIClient, error) {
-	dockerCli, err := engine.Docker.CLI(nil)
+func apiService(e engine.Engine) (api.Compose, client.APIClient, error) {
+	dockerCli, err := e.CLI(nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -282,8 +284,8 @@ func apiService() (api.Compose, client.APIClient, error) {
 	return service, dockerCli.Client(), nil
 }
 
-func ApiService() (api.Compose, client.APIClient, error) {
-	return apiService()
+func ApiService(e engine.Engine) (api.Compose, client.APIClient, error) {
+	return apiService(e)
 }
 
 func cleanup(workDir string) {

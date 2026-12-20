@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/ReCasaOS/CasaOS-AppManagement/service"
 	"github.com/docker/compose/v5/pkg/api"
 )
@@ -72,7 +73,7 @@ func TestComposeUpAgainstFakeDocker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, dockerClient, err := service.ApiService()
+	svc, dockerClient, err := service.ApiService(engine.Docker)
 	if err != nil {
 		t.Fatal(err)
 	}

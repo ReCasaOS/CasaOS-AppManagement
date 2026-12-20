@@ -95,6 +95,7 @@ type watchedContainer struct {
 // dockerWatch decides what the events of the apps' containers mean. One goroutine uses
 // it: it has no lock.
 type dockerWatch struct {
+	engine     engine.Engine
 	containers map[string]*watchedContainer
 	restarts   map[string][]time.Time // by app, heal's restarts within healWindow
 	stopped    map[string]bool        // by app, auto-restart-stopped published in this episode
@@ -331,14 +332,30 @@ func containerPublished(eventType message_bus.EventType, app, container string) 
 // starts short again.
 const longestPause = time.Minute
 
+// podmanLook is how often the watch looks whether Podman was added.
+const podmanLook = 10 * time.Second
+
 // WatchDocker follows Docker's events for the apps' containers until ctx ends, and
 // publishes what they mean. A stream that breaks -- Docker restarting, or not up yet --
 // is followed again after a pause that doubles up to longestPause.
-func WatchDocker(ctx context.Context) {
+//
+// Each engine has its own watch: the names of its containers are its own. Podman's waits quietly
+// on a box without Podman, which may be added at any time.
+func WatchDocker(ctx context.Context, e engine.Engine) {
 	watch := newDockerWatch()
+	watch.engine = e
 	pause := time.Second
 
 	for {
+		if e == engine.Podman && !engine.PodmanHere() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(podmanLook):
+			}
+
+			continue
+		}
 		followed := time.Now()
 		err := watch.follow(ctx)
 		if ctx.Err() != nil {
@@ -348,7 +365,7 @@ func WatchDocker(ctx context.Context) {
 		if time.Since(followed) > longestPause {
 			pause = time.Second
 		}
-		logger.Error("the Docker event stream broke, following it again", zap.Error(err), zap.Duration("in", pause))
+		logger.Error("the event stream of a container engine broke, following it again", zap.Error(err), zap.String("engine", e.Host), zap.Duration("in", pause))
 
 		select {
 		case <-ctx.Done():
@@ -361,7 +378,7 @@ func WatchDocker(ctx context.Context) {
 
 // follow reads one stream of events until it breaks, and returns why.
 func (w *dockerWatch) follow(ctx context.Context) error {
-	cli, err := engine.Docker.Client()
+	cli, err := w.engine.Client()
 	if err != nil {
 		return err
 	}
@@ -381,6 +398,7 @@ func (w *dockerWatch) follow(ctx context.Context) error {
 		filters.Arg("event", string(events.ActionKill)),
 		filters.Arg("event", string(events.ActionStart)),
 		filters.Arg("event", string(events.ActionHealthStatus)), // a prefix to Docker: every status
+		filters.Arg("event", string(events.ActionRestart)),      // read of Podman alone
 	)})
 
 	// What happened while nobody watched, from the containers that run. Listed once
@@ -392,12 +410,18 @@ func (w *dockerWatch) follow(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var health map[string]string
+	if w.engine == engine.Podman {
+		if health, err = w.engine.ByHealth(ctx); err != nil {
+			return err
+		}
+	}
 	running, apps := map[string]bool{}, map[string]string{}
 	for _, c := range list {
 		for _, name := range c.Names {
 			name = strings.TrimPrefix(name, "/")
 			// Docker's status of an unhealthy container: "Up 2 hours (unhealthy)"
-			running[name] = strings.Contains(c.Status, "(unhealthy)")
+			running[name] = strings.Contains(c.Status, "(unhealthy)") || health[c.ID] == "unhealthy"
 			if c.Labels[api.OneoffLabel] != "True" {
 				apps[name] = c.Labels[api.ProjectLabel]
 			}
@@ -426,28 +450,34 @@ func (w *dockerWatch) follow(ctx context.Context) error {
 				return cli.ContainerRestart(ctx, name, container.StopOptions{Timeout: &stop})
 			})...)
 		case m := <-messages:
-			if f := onDockerEvent.Load(); f != nil {
-				(*f)(m)
-			}
-
 			app := m.Actor.Attributes[api.ProjectLabel]
 			// a one-off container is somebody's `docker compose run`, not the app
-			if app == "" || m.Actor.Attributes[api.OneoffLabel] == "True" {
-				continue
+			ofAnApp := app != "" && m.Actor.Attributes[api.OneoffLabel] != "True"
+			received := []events.Message{m}
+			if w.engine == engine.Podman {
+				received = w.podmanMessages(ctx, m, ofAnApp)
 			}
-			// widened for the logs collector only: observe decides on what it always had
-			switch m.Action {
-			case events.ActionCreate, events.ActionStop, events.ActionOOM:
-				continue
-			}
+			for _, m := range received {
+				if f := onDockerEvent.Load(); f != nil {
+					(*f)(m)
+				}
+				if !ofAnApp {
+					continue
+				}
+				// widened for the logs collector only, or for Podman: observe decides on what it always had
+				switch m.Action {
+				case events.ActionCreate, events.ActionStop, events.ActionOOM, events.ActionRestart:
+					continue
+				}
 
-			out = w.observe(containerEvent{
-				at:        time.Unix(0, m.TimeNano),
-				app:       app,
-				container: m.Actor.Attributes["name"],
-				action:    string(m.Action),
-				exitCode:  m.Actor.Attributes["exitCode"],
-			}, held(app))
+				out = append(out, w.observe(containerEvent{
+					at:        time.Unix(0, m.TimeNano),
+					app:       app,
+					container: m.Actor.Attributes["name"],
+					action:    string(m.Action),
+					exitCode:  m.Actor.Attributes["exitCode"],
+				}, held(app))...)
+			}
 		}
 
 		// never held up by the message bus: the next event is already on its way

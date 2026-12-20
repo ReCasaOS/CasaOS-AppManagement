@@ -97,16 +97,24 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 		return nil, err
 	}
 
-	cli, err := engine.Docker.Client()
-	if err != nil {
-		return nil, err
-	}
-	defer cli.Close()
-
-	// What the apps are RUNNING, in one call for every app at once.
-	containers, err := containersByService(ctx, cli, "")
-	if err != nil {
-		return nil, err
+	// What the apps are RUNNING, in one call per engine for every app at once.
+	daemons := map[engine.Engine]dockerDaemon{}
+	running := map[engine.Engine]map[string]map[string][]types.Container{}
+	for _, e := range engine.All() {
+		cli, err := e.Client()
+		if err != nil {
+			return nil, err
+		}
+		defer cli.Close()
+		containers, err := containersByService(ctx, cli, "")
+		if err != nil && e == engine.Docker {
+			return nil, err
+		}
+		if err != nil {
+			logger.Error("Podman's containers cannot be listed for the update check", zap.Error(err))
+			continue
+		}
+		daemons[e], running[e] = cli, containers
 	}
 
 	// Apps whose update checks are off are not asked about (CasaOS#171): no registry
@@ -136,7 +144,12 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 			continue
 		}
 
-		updatable, reason := verdict(ctx, cli, composeApp, containers[name], digests)
+		on := composeApp.engine()
+		if daemons[on] == nil {
+			result.Unchecked[name] = ErrPodmanMissing.Error()
+			continue
+		}
+		updatable, reason := verdict(ctx, daemons[on], composeApp, running[on][name], digests)
 		if reason != "" {
 			result.Unchecked[name] = reason
 			continue
@@ -222,7 +235,7 @@ func CheckImageUpdatesForApp(ctx context.Context, composeApp *ComposeApp) error 
 		return nil // nothing is asked for it (CasaOS#171); its answer says why
 	}
 
-	cli, err := engine.Docker.Client()
+	cli, err := composeApp.engine().Client()
 	if err != nil {
 		return err
 	}
