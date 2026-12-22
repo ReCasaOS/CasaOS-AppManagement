@@ -458,7 +458,7 @@ func TestRememberKeepsTheOldAnswerForAnAppItCouldNotCheck(t *testing.T) {
 	imageUpdates.registry = map[string]bool{"checked": false, "unchecked": true}
 	defer func() { imageUpdates.registry = map[string]bool{} }()
 
-	remember(map[string]bool{"checked": true}, installed)
+	remember(map[string]bool{"checked": true}, nil, installed)
 
 	assert.Equal(t, imageUpdatable("checked"), true)
 	// no answer this pass, so it keeps the one it had rather than flipping to false
@@ -477,7 +477,7 @@ func TestRememberForgetsAnAppThatIsGone(t *testing.T) {
 		imageUpdates.offered = map[string]bool{}
 	}()
 
-	remember(map[string]bool{}, map[string]*ComposeApp{
+	remember(map[string]bool{}, nil, map[string]*ComposeApp{
 		"kept": appWith(map[string]string{"main": "acme/a:1.0"}),
 	})
 
@@ -786,4 +786,34 @@ func TestVerdictAnImageInNoRegistryAndNotHereIsUnchecked(t *testing.T) {
 
 	assert.Assert(t, !updatable)
 	assert.Equal(t, reason, "typo/imgae:1.0: no registry publishes it, and this box does not hold it")
+}
+
+// An app of several services where one image moved: the check names that service, not the
+// current ones nor a tag made on this box, so the plan of an update lists only it.
+func TestMovedServicesNamesOnlyTheServicesWhoseImageMoved(t *testing.T) {
+	app := appWith(map[string]string{
+		"honcho": "ghcr.io/acme/honcho:latest",
+		"redis":  "redis:8.2",
+		"hermes": "jarvis-hermes:latest",
+	})
+	cli := fakeDaemon{repoDigests: map[string][]string{
+		"sha256:honcho":        {"ghcr.io/acme/honcho@sha256:stale"},
+		"sha256:redis":         {"redis@sha256:current"},
+		"sha256:hermes":        {},
+		"jarvis-hermes:latest": {},
+	}}
+	containers := map[string][]dockertypes.Container{
+		"honcho": {containerOf("honcho", "sha256:honcho")},
+		"redis":  {containerOf("redis", "sha256:redis")},
+		"hermes": {containerOf("hermes", "sha256:hermes")},
+	}
+
+	moved, reason := movedServices(context.Background(), cli, app, containers, map[string]registryDigest{
+		"ghcr.io/acme/honcho:latest": {digest: "sha256:published"},
+		"redis:8.2":                  {digest: "sha256:current"},
+		"jarvis-hermes:latest":       {notPublished: true},
+	})
+
+	assert.Equal(t, reason, "")
+	assert.DeepEqual(t, moved, []string{"honcho"})
 }
