@@ -73,6 +73,10 @@ func main() {
 
 		logger.LogInit(config.AppInfo.LogPath, config.AppInfo.LogSaveName, config.AppInfo.LogFileExt)
 
+		if err := service.InitWidgetHistoryRestore(); err != nil {
+			logger.Error("widget history restore protection could not be initialized", zap.Error(err))
+		}
+
 		service.MyService = service.NewService(config.CommonInfo.RuntimePath)
 
 		// before the cron below, so the app grid's first paint carries the badges the
