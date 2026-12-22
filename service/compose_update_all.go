@@ -84,8 +84,14 @@ func PlanUpdateAll(ctx context.Context, apps map[string]*ComposeApp, available f
 		// because the last image check found a newer build under one of them: the
 		// services it named, or, when it named none (an answer kept by an older
 		// version), every service a pull fetches. A service built on this box is never
-		// pulled, so it is never listed as getting a newer build.
-		moved := MovedServices(name)
+		// pulled, so it is never listed as getting a newer build. Names kept that the
+		// app no longer has (a service renamed since the check) are no answer either.
+		moved := []string{}
+		for _, service := range MovedServices(name) {
+			if _, ok := app.Services[service]; ok {
+				moved = append(moved, service)
+			}
+		}
 		changed := []codegen.ComposeAppUpdatePlanService{}
 		all := []codegen.ComposeAppUpdatePlanService{}
 		for _, service := range sortedServiceNames(app.Services) {

@@ -163,4 +163,14 @@ func TestThePlanListsOnlyTheServicesWhoseImageMoved(t *testing.T) {
 	if len(got) != 1 || got[0] != "honcho" {
 		t.Fatalf("only the service whose image moved, got %v", got)
 	}
+
+	// a service renamed since the check: the kept name matches nothing, so the fallback
+	imageUpdates.Lock()
+	imageUpdates.moved["jarvis"] = []string{"honcho-old"}
+	imageUpdates.Unlock()
+
+	got = names(PlanUpdateAll(context.Background(), installed, available, noStore, false))
+	if len(got) != 2 || got[0] != "honcho" || got[1] != "redis" {
+		t.Fatalf("a kept name the app no longer has: what a pull fetches, got %v", got)
+	}
 }
