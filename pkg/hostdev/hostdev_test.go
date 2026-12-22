@@ -118,7 +118,7 @@ func paths(ds []Device) []string {
 func TestListEachKind(t *testing.T) {
 	f := newFake(t)
 	for _, n := range []string{"dri/renderD128", "dri/card0", "video0", "media0", "dma_heap/system",
-		"rga", "mpp_service", "vpu_service", "hailo0", "apex_0", "ttyUSB0", "ttyACM0"} {
+		"rga", "mpp_service", "vpu_service", "hailo0", "apex_0", "aipu", "ttyUSB0", "ttyACM0"} {
 		f.node(n)
 	}
 	f.class("class/drm", "renderD128", "panthor", "")
@@ -129,11 +129,11 @@ func TestListEachKind(t *testing.T) {
 	got := f.host().List()
 
 	want := []string{"/dev/dri/renderD128", "/dev/dri/card0", "/dev/video0", "/dev/media0", "/dev/dma_heap/system",
-		"/dev/rga", "/dev/mpp_service", "/dev/vpu_service", "/dev/hailo0", "/dev/apex_0", "/dev/ttyUSB0", "/dev/ttyACM0"}
+		"/dev/rga", "/dev/mpp_service", "/dev/vpu_service", "/dev/hailo0", "/dev/apex_0", "/dev/aipu", "/dev/ttyUSB0", "/dev/ttyACM0"}
 	if !reflect.DeepEqual(paths(got), want) {
 		t.Fatalf("paths = %v, want %v", paths(got), want)
 	}
-	kinds := []string{"render", "card", "video", "media", "dma_heap", "hwaccel", "hwaccel", "hwaccel", "hwaccel", "hwaccel", "serial", "serial"}
+	kinds := []string{"render", "card", "video", "media", "dma_heap", "hwaccel", "hwaccel", "hwaccel", "hwaccel", "hwaccel", "hwaccel", "serial", "serial"}
 	for i, d := range got {
 		if d.Kind != kinds[i] {
 			t.Errorf("%s: kind %q, want %q", d.Path, d.Kind, kinds[i])

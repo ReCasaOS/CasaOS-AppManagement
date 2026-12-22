@@ -37,6 +37,7 @@ var nodes = []pattern{
 	{"vpu*", "hwaccel", "class/*"},
 	{"hailo*", "hwaccel", "class/*"},
 	{"apex_*", "hwaccel", "class/*"},
+	{"aipu", "hwaccel", "class/*"}, // the NPU of the CIX P1 (CasaOS#315)
 	{"ttyUSB*", "serial", "class/tty"},
 	{"ttyACM*", "serial", "class/tty"},
 }
