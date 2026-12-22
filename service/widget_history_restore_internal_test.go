@@ -114,6 +114,23 @@ func TestWidgetHistoryExcludedFromSystemBackupAndRestore(t *testing.T) {
 	}
 }
 
+func TestSystemBackupDoesNotChangeWidgetHistoryEpoch(t *testing.T) {
+	logInTempDir(t)
+	widgetHistoryEpochIn(t)
+	if err := InitWidgetHistoryRestore(); err != nil {
+		t.Fatal(err)
+	}
+	prior := epochNow(t)
+	for _, hold := range []bool{false, true} {
+		_, err := RunSystemBackup(context.Background(), &watchingCopier{}, &fakeUnits{}, SystemBackupOptions{
+			Destination: "offsite", Stamp: restoreStamp, HoldStill: hold,
+		})
+		if err != nil || epochNow(t) != prior {
+			t.Fatalf("ordinary backup changed the epoch or failed: %v", err)
+		}
+	}
+}
+
 // Watch the epoch at the actual copy boundary, when the core is stopped.
 type widgetHistoryEpochRestorer struct {
 	*fakeRestorer
