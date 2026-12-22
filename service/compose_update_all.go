@@ -81,13 +81,18 @@ func PlanUpdateAll(ctx context.Context, apps map[string]*ComposeApp, available f
 
 		// The catalogue moves an image: that is the update, service by service. When
 		// it moves none, the update is a re-pull of the tags the app already names,
-		// because the last image check found a newer build under one of them; the
-		// check answers per app, so every service is listed as it is.
+		// because the last image check found a newer build under one of them: the
+		// services it named, or, when it named none (an answer kept by an older
+		// version), every service a pull fetches. A service built on this box is never
+		// pulled, so it is never listed as getting a newer build.
+		moved := MovedServices(name)
 		changed := []codegen.ComposeAppUpdatePlanService{}
 		all := []codegen.ComposeAppUpdatePlanService{}
 		for _, service := range sortedServiceNames(app.Services) {
 			image := app.Services[service].Image
-			all = append(all, codegen.ComposeAppUpdatePlanService{Name: service, From: image, To: image})
+			if app.Services[service].Build == nil && (len(moved) == 0 || slices.Contains(moved, service)) {
+				all = append(all, codegen.ComposeAppUpdatePlanService{Name: service, From: image, To: image})
+			}
 			if store == nil {
 				continue
 			}

@@ -41,11 +41,24 @@ const imageUpdateConcurrency = 8
 //
 // Both are filled by a check pass. The app grid renders on the dashboard's first
 // paint and must never be the thing that waits on a registry, so it only ever reads.
+//
+// `moved` names, for an app the registries said moved, the services whose image did: what
+// the plan of an update lists. It follows `registry`, set and dropped with it.
 var imageUpdates = struct {
 	sync.RWMutex
 	registry map[string]bool
 	offered  map[string]bool
-}{registry: map[string]bool{}, offered: map[string]bool{}}
+	moved    map[string][]string
+}{registry: map[string]bool{}, offered: map[string]bool{}, moved: map[string][]string{}}
+
+// MovedServices is the services of an app whose published image moved at the last check,
+// or nil when that is not known: nobody checked, or the answer came from an older version.
+func MovedServices(appName string) []string {
+	imageUpdates.RLock()
+	defer imageUpdates.RUnlock()
+
+	return imageUpdates.moved[appName]
+}
 
 // ImageUpdateAvailable reports whether an update is on offer for an app, or nil if
 // nothing has looked since this service started. Nil is not "up to date": the
@@ -144,6 +157,7 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 	}
 
 	fresh := make(map[string]bool, len(checked))
+	freshMoved := make(map[string][]string, len(checked))
 	for name, composeApp := range checked {
 		if publishesNothing(composeApp) {
 			continue
@@ -154,16 +168,17 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 			result.Unchecked[name] = ErrPodmanMissing.Error()
 			continue
 		}
-		updatable, reason := verdict(ctx, daemons[on], composeApp, running[on][name], digests)
+		moved, reason := movedServices(ctx, daemons[on], composeApp, running[on][name], digests)
 		if reason != "" {
 			result.Unchecked[name] = reason
 			continue
 		}
 
-		fresh[name] = updatable
+		fresh[name] = len(moved) > 0
+		freshMoved[name] = moved
 	}
 
-	remember(fresh, composeApps)
+	remember(fresh, freshMoved, composeApps)
 
 	// What the registries said is only half of it. An update writes the catalogue's
 	// compose for an app that has an entry, so an image that moved somewhere the
@@ -221,6 +236,7 @@ func SetUpdateChecks(app string, off bool) error {
 		imageUpdates.Lock()
 		delete(imageUpdates.offered, app)
 		delete(imageUpdates.registry, app)
+		delete(imageUpdates.moved, app)
 		imageUpdates.Unlock()
 	}
 	saveImageUpdates()
@@ -252,7 +268,7 @@ func CheckImageUpdatesForApp(ctx context.Context, composeApp *ComposeApp) error 
 	}
 
 	only := map[string]*ComposeApp{composeApp.Name: composeApp}
-	updatable, reason := verdict(ctx, cli, composeApp, containers[composeApp.Name], checkRegistries(ctx, distinctImages(only)))
+	moved, reason := movedServices(ctx, cli, composeApp, containers[composeApp.Name], checkRegistries(ctx, distinctImages(only)))
 	if reason != "" {
 		return fmt.Errorf("%s: %s", composeApp.Name, reason)
 	}
@@ -261,7 +277,8 @@ func CheckImageUpdatesForApp(ctx context.Context, composeApp *ComposeApp) error 
 	func() {
 		imageUpdates.Lock()
 		defer imageUpdates.Unlock()
-		imageUpdates.registry[composeApp.Name] = updatable
+		imageUpdates.registry[composeApp.Name] = len(moved) > 0
+		imageUpdates.moved[composeApp.Name] = moved
 	}()
 
 	MyService.AppStoreManagement().ForgetUpgradable(composeApp.Name)
@@ -280,7 +297,7 @@ func CheckImageUpdatesForApp(ctx context.Context, composeApp *ComposeApp) error 
 // asking the catalogue afresh, refuses to act: exactly the mismatch the registry/offered
 // split exists to prevent. A restart used to clear it, and persisting the cache closed
 // that last escape hatch.
-func remember(fresh map[string]bool, installed map[string]*ComposeApp) {
+func remember(fresh map[string]bool, moved map[string][]string, installed map[string]*ComposeApp) {
 	imageUpdates.Lock()
 	defer imageUpdates.Unlock()
 
@@ -290,8 +307,10 @@ func remember(fresh map[string]bool, installed map[string]*ComposeApp) {
 	}
 
 	next := make(map[string]bool, len(fresh))
+	nextMoved := make(map[string][]string, len(fresh))
 	for name, updatable := range fresh {
 		next[name] = updatable
+		nextMoved[name] = moved[name]
 	}
 	for name, updatable := range imageUpdates.registry {
 		if !answerable(name) {
@@ -299,10 +318,11 @@ func remember(fresh map[string]bool, installed map[string]*ComposeApp) {
 		}
 		if _, answered := next[name]; !answered {
 			next[name] = updatable
+			nextMoved[name] = imageUpdates.moved[name]
 		}
 	}
 
-	imageUpdates.registry = next
+	imageUpdates.registry, imageUpdates.moved = next, nextMoved
 
 	for name := range imageUpdates.offered {
 		if !answerable(name) {
@@ -319,6 +339,7 @@ func settleImageUpdates(composeApp *ComposeApp) {
 		imageUpdates.Lock()
 		defer imageUpdates.Unlock()
 		imageUpdates.registry[composeApp.Name] = false
+		delete(imageUpdates.moved, composeApp.Name)
 	}()
 
 	MyService.AppStoreManagement().ForgetUpgradable(composeApp.Name)
@@ -338,6 +359,7 @@ func forgetImageUpdates(appName string) {
 	imageUpdates.Lock()
 	delete(imageUpdates.registry, appName)
 	delete(imageUpdates.offered, appName)
+	delete(imageUpdates.moved, appName)
 	imageUpdates.Unlock()
 
 	saveImageUpdates()
@@ -461,8 +483,17 @@ func runningDigests(ctx context.Context, cli dockerDaemon, containers []types.Co
 // registry is not evidence that nothing changed, and a two-service stack where only
 // the reachable half was compared must not report itself up to date.
 func verdict(ctx context.Context, cli dockerDaemon, composeApp *ComposeApp, containers map[string][]types.Container, published map[string]registryDigest) (bool, string) {
+	moved, reason := movedServices(ctx, cli, composeApp, containers, published)
+	return len(moved) > 0, reason
+}
+
+// movedServices is verdict naming the services whose published image moved, so the plan of
+// an update lists those and not every service of the app. Every service is asked: one that
+// moved is still an answer when a later one cannot be checked.
+func movedServices(ctx context.Context, cli dockerDaemon, composeApp *ComposeApp, containers map[string][]types.Container, published map[string]registryDigest) ([]string, string) {
 	var firstReason string
 	answered := false
+	moved := []string{}
 
 	// Without the digest. A compose file that pins one names the image as
 	// `repo:tag@sha256:<64 hex>`, and putting that in a message a person reads buries
@@ -537,26 +568,30 @@ func verdict(ctx context.Context, cli dockerDaemon, composeApp *ComposeApp, cont
 				continue
 			}
 
-			moved, why := platformMoved(image, registry.digest, local.manifest)
+			platformChanged, why := platformMoved(image, registry.digest, local.manifest)
 			if why != "" {
 				reason(image, why)
 				continue
 			}
 			answered = true
-			if moved {
-				return true, ""
+			if platformChanged {
+				moved = append(moved, name)
+				break
 			}
 		}
 	}
 
+	if len(moved) > 0 {
+		return moved, ""
+	}
 	if firstReason != "" {
-		return false, firstReason
+		return nil, firstReason
 	}
 	if !answered {
-		return false, "none of its services runs an image a registry publishes"
+		return nil, "none of its services runs an image a registry publishes"
 	}
 
-	return false, ""
+	return nil, ""
 }
 
 // publishesNothing is an app whose every service is built on this box, a git app or
@@ -658,8 +693,9 @@ var imageUpdateStatePath = "/var/lib/casaos/image_updates.json"
 // do, and seeding one from the other is how an app gets badged that the button then
 // refuses to act on.
 type persistedImageUpdates struct {
-	Registry map[string]bool `json:"registry"`
-	Offered  map[string]bool `json:"offered"`
+	Registry map[string]bool     `json:"registry"`
+	Offered  map[string]bool     `json:"offered"`
+	Moved    map[string][]string `json:"moved,omitempty"`
 }
 
 // LoadImageUpdates restores what the last run found, so the dashboard's first paint
@@ -688,6 +724,9 @@ func LoadImageUpdates() {
 	if state.Offered != nil {
 		imageUpdates.offered = state.Offered
 	}
+	if state.Moved != nil {
+		imageUpdates.moved = state.Moved
+	}
 }
 
 // saveImageUpdates writes the answers where the next run will find them.
@@ -708,6 +747,7 @@ func saveImageUpdates() {
 	buf, err := json.Marshal(persistedImageUpdates{
 		Registry: imageUpdates.registry,
 		Offered:  imageUpdates.offered,
+		Moved:    imageUpdates.moved,
 	})
 	imageUpdates.RUnlock()
 

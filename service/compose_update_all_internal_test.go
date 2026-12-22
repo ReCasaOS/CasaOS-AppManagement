@@ -122,3 +122,45 @@ func TestTheRunGoesOneAppAtATimeAndOnlyOneRunAtATime(t *testing.T) {
 	}
 	release <- struct{}{}
 }
+
+// The plan of a re-pull lists the services the last check found moved, not every service of
+// the app; with no such answer it lists what a pull fetches, never a service built here.
+func TestThePlanListsOnlyTheServicesWhoseImageMoved(t *testing.T) {
+	logger.LogInitConsoleOnly()
+
+	installed := map[string]*ComposeApp{
+		"jarvis": composeFor(t, "name: jarvis\nservices:\n  honcho:\n    image: ghcr.io/acme/honcho:latest\n  redis:\n    image: redis:8.2\n  hermes:\n    image: jarvis-hermes:latest\n    build: ./hermes\n"),
+	}
+	available := func(*ComposeApp) bool { return true }
+	noStore := func(string) (*ComposeApp, error) { return nil, errors.New("not in the catalogue") }
+	names := func(plan []codegen.ComposeAppUpdatePlanApp) []string {
+		out := []string{}
+		for _, service := range plan[0].Services {
+			out = append(out, service.Name)
+		}
+		return out
+	}
+
+	imageUpdates.Lock()
+	imageUpdates.moved = map[string][]string{}
+	imageUpdates.Unlock()
+	t.Cleanup(func() {
+		imageUpdates.Lock()
+		imageUpdates.moved = map[string][]string{}
+		imageUpdates.Unlock()
+	})
+
+	got := names(PlanUpdateAll(context.Background(), installed, available, noStore, false))
+	if len(got) != 2 || got[0] != "honcho" || got[1] != "redis" {
+		t.Fatalf("no answer kept: what a pull fetches, without the built service, got %v", got)
+	}
+
+	imageUpdates.Lock()
+	imageUpdates.moved["jarvis"] = []string{"honcho"}
+	imageUpdates.Unlock()
+
+	got = names(PlanUpdateAll(context.Background(), installed, available, noStore, false))
+	if len(got) != 1 || got[0] != "honcho" {
+		t.Fatalf("only the service whose image moved, got %v", got)
+	}
+}
