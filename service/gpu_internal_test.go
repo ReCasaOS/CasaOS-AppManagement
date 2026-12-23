@@ -432,6 +432,39 @@ func TestCachedNvidiaStateCarriesTheCDIDevice(t *testing.T) {
 	})
 }
 
+// The cards and Docker's device list follow the state through the cache, as the CDI flag does.
+func TestCachedNvidiaRunCarriesCardsAndDevices(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	resetNvidiaCache(t, 0)
+	nvidia := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}}
+	probes := func(uuid string, runtimes, devices []string, info error) gpu.Probes {
+		p := readyProbes(nil, nil, nil, nil)
+		p.SMI = func(context.Context) ([]gpu.NvidiaCard, error) {
+			return []gpu.NvidiaCard{{UUID: uuid}}, nil
+		}
+		p.Docker = func(context.Context) ([]string, []string, error) { return runtimes, devices, info }
+		return p
+	}
+	clock := time.Unix(1000, 0)
+	now := func() time.Time { return clock }
+	check := func(step string, p gpu.Probes, state, uuid string, devices []string) {
+		t.Helper()
+		got := cachedNvidiaRun(context.Background(), nvidia, p, now)
+		if got.state != state || !reflect.DeepEqual(got.cards, []gpu.NvidiaCard{{UUID: uuid}}) || !reflect.DeepEqual(got.devices, devices) {
+			t.Fatalf("%s: %+v", step, got)
+		}
+	}
+	first := []string{"nvidia.com/gpu=all", "nvidia.com/gpu=0"}
+	check("served", probes("GPU-a", nil, first, nil), gpu.NvidiaReady, "GPU-a", first)
+	clock = clock.Add(time.Second)
+	check("cached", probes("GPU-b", nil, []string{"nvidia.com/gpu=1"}, nil), gpu.NvidiaReady, "GPU-a", first)
+	clock = clock.Add(61 * time.Second)
+	check("kept", probes("GPU-c", nil, nil, errors.New("EOF")), gpu.NvidiaReady, "GPU-a", first)
+	clock = clock.Add(61 * time.Second)
+	other := []string{"docker.com/gpu=webgpu"}
+	check("dropped", probes("GPU-d", nil, other, nil), gpu.NvidiaNotConfigured, "GPU-d", other)
+}
+
 func TestCachedNvidiaState(t *testing.T) {
 	resetNvidiaCache(t, 0)
 
@@ -513,7 +546,7 @@ func hangingProbes(release <-chan struct{}, calls *atomic.Int32, smi string) gpu
 			}
 			return "", nil
 		},
-		SMI: func(context.Context) error { <-release; return errors.New(smi) },
+		SMI: func(context.Context) ([]gpu.NvidiaCard, error) { <-release; return nil, errors.New(smi) },
 	}
 }
 
@@ -640,11 +673,11 @@ func TestCachedNvidiaStateDeadlineAnswer(t *testing.T) {
 			t.Cleanup(func() { close(release) })
 			p := gpu.Probes{
 				LookPath: func(string) (string, error) { return "/usr/bin/x", nil },
-				SMI: func(context.Context) error {
+				SMI: func(context.Context) ([]gpu.NvidiaCard, error) {
 					if tc.hangSMI {
 						<-release
 					}
-					return nil
+					return nil, nil
 				},
 				Docker: func(context.Context) ([]string, []string, error) {
 					<-release
@@ -666,7 +699,7 @@ func TestCachedNvidiaStateDeadlineAnswer(t *testing.T) {
 func readyProbes(smi error, runtimes []string, info error, hang <-chan struct{}) gpu.Probes {
 	return gpu.Probes{
 		LookPath: func(string) (string, error) { return "/usr/bin/x", nil },
-		SMI:      func(context.Context) error { return smi },
+		SMI:      func(context.Context) ([]gpu.NvidiaCard, error) { return nil, smi },
 		Docker: func(context.Context) ([]string, []string, error) {
 			if hang != nil {
 				<-hang
@@ -759,7 +792,7 @@ func TestCachedNvidiaStateAStuckProbeDoesNotKeepReady(t *testing.T) {
 			var probes atomic.Int32
 			p := readyProbes(nil, []string{"nvidia"}, nil, release)
 			if tc.hangSMI {
-				p.SMI = func(context.Context) error { <-release; return nil }
+				p.SMI = func(context.Context) ([]gpu.NvidiaCard, error) { <-release; return nil, nil }
 			}
 			look := p.LookPath
 			p.LookPath = func(f string) (string, error) {
@@ -813,7 +846,7 @@ func TestCachedNvidiaStateAHungNvidiaSMIIsAskedOnceAMinute(t *testing.T) {
 			probes := 0
 			p := readyProbes(tc.smi, []string{"nvidia"}, nil, nil)
 			smi := p.SMI
-			p.SMI = func(ctx context.Context) error { probes++; return smi(ctx) }
+			p.SMI = func(ctx context.Context) ([]gpu.NvidiaCard, error) { probes++; return smi(ctx) }
 			if tc.before {
 				cachedNvidiaState(context.Background(), nvidia, readyProbes(nil, []string{"nvidia"}, nil, nil), now)
 				offset += 5 * time.Second // past the ready answer's cache

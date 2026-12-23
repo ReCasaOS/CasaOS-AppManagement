@@ -108,7 +108,8 @@ var nvidiaCDIDevice = types.DeviceMapping{Source: gpu.NvidiaCDIAll, Target: gpu.
 // detectGPU reads the host's GPUs; a variable so tests can replace it.
 var detectGPU = func() gpu.Host {
 	h := gpu.Detect(gpu.SysPCI, gpu.DevDRI, gpu.FileGID)
-	h.NVIDIA, h.NVIDIACDI = cachedNvidia(context.Background(), h, nvidiaProbes(), time.Now)
+	run := cachedNvidiaRun(context.Background(), h, nvidiaProbes(), time.Now)
+	h.NVIDIA, h.NVIDIACDI, h.NVIDIACards, h.NVIDIADevices = run.state, run.cdi, run.cards, run.devices
 	return h
 }
 

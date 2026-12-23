@@ -205,7 +205,7 @@ func TestNvidiaState(t *testing.T) {
 				}
 				return "/usr/bin/" + f, nil
 			},
-			SMI: func(context.Context) error { probed = true; return tc.smiErr },
+			SMI: func(context.Context) ([]NvidiaCard, error) { probed = true; return nil, tc.smiErr },
 			Docker: func(context.Context) ([]string, []string, error) {
 				probed = true
 				return tc.runtimes, tc.devices, tc.dockerErr
@@ -234,5 +234,73 @@ func TestHasCDIAll(t *testing.T) {
 		if got := HasCDIAll(tc.devices); got != tc.want {
 			t.Errorf("HasCDIAll(%q) = %v, want %v", tc.devices, got, tc.want)
 		}
+	}
+}
+
+func TestParseSMICards(t *testing.T) {
+	in := "0, GPU-aaaa, NVIDIA GeForce GTX 1080\n1, GPU-bbbb, Quadro P6000\n\n[N/A], GPU-cccc, X\n2, GPU-dddd, Name, with comma\n"
+	want := []NvidiaCard{{0, "GPU-aaaa", "NVIDIA GeForce GTX 1080"}, {1, "GPU-bbbb", "Quadro P6000"}, {2, "GPU-dddd", "Name, with comma"}}
+	if got := ParseSMICards([]byte(in)); !reflect.DeepEqual(got, want) {
+		t.Errorf("ParseSMICards = %+v, want %+v", got, want)
+	}
+	for _, empty := range [][]byte{nil, []byte("")} {
+		if got := ParseSMICards(empty); len(got) != 0 {
+			t.Errorf("ParseSMICards(%q) = %+v, want none", empty, got)
+		}
+	}
+}
+
+var twoCards = []NvidiaCard{{Index: 0, UUID: "GPU-aaaa"}, {Index: 1, UUID: "GPU-bbbb"}}
+
+var cdiCases = map[string]struct {
+	devices   []string
+	name      string // the CDI name of card 1, "" for none
+	choosable bool
+}{
+	"uuid and index": {[]string{"nvidia.com/gpu=all", "nvidia.com/gpu=0", "nvidia.com/gpu=1", "nvidia.com/gpu=GPU-aaaa", "nvidia.com/gpu=GPU-bbbb"}, "nvidia.com/gpu=GPU-bbbb", true},
+	"index only":     {[]string{"nvidia.com/gpu=all", "nvidia.com/gpu=0", "nvidia.com/gpu=1"}, "nvidia.com/gpu=1", true},
+	"all only":       {[]string{"nvidia.com/gpu=all"}, "", false},
+	"runtime only":   {nil, "", true},
+	"one card named": {[]string{"nvidia.com/gpu=all", "nvidia.com/gpu=0"}, "", false},
+}
+
+func TestNvidiaCDIName(t *testing.T) {
+	for name, tc := range cdiCases {
+		h := Host{NVIDIACards: twoCards, NVIDIADevices: tc.devices}
+		got, ok := h.NvidiaCDIName(twoCards[1])
+		if got != tc.name || ok != (tc.name != "") {
+			t.Errorf("%s: NvidiaCDIName = %q, %v, want %q", name, got, ok, tc.name)
+		}
+	}
+}
+
+func TestNvidiaChoosable(t *testing.T) {
+	for name, tc := range cdiCases {
+		h := Host{NVIDIACards: twoCards, NVIDIADevices: tc.devices}
+		if got := h.NvidiaChoosable(); got != tc.choosable {
+			t.Errorf("%s: NvidiaChoosable = %v, want %v", name, got, tc.choosable)
+		}
+	}
+	if (Host{}).NvidiaChoosable() {
+		t.Error("no card: nothing to choose")
+	}
+}
+
+func TestListsNvidiaCDI(t *testing.T) {
+	if !(Host{NVIDIADevices: []string{"docker.com/gpu=webgpu", "nvidia.com/gpu=0"}}).ListsNvidiaCDI() {
+		t.Error("an NVIDIA CDI device is listed")
+	}
+	if (Host{NVIDIADevices: []string{"docker.com/gpu=webgpu"}}).ListsNvidiaCDI() {
+		t.Error("only another vendor's device is listed")
+	}
+}
+
+func TestNvidiaCardOf(t *testing.T) {
+	h := Host{NVIDIACards: twoCards}
+	if c, ok := h.NvidiaCardOf("GPU-bbbb"); !ok || c != twoCards[1] {
+		t.Errorf("NvidiaCardOf = %+v, %v", c, ok)
+	}
+	if _, ok := h.NvidiaCardOf("GPU-zzzz"); ok {
+		t.Error("unknown UUID found")
 	}
 }
