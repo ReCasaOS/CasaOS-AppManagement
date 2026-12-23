@@ -188,6 +188,16 @@ func (h Host) ListsNvidiaCDI() bool {
 	return slices.ContainsFunc(h.NVIDIADevices, func(d string) bool { return strings.HasPrefix(d, nvidiaCDIPrefix) })
 }
 
+// GivesNvidiaCard reports whether a start would give a service that card alone.
+func (h Host) GivesNvidiaCard(uuid string) bool {
+	card, found := h.NvidiaCardOf(uuid)
+	if h.NVIDIA != NvidiaReady || !found {
+		return false
+	}
+	_, listed := h.NvidiaCDIName(card)
+	return listed || !h.ListsNvidiaCDI()
+}
+
 // NvidiaChoosable reports whether one card can be asked for: by the runtime when Docker lists no
 // NVIDIA CDI device, else only when every card has a CDI name of its own.
 func (h Host) NvidiaChoosable() bool {

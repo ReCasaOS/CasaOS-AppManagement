@@ -54,16 +54,17 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 		// one card or none: every card would be more than the file asked for
 		card, found := host.NvidiaCardOf(nvidiaCardWanted(s))
 		name, listed := host.NvidiaCDIName(card)
+		gives := host.GivesNvidiaCard(card.UUID)
 		switch {
 		case !found:
 			logger.Info("the chosen NVIDIA card is not on this box, so the app starts without it", zap.String("service", s.Name))
+		case !gives:
+			logger.Info("Docker on this box cannot give one NVIDIA card alone, so the app starts without it", zap.String("service", s.Name))
 		case listed:
 			s.Devices = append(slices.Clip(s.Devices), types.DeviceMapping{Source: name, Target: name, Permissions: "rwm"})
-		case !host.ListsNvidiaCDI():
+		default:
 			// what the loader makes of `gpus: [{device_ids: [...]}]`; s has no request of its own here
 			s.Gpus = []types.DeviceRequest{{IDs: []string{card.UUID}}}
-		default:
-			logger.Info("Docker on this box cannot give one NVIDIA card alone, so the app starts without it", zap.String("service", s.Name))
 		}
 	case host.NVIDIACDI:
 		// what the loader makes of `devices: [nvidia.com/gpu=all]`; compose sends it as a cdi device
@@ -364,7 +365,7 @@ func gpuState(wanted, asksNVIDIA bool, card string, host gpu.Host, c *dockertype
 		if asksNVIDIA {
 			return "active"
 		}
-		restartAddsNVIDIA := host.NVIDIA == gpu.NvidiaReady && (card == "" || found)
+		restartAddsNVIDIA := host.NVIDIA == gpu.NvidiaReady && (card == "" || host.GivesNvidiaCard(card))
 		for _, d := range c.HostConfig.Devices {
 			if strings.HasPrefix(d.PathOnHost, "/dev/dri") && !restartAddsNVIDIA {
 				return "active"
@@ -373,7 +374,7 @@ func gpuState(wanted, asksNVIDIA bool, card string, host gpu.Host, c *dockertype
 	}
 	usable := host.Usable()
 	if card != "" {
-		usable = host.DRIUsable() || (host.NVIDIA == gpu.NvidiaReady && found && host.NvidiaChoosable())
+		usable = host.DRIUsable() || host.GivesNvidiaCard(card)
 	}
 	if usable {
 		return "pending"

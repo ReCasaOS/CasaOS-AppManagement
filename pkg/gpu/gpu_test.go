@@ -304,3 +304,27 @@ func TestNvidiaCardOf(t *testing.T) {
 		t.Error("unknown UUID found")
 	}
 }
+
+func TestGivesNvidiaCard(t *testing.T) {
+	all, zero := "nvidia.com/gpu=all", "nvidia.com/gpu=0"
+	for name, tc := range map[string]struct {
+		state   string
+		devices []string
+		uuid    string
+		want    bool
+	}{
+		"uuid listed":            {NvidiaReady, []string{all, "nvidia.com/gpu=GPU-bbbb"}, "GPU-bbbb", true},
+		"index only":             {NvidiaReady, []string{all, zero, "nvidia.com/gpu=1"}, "GPU-bbbb", true},
+		"all only":               {NvidiaReady, []string{all}, "GPU-bbbb", false},
+		"nothing listed":         {NvidiaReady, nil, "GPU-bbbb", true},
+		"partial, listed card":   {NvidiaReady, []string{all, zero}, "GPU-aaaa", true},
+		"partial, unlisted card": {NvidiaReady, []string{all, zero}, "GPU-bbbb", false},
+		"not ready":              {NvidiaNoToolkit, nil, "GPU-bbbb", false},
+		"unknown uuid":           {NvidiaReady, []string{all, zero}, "GPU-zzzz", false},
+	} {
+		h := Host{NVIDIA: tc.state, NVIDIACards: twoCards, NVIDIADevices: tc.devices}
+		if got := h.GivesNvidiaCard(tc.uuid); got != tc.want {
+			t.Errorf("%s: GivesNvidiaCard = %v, want %v", name, got, tc.want)
+		}
+	}
+}

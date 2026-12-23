@@ -1508,6 +1508,8 @@ func TestGPUStateWithAChosenCard(t *testing.T) {
 	mixed.Cards = append(mixed.Cards, gpu.Card{Vendor: "intel"})
 	mixed.RenderNodes = hostWith(104).RenderNodes
 	ready := cardHost(allListed...)
+	mixedAll := mixed
+	mixedAll.NVIDIADevices = allListed[:1]
 
 	for name, tc := range map[string]struct {
 		card string
@@ -1531,6 +1533,9 @@ func TestGPUStateWithAChosenCard(t *testing.T) {
 		"not running, card choosable":  {"GPU-bbbb", ready, nil, "pending", false},
 		"not running, only =all":       {"GPU-bbbb", cardHost(allListed[0]), nil, "unavailable", false},
 		"asks itself, choice ignored":  {"GPU-bbbb", cardHost(allListed[0]), nil, "pending", true},
+		"mixed, only =all, /dev/dri":   {"GPU-bbbb", mixedAll, dri, "active", false},
+		"partial list, listed card":    {"GPU-aaaa", cardHost(allListed[:2]...), nil, "pending", false},
+		"partial list, other card":     {"GPU-bbbb", cardHost(allListed[:2]...), nil, "unavailable", false},
 	} {
 		if got := gpuState(true, tc.asks, tc.card, tc.host, tc.c); got != tc.want {
 			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)
