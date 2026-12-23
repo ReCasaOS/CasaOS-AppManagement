@@ -295,3 +295,33 @@ func TestGetGPUAppsAbsentWhenTheListFails(t *testing.T) {
 	listComposeApps = func(echo.Context) (map[string]*service.ComposeApp, error) { return nil, errors.New("no apps") }
 	assert.Assert(t, appsOf(t, codegen.GetGPUParams{}) == nil)
 }
+
+func TestGetGPUListsTheNvidiaCards(t *testing.T) {
+	type card struct {
+		Index      int
+		UUID, Name string
+	}
+	host := gpu.Host{
+		NVIDIA:        gpu.NvidiaReady,
+		NVIDIACards:   []gpu.NvidiaCard{{Index: 0, UUID: "GPU-aaaa", Name: "RTX 3060"}, {Index: 1, UUID: "GPU-bbbb", Name: "RTX 4090"}},
+		NVIDIADevices: []string{"nvidia.com/gpu=all", "nvidia.com/gpu=0", "nvidia.com/gpu=1"},
+	}
+	nvidiaOf := func() (out struct {
+		Cards     []card
+		Choosable *bool
+	}) {
+		assert.NilError(t, json.Unmarshal(gpuData(t, host)["nvidia"], &out))
+		return out
+	}
+
+	got := nvidiaOf()
+	assert.DeepEqual(t, got.Cards, []card{{0, "GPU-aaaa", "RTX 3060"}, {1, "GPU-bbbb", "RTX 4090"}})
+	assert.Assert(t, got.Choosable != nil && *got.Choosable)
+
+	host.NVIDIADevices = host.NVIDIADevices[:1]
+	got = nvidiaOf()
+	assert.Assert(t, got.Choosable != nil && !*got.Choosable)
+
+	host.NVIDIACards = nil
+	assert.Equal(t, string(gpuData(t, host)["nvidia"]), `{"state":"ready"}`)
+}

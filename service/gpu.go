@@ -331,20 +331,32 @@ var GPUHost = func() gpu.Host { return detectGPU() }
 // gpuState is what one service has of the GPU: off if it does not ask (GPUServiceStates says `manual`
 // for one that maps /dev/dri by hand and runs). A running container is
 // active when it has a gpu device request or a cdi one for an NVIDIA device, or when its file asks
-// NVIDIA itself; one with /dev/dri only is active too, unless the host's NVIDIA is ready: then a
-// restart would add the card, and it is pending. Else (no container, one not running, or one with neither) pending when the host can
-// serve it, unavailable when not.
-func gpuState(wanted, asksNVIDIA bool, host gpu.Host, c *dockertypes.ContainerJSON) string {
+// NVIDIA itself; with a chosen card, only a request naming that card counts. One with /dev/dri only is
+// active too, unless the host's NVIDIA is ready: then a restart would add the card, and it is pending.
+// Else (no container, one not running, or one with neither) pending when the host can serve it,
+// unavailable when not.
+func gpuState(wanted, asksNVIDIA bool, card string, host gpu.Host, c *dockertypes.ContainerJSON) string {
 	if !wanted {
 		return "off"
 	}
+	if asksNVIDIA {
+		card = "" // the derivation ignores the choice of a file that asks itself
+	}
+	chosen, found := host.NvidiaCardOf(card)
+	ids := []string{card}
+	if found {
+		ids = append(ids, strconv.Itoa(chosen.Index))
+	}
 	if c != nil && c.ContainerJSONBase != nil && c.State != nil && c.State.Running && c.HostConfig != nil {
 		for _, r := range c.HostConfig.DeviceRequests {
-			if r.Driver == "cdi" && slices.ContainsFunc(r.DeviceIDs, isNvidiaCDI) {
+			named := card == "" || slices.ContainsFunc(r.DeviceIDs, func(d string) bool {
+				return slices.Contains(ids, strings.TrimPrefix(d, "nvidia.com/gpu="))
+			})
+			if named && r.Driver == "cdi" && slices.ContainsFunc(r.DeviceIDs, isNvidiaCDI) {
 				return "active"
 			}
 			for _, caps := range r.Capabilities {
-				if slices.Contains(caps, "gpu") {
+				if named && slices.Contains(caps, "gpu") {
 					return "active"
 				}
 			}
@@ -352,13 +364,18 @@ func gpuState(wanted, asksNVIDIA bool, host gpu.Host, c *dockertypes.ContainerJS
 		if asksNVIDIA {
 			return "active"
 		}
+		restartAddsNVIDIA := host.NVIDIA == gpu.NvidiaReady && (card == "" || found)
 		for _, d := range c.HostConfig.Devices {
-			if strings.HasPrefix(d.PathOnHost, "/dev/dri") && host.NVIDIA != gpu.NvidiaReady {
+			if strings.HasPrefix(d.PathOnHost, "/dev/dri") && !restartAddsNVIDIA {
 				return "active"
 			}
 		}
 	}
-	if host.Usable() {
+	usable := host.Usable()
+	if card != "" {
+		usable = host.DRIUsable() || (host.NVIDIA == gpu.NvidiaReady && found && host.NvidiaChoosable())
+	}
+	if usable {
 		return "pending"
 	}
 	return "unavailable"
@@ -455,10 +472,10 @@ func GPUServiceStates(ctx context.Context, a *ComposeApp, host gpu.Host) map[str
 
 	states := make(map[string]string, len(a.Services))
 	for name, svc := range a.Services {
-		wanted, asks := gpuWanted(svc), asksNVIDIAItself(svc)
-		state := gpuState(wanted, asks, host, nil)
+		wanted, asks, card := gpuWanted(svc), asksNVIDIAItself(svc), nvidiaCardWanted(svc)
+		state := gpuState(wanted, asks, card, host, nil)
 		for i := range containers[name] {
-			if s := gpuState(wanted, asks, host, &containers[name][i]); s == "active" {
+			if s := gpuState(wanted, asks, card, host, &containers[name][i]); s == "active" {
 				state = s
 			} else if !wanted && runsWithDRI(&containers[name][i]) {
 				state = "manual"
@@ -482,7 +499,8 @@ func GPUAppHasCard(ctx context.Context, a *ComposeApp, host gpu.Host) (bool, err
 	}
 	for name, svc := range a.Services {
 		for i := range containers[name] {
-			if gpuState(gpuWanted(svc), asksNVIDIAItself(svc), host, &containers[name][i]) == "active" {
+			// no card: an app running with every card has one, whatever its file chose
+			if gpuState(gpuWanted(svc), asksNVIDIAItself(svc), "", host, &containers[name][i]) == "active" {
 				return true, nil
 			}
 		}

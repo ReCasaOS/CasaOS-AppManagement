@@ -5614,6 +5614,26 @@ components:
         state:
           type: string
           enum: [no_driver, no_toolkit, not_configured, ready]
+        cards:
+          type: array
+          description: The cards `nvidia-smi` lists; absent when there are none.
+          items:
+            $ref: "#/components/schemas/GPUNvidiaCard"
+        choosable:
+          type: boolean
+          description: Whether a service can be given one of `cards` alone; absent when there are none.
+
+    GPUNvidiaCard:
+      type: object
+      required: [index, uuid, name]
+      properties:
+        index:
+          type: integer
+        uuid:
+          type: string
+          description: What `x-casaos.nvidia_card` holds.
+        name:
+          type: string
 
     GPU:
       type: object

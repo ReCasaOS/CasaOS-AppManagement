@@ -88,6 +88,14 @@ func (a *AppManagement) GetGPU(ctx echo.Context, params codegen.GetGPUParams) er
 
 	if host.NVIDIA != "" {
 		data.Nvidia = &codegen.GPUNvidia{State: codegen.GPUNvidiaState(host.NVIDIA)}
+		if len(host.NVIDIACards) > 0 {
+			cards := make([]codegen.GPUNvidiaCard, 0, len(host.NVIDIACards))
+			for _, c := range host.NVIDIACards {
+				cards = append(cards, codegen.GPUNvidiaCard{Index: c.Index, Uuid: c.UUID, Name: c.Name})
+			}
+			choosable := host.NvidiaChoosable()
+			data.Nvidia.Cards, data.Nvidia.Choosable = &cards, &choosable
+		}
 	}
 
 	if params.App != nil {

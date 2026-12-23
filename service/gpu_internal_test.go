@@ -1210,7 +1210,7 @@ func TestGPUState(t *testing.T) {
 		"/dev/dri only, ready through CDI":      {true, cdiHost(hostWith(1)), dri, "pending", false},
 		"another brand's CDI, NVIDIA not ready": {true, hostWith(1), withCDI(true, "amd.com/gpu=all"), "active", false},
 	} {
-		if got := gpuState(tc.wanted, tc.asks, tc.host, tc.c); got != tc.want {
+		if got := gpuState(tc.wanted, tc.asks, "", tc.host, tc.c); got != tc.want {
 			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)
 		}
 	}
@@ -1485,5 +1485,71 @@ func TestWithGPUNvidiaCardDoesNotMutate(t *testing.T) {
 	}
 	if len(got.Services["app"].Devices) != 2 {
 		t.Fatalf("copy not derived: %+v", got.Services["app"])
+	}
+}
+
+// runningWith is a running container with those device requests.
+func runningWith(requests ...container.DeviceRequest) *dockertypes.ContainerJSON {
+	return &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+		State:      &dockertypes.ContainerState{Running: true},
+		HostConfig: &container.HostConfig{Resources: container.Resources{DeviceRequests: requests}},
+	}}
+}
+
+func cdiRequest(id string) container.DeviceRequest {
+	return container.DeviceRequest{Driver: "cdi", DeviceIDs: []string{id}}
+}
+
+func TestGPUStateWithAChosenCard(t *testing.T) {
+	gpuCaps := [][]string{{"gpu"}}
+	dri := runningWith()
+	dri.HostConfig.Devices = []container.DeviceMapping{{PathOnHost: "/dev/dri"}}
+	mixed := cardHost(allListed...)
+	mixed.Cards = append(mixed.Cards, gpu.Card{Vendor: "intel"})
+	mixed.RenderNodes = hostWith(104).RenderNodes
+	ready := cardHost(allListed...)
+
+	for name, tc := range map[string]struct {
+		card string
+		host gpu.Host
+		c    *dockertypes.ContainerJSON
+		want string
+		asks bool
+	}{
+		"cdi by uuid":                  {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=GPU-bbbb")), "active", false},
+		"cdi by index":                 {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=1")), "active", false},
+		"gpu request by uuid":          {"GPU-bbbb", cardHost(), runningWith(container.DeviceRequest{DeviceIDs: []string{"GPU-bbbb"}, Capabilities: gpuCaps}), "active", false},
+		"gpu request by index":         {"GPU-bbbb", cardHost(), runningWith(container.DeviceRequest{DeviceIDs: []string{"1"}, Capabilities: gpuCaps}), "active", false},
+		"cdi with every card":          {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=all")), "pending", false},
+		"request for every card":       {"GPU-bbbb", cardHost(), runningWith(container.DeviceRequest{Count: -1, Capabilities: gpuCaps}), "pending", false},
+		"cdi of the other card":        {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=0")), "pending", false},
+		"card not on the box":          {"GPU-zzzz", ready, nil, "unavailable", false},
+		"card not on the box, index 0": {"GPU-zzzz", ready, runningWith(cdiRequest("nvidia.com/gpu=0")), "unavailable", false},
+		"mixed, card gone, /dev/dri":   {"GPU-zzzz", mixed, dri, "active", false},
+		"mixed, card here, /dev/dri":   {"GPU-bbbb", mixed, dri, "pending", false},
+		"the file asks NVIDIA itself":  {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=all")), "active", true},
+		"not running, card choosable":  {"GPU-bbbb", ready, nil, "pending", false},
+		"not running, only =all":       {"GPU-bbbb", cardHost(allListed[0]), nil, "unavailable", false},
+	} {
+		if got := gpuState(true, tc.asks, tc.card, tc.host, tc.c); got != tc.want {
+			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// The list of the apps that have a card counts one running with every card, whatever its file chose.
+func TestGPUAppHasCardIgnoresTheChoice(t *testing.T) {
+	old := GPUInspectServices
+	t.Cleanup(func() { GPUInspectServices = old })
+	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		return map[string][]dockertypes.ContainerJSON{"web": {*runningWith(cdiRequest("nvidia.com/gpu=all"))}}, nil
+	}
+	app := &ComposeApp{Services: types.Services{"web": cardSvc("GPU-bbbb", nil)}}
+
+	if got := GPUServiceStates(context.Background(), app, cardHost(allListed...)); got["web"] != "pending" {
+		t.Errorf("states = %v, want pending", got)
+	}
+	if has, err := GPUAppHasCard(context.Background(), app, cardHost(allListed...)); err != nil || !has {
+		t.Errorf("has = %v, err = %v", has, err)
 	}
 }
