@@ -133,7 +133,7 @@ func (a *ComposeApp) forComposeOn() (*codegen.ComposeApp, gpu.Host) {
 // request, so /dev/dri alone.
 func (a *ComposeApp) gpuOfEngine(host gpu.Host) gpu.Host {
 	if a.engine() == engine.Podman {
-		host.NVIDIA, host.NVIDIACDI = gpu.NvidiaNone, false
+		host.NVIDIA, host.NVIDIACDI, host.NVIDIACards, host.NVIDIADevices = gpu.NvidiaNone, false, nil, nil
 	}
 
 	return host
