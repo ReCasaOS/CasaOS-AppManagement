@@ -29,6 +29,17 @@ func gpuWanted(s types.ServiceConfig) bool {
 	return v
 }
 
+// nvidiaCardWanted is the UUID in services.<name>.x-casaos.nvidia_card of a service that asks for the
+// GPU, "" for every card.
+func nvidiaCardWanted(s types.ServiceConfig) string {
+	if !gpuWanted(s) {
+		return ""
+	}
+	ex, _ := s.Extensions[common.ComposeExtensionNameXCasaOS].(map[string]interface{})
+	v, _ := ex[common.ComposeExtensionPropertyNameNvidiaCard].(string)
+	return v
+}
+
 // withGPU returns s unchanged when it does not ask for the GPU or the host cannot serve it. Else it
 // returns a copy with /dev/dri and the render-node groups added (when the host has DRI nodes for
 // it) and the NVIDIA card requested (when Docker can give it and s does not ask for it itself).
@@ -39,6 +50,21 @@ func withGPU(s types.ServiceConfig, host gpu.Host) types.ServiceConfig {
 	}
 	switch {
 	case host.NVIDIA != gpu.NvidiaReady || asksNVIDIAItself(s):
+	case nvidiaCardWanted(s) != "":
+		// one card or none: every card would be more than the file asked for
+		card, found := host.NvidiaCardOf(nvidiaCardWanted(s))
+		name, listed := host.NvidiaCDIName(card)
+		switch {
+		case !found:
+			logger.Info("the chosen NVIDIA card is not on this box, so the app starts without it", zap.String("service", s.Name))
+		case listed:
+			s.Devices = append(slices.Clip(s.Devices), types.DeviceMapping{Source: name, Target: name, Permissions: "rwm"})
+		case !host.ListsNvidiaCDI():
+			// what the loader makes of `gpus: [{device_ids: [...]}]`; s has no request of its own here
+			s.Gpus = []types.DeviceRequest{{IDs: []string{card.UUID}}}
+		default:
+			logger.Info("Docker on this box cannot give one NVIDIA card alone, so the app starts without it", zap.String("service", s.Name))
+		}
 	case host.NVIDIACDI:
 		// what the loader makes of `devices: [nvidia.com/gpu=all]`; compose sends it as a cdi device
 		// request, which Docker serves without the restart `gpus: all` needs
