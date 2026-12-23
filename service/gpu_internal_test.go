@@ -1474,3 +1474,16 @@ func TestPodmanAppGetsNoChosenCard(t *testing.T) {
 		t.Fatalf("Podman app given an NVIDIA request: %+v", s)
 	}
 }
+
+func TestWithGPUNvidiaCardDoesNotMutate(t *testing.T) {
+	devs := make([]types.DeviceMapping, 1, 8)
+	devs[0] = types.DeviceMapping{Source: "/dev/x", Target: "/dev/x"}
+	a := &ComposeApp{Services: types.Services{"app": cardSvc("GPU-bbbb", func(s *types.ServiceConfig) { s.Devices = devs })}}
+	got := a.withGPU(cardHost(allListed...))
+	if !reflect.DeepEqual(a.Services["app"].Devices, devs) || !reflect.DeepEqual(devs[:2][1], types.DeviceMapping{}) {
+		t.Fatal("original service or its backing array written")
+	}
+	if len(got.Services["app"].Devices) != 2 {
+		t.Fatalf("copy not derived: %+v", got.Services["app"])
+	}
+}
