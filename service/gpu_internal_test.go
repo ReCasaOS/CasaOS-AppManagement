@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -1557,5 +1558,24 @@ func TestGPUAppHasCardIgnoresTheChoice(t *testing.T) {
 	}
 	if has, err := GPUAppHasCard(context.Background(), app, cardHost(allListed...)); err != nil || !has {
 		t.Errorf("has = %v, err = %v", has, err)
+	}
+}
+
+func TestNvidiaSMIProbeIsNotHeldByAChild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake nvidia-smi is a shell script")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := nvidiaProbes().SMI(ctx)
+	if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took > 5*time.Second {
+		t.Fatalf("the probe took %s: %v", took, err)
 	}
 }

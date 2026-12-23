@@ -31,7 +31,10 @@ var nvidiaProbes = func() gpu.Probes {
 		SMI: func(ctx context.Context) ([]gpu.NvidiaCard, error) {
 			ctx, cancel := context.WithTimeout(ctx, nvidiaSMITimeout)
 			defer cancel()
-			out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=index,uuid,name", "--format=csv,noheader").Output()
+			cmd := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=index,uuid,name", "--format=csv,noheader")
+			// a child that keeps stdout/stderr open must not keep the probe past its kill
+			cmd.WaitDelay = time.Second
+			out, err := cmd.Output()
 			if ctx.Err() != nil {
 				return nil, ctx.Err() // killed by the timeout, not a failing driver
 			}
