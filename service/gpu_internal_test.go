@@ -1530,6 +1530,7 @@ func TestGPUStateWithAChosenCard(t *testing.T) {
 		"the file asks NVIDIA itself":  {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=all")), "active", true},
 		"not running, card choosable":  {"GPU-bbbb", ready, nil, "pending", false},
 		"not running, only =all":       {"GPU-bbbb", cardHost(allListed[0]), nil, "unavailable", false},
+		"asks itself, choice ignored":  {"GPU-bbbb", cardHost(allListed[0]), nil, "pending", true},
 	} {
 		if got := gpuState(true, tc.asks, tc.card, tc.host, tc.c); got != tc.want {
 			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)
