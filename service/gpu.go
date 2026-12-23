@@ -333,9 +333,9 @@ var GPUHost = func() gpu.Host { return detectGPU() }
 // for one that maps /dev/dri by hand and runs). A running container is
 // active when it has a gpu device request or a cdi one for an NVIDIA device, or when its file asks
 // NVIDIA itself; with a chosen card, only a request naming that card counts. One with /dev/dri only is
-// active too, unless the host's NVIDIA is ready: then a restart would add the card, and it is pending.
-// Else (no container, one not running, or one with neither) pending when the host can serve it,
-// unavailable when not.
+// active too, unless a restart would add NVIDIA (host ready, and for a chosen card GivesNvidiaCard):
+// then it is pending. Else (no container, one not running, or one with neither) pending when the host
+// can serve it (for a chosen card: DRI usable or GivesNvidiaCard), unavailable when not.
 func gpuState(wanted, asksNVIDIA bool, card string, host gpu.Host, c *dockertypes.ContainerJSON) string {
 	if !wanted {
 		return "off"

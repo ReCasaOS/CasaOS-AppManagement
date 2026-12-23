@@ -297,31 +297,35 @@ func TestGetGPUAppsAbsentWhenTheListFails(t *testing.T) {
 }
 
 func TestGetGPUListsTheNvidiaCards(t *testing.T) {
-	type card struct {
-		Index      int
-		UUID, Name string
-	}
-	host := gpu.Host{
-		NVIDIA:        gpu.NvidiaReady,
-		NVIDIACards:   []gpu.NvidiaCard{{Index: 0, UUID: "GPU-aaaa", Name: "RTX 3060"}, {Index: 1, UUID: "GPU-bbbb", Name: "RTX 4090"}},
-		NVIDIADevices: []string{"nvidia.com/gpu=all", "nvidia.com/gpu=0", "nvidia.com/gpu=1"},
-	}
-	nvidiaOf := func() (out struct {
-		Cards     []card
-		Choosable *bool
-	}) {
-		assert.NilError(t, json.Unmarshal(gpuData(t, host)["nvidia"], &out))
-		return out
+	all, zero := "nvidia.com/gpu=all", "nvidia.com/gpu=0"
+	for name, tc := range map[string]struct {
+		state     string
+		devices   []string
+		alone     [2]bool
+		choosable bool
+	}{
+		"uuid names listed": {gpu.NvidiaReady, []string{all, "nvidia.com/gpu=GPU-aaaa", "nvidia.com/gpu=GPU-bbbb"}, [2]bool{true, true}, true},
+		"all only":          {gpu.NvidiaReady, []string{all}, [2]bool{false, false}, false},
+		"one card named":    {gpu.NvidiaReady, []string{all, zero}, [2]bool{true, false}, false},
+		"not ready":         {gpu.NvidiaNoToolkit, nil, [2]bool{false, false}, false},
+	} {
+		host := gpu.Host{
+			NVIDIA:        tc.state,
+			NVIDIACards:   []gpu.NvidiaCard{{Index: 0, UUID: "GPU-aaaa", Name: "RTX 3060"}, {Index: 1, UUID: "GPU-bbbb", Name: "RTX 4090"}},
+			NVIDIADevices: tc.devices,
+		}
+		var got struct {
+			Cards     []map[string]any `json:"cards"`
+			Choosable *bool            `json:"choosable"`
+		}
+		assert.NilError(t, json.Unmarshal(gpuData(t, host)["nvidia"], &got))
+		// maps, so that the keys are pinned to their exact case
+		assert.DeepEqual(t, got.Cards, []map[string]any{
+			{"index": float64(0), "uuid": "GPU-aaaa", "name": "RTX 3060", "alone": tc.alone[0]},
+			{"index": float64(1), "uuid": "GPU-bbbb", "name": "RTX 4090", "alone": tc.alone[1]},
+		})
+		assert.Assert(t, got.Choosable != nil && *got.Choosable == tc.choosable, name)
 	}
 
-	got := nvidiaOf()
-	assert.DeepEqual(t, got.Cards, []card{{0, "GPU-aaaa", "RTX 3060"}, {1, "GPU-bbbb", "RTX 4090"}})
-	assert.Assert(t, got.Choosable != nil && *got.Choosable)
-
-	host.NVIDIADevices = host.NVIDIADevices[:1]
-	got = nvidiaOf()
-	assert.Assert(t, got.Choosable != nil && !*got.Choosable)
-
-	host.NVIDIACards = nil
-	assert.Equal(t, string(gpuData(t, host)["nvidia"]), `{"state":"ready"}`)
+	assert.Equal(t, string(gpuData(t, gpu.Host{NVIDIA: gpu.NvidiaReady})["nvidia"]), `{"state":"ready"}`)
 }

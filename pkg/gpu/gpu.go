@@ -198,18 +198,6 @@ func (h Host) GivesNvidiaCard(uuid string) bool {
 	return listed || !h.ListsNvidiaCDI()
 }
 
-// NvidiaChoosable reports whether one card can be asked for: by the runtime when Docker lists no
-// NVIDIA CDI device, else only when every card has a CDI name of its own.
-func (h Host) NvidiaChoosable() bool {
-	if len(h.NVIDIACards) == 0 {
-		return false
-	}
-	return !h.ListsNvidiaCDI() || !slices.ContainsFunc(h.NVIDIACards, func(c NvidiaCard) bool {
-		_, ok := h.NvidiaCDIName(c)
-		return !ok
-	})
-}
-
 // Probes is what NvidiaState asks the host, injected for tests.
 type Probes struct {
 	LookPath func(file string) (string, error)

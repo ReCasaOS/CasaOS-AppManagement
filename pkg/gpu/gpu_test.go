@@ -253,15 +253,14 @@ func TestParseSMICards(t *testing.T) {
 var twoCards = []NvidiaCard{{Index: 0, UUID: "GPU-aaaa"}, {Index: 1, UUID: "GPU-bbbb"}}
 
 var cdiCases = map[string]struct {
-	devices   []string
-	name      string // the CDI name of card 1, "" for none
-	choosable bool
+	devices []string
+	name    string // the CDI name of card 1, "" for none
 }{
-	"uuid and index": {[]string{"nvidia.com/gpu=all", "nvidia.com/gpu=0", "nvidia.com/gpu=1", "nvidia.com/gpu=GPU-aaaa", "nvidia.com/gpu=GPU-bbbb"}, "nvidia.com/gpu=GPU-bbbb", true},
-	"index only":     {[]string{"nvidia.com/gpu=all", "nvidia.com/gpu=0", "nvidia.com/gpu=1"}, "nvidia.com/gpu=1", true},
-	"all only":       {[]string{"nvidia.com/gpu=all"}, "", false},
-	"runtime only":   {nil, "", true},
-	"one card named": {[]string{"nvidia.com/gpu=all", "nvidia.com/gpu=0"}, "", false},
+	"uuid and index": {[]string{"nvidia.com/gpu=all", "nvidia.com/gpu=0", "nvidia.com/gpu=1", "nvidia.com/gpu=GPU-aaaa", "nvidia.com/gpu=GPU-bbbb"}, "nvidia.com/gpu=GPU-bbbb"},
+	"index only":     {[]string{"nvidia.com/gpu=all", "nvidia.com/gpu=0", "nvidia.com/gpu=1"}, "nvidia.com/gpu=1"},
+	"all only":       {[]string{"nvidia.com/gpu=all"}, ""},
+	"runtime only":   {nil, ""},
+	"one card named": {[]string{"nvidia.com/gpu=all", "nvidia.com/gpu=0"}, ""},
 }
 
 func TestNvidiaCDIName(t *testing.T) {
@@ -271,18 +270,6 @@ func TestNvidiaCDIName(t *testing.T) {
 		if got != tc.name || ok != (tc.name != "") {
 			t.Errorf("%s: NvidiaCDIName = %q, %v, want %q", name, got, ok, tc.name)
 		}
-	}
-}
-
-func TestNvidiaChoosable(t *testing.T) {
-	for name, tc := range cdiCases {
-		h := Host{NVIDIACards: twoCards, NVIDIADevices: tc.devices}
-		if got := h.NvidiaChoosable(); got != tc.choosable {
-			t.Errorf("%s: NvidiaChoosable = %v, want %v", name, got, tc.choosable)
-		}
-	}
-	if (Host{}).NvidiaChoosable() {
-		t.Error("no card: nothing to choose")
 	}
 }
 
