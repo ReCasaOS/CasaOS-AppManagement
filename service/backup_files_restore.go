@@ -195,7 +195,7 @@ func restoreFiles(ctx context.Context, restorer BackupPartialRestorer, opts File
 			if rest != "" {
 				hostPath = path.Join(hostPath, rest)
 			}
-			if err := checkInPlace(operation.Target, hostPath, rest == "", operation.Directory); err != nil {
+			if err := checkInPlace(operation.Target, hostPath, heldFolderAt(ctx, restorer, opts.Destination, root, operation, rest)); err != nil {
 				return err
 			}
 			entry := withoutExcluded([]BackupEntry{{Kind: BackupKindBind, Path: operation.Target}}, excluded)[0]
@@ -222,15 +222,12 @@ func restoreFiles(ctx context.Context, restorer BackupPartialRestorer, opts File
 		publishBackupProgress(ctx, i, len(plan), rel)
 		if opts.Aside != "" {
 			// the folders above it, under the aside folder; the engine makes the rest
-			if err := os.MkdirAll(path.Dir(hostPath), 0o700); err != nil {
-				return err
-			}
-			if err := noLinkBelow(opts.Aside, path.Dir(hostPath)); err != nil {
+			if err := mkdirBelow(opts.Aside, path.Dir(hostPath)); err != nil {
 				return fmt.Errorf("restoring %s: %w", rel, err)
 			}
 			// nothing is there to keep the modes of, and the aside folder is root's alone
 			copyCtx = restic.KeepingModes(copyCtx)
-		} else if err := checkInPlace(operation.Target, hostPath, rest == "", operation.Directory); err != nil {
+		} else if err := checkInPlace(operation.Target, hostPath, heldFolderAt(ctx, restorer, opts.Destination, root, operation, rest)); err != nil {
 			// again, right before the copy: the first copies may have changed the box
 			return err
 		}
@@ -287,15 +284,21 @@ func BackupTargets(ctx context.Context, browser BackupBrowser, destination, app,
 	return targets, nil
 }
 
-// noLinkBelow says why dir, a folder under the aside folder, is not one to write into: the aside
-// folder itself or a folder between them is a link, or is not a folder.
-func noLinkBelow(aside, dir string) error {
+// mkdirBelow makes dir, a folder under the aside folder, one folder at a time and never
+// through a link: the aside folder must still be there, and each folder on the way must be one.
+func mkdirBelow(aside, dir string) error {
 	at := aside
 	for _, name := range append([]string{""}, strings.Split(strings.TrimPrefix(strings.TrimPrefix(dir, aside), "/"), "/")...) {
 		if name != "" {
 			at = path.Join(at, name)
 		}
 		info, err := os.Lstat(at)
+		if errors.Is(err, iofs.ErrNotExist) && at != aside {
+			if err := os.Mkdir(at, 0o700); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -325,10 +328,11 @@ func asidePath(aside string, operation BackupOperation, rest string) (string, er
 
 // checkInPlace says why hostPath, the chosen path listed or a path under it, may not be written
 // in place now. The chosen path is held to the rules of a backup (checkFilesPath), or, when it
-// is gone, its folder is; nothing on the way to hostPath may be a link. A folder put back whole,
-// or one under it, must hold no link: whether the engine writes through one is not something
-// to find out on a live system.
-func checkInPlace(listed, hostPath string, whole, folder bool) error {
+// is gone, its folder is; nothing on the way to hostPath may be a link. Only a file goes over
+// what is there, and only over a file: a folder goes back only where there is none, since an
+// engine puts a file of the backup over a folder of the box, or a folder over a file, and what
+// was there is lost. heldFolder says what the backup holds at hostPath, asked only then.
+func checkInPlace(listed, hostPath string, heldFolder func() (bool, error)) error {
 	refuse := func(why string) error { return fmt.Errorf("%w: %s %s", ErrRestoreFilesInPlace, hostPath, why) }
 	if err := checkFilesPath(listed); err != nil && !errors.Is(err, iofs.ErrNotExist) {
 		return fmt.Errorf("%w: %v", ErrRestoreFilesInPlace, err)
@@ -343,26 +347,50 @@ func checkInPlace(listed, hostPath string, whole, folder bool) error {
 	if info == nil {
 		return nil
 	}
-	if !info.IsDir() && !info.Mode().IsRegular() {
+	if info.IsDir() {
+		return refuse("is a folder: a folder goes back in place only where there is none now. Put it aside, or choose the files in it")
+	}
+	if !info.Mode().IsRegular() {
 		return refuse("is not a file or a folder")
 	}
-	if whole && info.IsDir() != folder {
-		return refuse("is not what the backup holds there: a file and a folder are not put back over each other")
+	folder, err := heldFolder()
+	if err != nil {
+		return refuse("cannot be told apart from a folder in the backup: " + err.Error())
 	}
-	if !info.IsDir() {
-		return nil
+	if folder {
+		return refuse("is a file where the backup holds a folder: a file and a folder are not put back over each other")
 	}
 
-	return filepath.WalkDir(hostPath, func(p string, d iofs.DirEntry, err error) error {
+	return nil
+}
+
+// heldFolderAt says whether the backup holds a folder at rest inside the copy of operation:
+// the copy itself is what the manifest says, a path inside it is looked up in its folder.
+func heldFolderAt(ctx context.Context, restorer BackupPartialRestorer, destination, root string, operation BackupOperation, rest string) func() (bool, error) {
+	return func() (bool, error) {
+		if rest == "" {
+			return operation.Directory, nil
+		}
+		browser, ok := restorer.(BackupBrowser)
+		if !ok {
+			return false, errors.New("this destination cannot be looked into")
+		}
+		parent := path.Dir(rest)
+		if parent == "." {
+			parent = ""
+		}
+		files, err := browser.List(ctx, destination, path.Join(root, operation.Destination), parent)
 		if err != nil {
-			return refuse("cannot be read whole: " + err.Error())
+			return false, err
 		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return refuse("holds a symbolic link, " + filepath.ToSlash(p) + ": put it aside instead, and copy what is wanted by hand")
+		for _, file := range files {
+			if file.Name == path.Base(rest) {
+				return file.Directory, nil
+			}
 		}
 
-		return nil
-	})
+		return false, fmt.Errorf("%w: %q", ErrBackupPathNotHeld, rest)
+	}
 }
 
 // FilesRestoreOnDemand runs one restore of chosen files and records it.

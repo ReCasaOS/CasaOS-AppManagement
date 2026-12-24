@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	stdjson "encoding/json"
+	iofs "io/fs"
 	"os"
 	"path"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,7 +34,12 @@ func (d *filesDestination) CopyBack(ctx context.Context, _, remotePath, sub, hos
 	return nil
 }
 
-func (d *filesDestination) List(context.Context, string, string, string) ([]rclone.File, error) {
+// List is what the copy of /srv/units holds at its top: a file and a folder.
+func (d *filesDestination) List(_ context.Context, _, remotePath, sub string) ([]rclone.File, error) {
+	if strings.HasSuffix(remotePath, "/binds/2") && sub == "" {
+		return []rclone.File{{Name: "a.service"}, {Name: "sub", Directory: true}}, nil
+	}
+
 	return nil, nil
 }
 
@@ -258,19 +265,52 @@ func TestABackupWhoseCopiesNestIsNotPutBack(t *testing.T) {
 	assert.Empty(t, d.taken)
 }
 
-// Nothing is written aside through a link, nor into a folder that is not one.
+// Nothing is made aside through a link, nor into a folder that is not one, nor into an aside
+// folder deleted since.
 func TestNothingGoesAsideThroughALink(t *testing.T) {
 	base := filesBox(t)
 	aside, err := NewFilesAsideFolder(restoreStamp)
 	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(aside+"/a", 0o700))
-	require.NoError(t, noLinkBelow(aside, aside+"/a"))
-	require.NoError(t, noLinkBelow(aside, aside))
+	require.NoError(t, mkdirBelow(aside, aside+"/a/b"))
+	assert.DirExists(t, aside+"/a/b")
+	require.NoError(t, mkdirBelow(aside, aside))
 
 	require.NoError(t, os.MkdirAll(base+"/elsewhere", 0o700))
-	require.NoError(t, os.Symlink(base+"/elsewhere", aside+"/a/b"))
-	assert.ErrorIs(t, noLinkBelow(aside, aside+"/a/b"), ErrBackupPathOutside)
-	assert.ErrorIs(t, noLinkBelow(aside, aside+"/a/b/c"), ErrBackupPathOutside)
+	require.NoError(t, os.Symlink(base+"/elsewhere", aside+"/a/link"))
+	assert.ErrorIs(t, mkdirBelow(aside, aside+"/a/link"), ErrBackupPathOutside)
+	assert.ErrorIs(t, mkdirBelow(aside, aside+"/a/link/c"), ErrBackupPathOutside)
+	assert.NoDirExists(t, base+"/elsewhere/c", "nothing made through the link")
+
+	writeFile(t, aside+"/file", "x")
+	assert.ErrorIs(t, mkdirBelow(aside, aside+"/file/c"), ErrBackupPathOutside)
+
+	require.NoError(t, os.RemoveAll(aside))
+	assert.ErrorIs(t, mkdirBelow(aside, aside+"/a"), iofs.ErrNotExist)
+	assert.NoDirExists(t, aside, "a deleted aside folder is not made again")
+}
+
+// In place, a folder goes back only where there is none, and a file never over a folder nor a
+// folder over a file, at any depth: an engine would put one over the other and lose what was there.
+func TestInPlaceAFolderGoesBackOnlyWhereThereIsNone(t *testing.T) {
+	base := filesBox(t)
+	writeFile(t, base+"/srv/units/a.service", "now")
+	require.NoError(t, SetFilesBackupPaths([]string{base + "/srv/units"}))
+	d := filesBackupHeld(t, base, nil)
+
+	_, err := restoreFilesFrom(d, "", "binds/2")
+	assert.ErrorIs(t, err, ErrRestoreFilesInPlace, "over the folder that is there")
+
+	// a file of the box where the backup holds a folder
+	writeFile(t, base+"/srv/units/sub", "a file now")
+	_, err = restoreFilesFrom(d, "", "binds/2/sub")
+	assert.ErrorIs(t, err, ErrRestoreFilesInPlace)
+	assert.Empty(t, d.taken)
+
+	// gone, it is put back whole
+	require.NoError(t, os.RemoveAll(base+"/srv/units"))
+	_, err = restoreFilesFrom(d, "", "binds/2")
+	require.NoError(t, err)
+	assert.Equal(t, base+"/srv/units", d.taken[0].host)
 }
 
 // What was put aside is not deleted under a restore that writes there.
