@@ -456,7 +456,7 @@ func TestABackupOfAnAppIsNotPouredIntoTheBox(t *testing.T) {
 func TestEachPartOfTheBoxGoesBackToItsOwnPathWhateverNumberItLandedUnder(t *testing.T) {
 	logInTempDir(t)
 
-	// taken on a box with no Samba config: thirteen parts, numbered 1..13
+	// taken on a box with no Samba config: fourteen parts, numbered 1..14
 	present := func(p string) bool { return p != "/etc/samba/smb.casa.conf" }
 	manifest := PlanBackup(SystemBackupName, systemLegacyEntries(present), nil)
 	for i := range manifest.Operations {
@@ -471,8 +471,8 @@ func TestEachPartOfTheBoxGoesBackToItsOwnPathWhateverNumberItLandedUnder(t *test
 		t.Fatal(err)
 	}
 
-	if len(report.Restored) != 13 || len(report.Missing) != 0 {
-		t.Fatalf("thirteen parts back, nothing missing: %+v", report)
+	if len(report.Restored) != 14 || len(report.Missing) != 0 {
+		t.Fatalf("fourteen parts back, nothing missing: %+v", report)
 	}
 	for _, call := range restorer.restored {
 		// binds/2 in this backup is the database folder, and it must land there
