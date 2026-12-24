@@ -83,8 +83,8 @@ func TestAbsentPartsOfTheBoxAreSkippedWithAReason(t *testing.T) {
 	if len(manifest.Operations) != 3 {
 		t.Fatalf("three present: %+v", manifest.Operations)
 	}
-	if len(manifest.Skipped) != 11 || !strings.Contains(manifest.Skipped[0].Skip, "not present") {
-		t.Fatalf("eleven absent, with the reason: %+v", manifest.Skipped)
+	if len(manifest.Skipped) != 12 || !strings.Contains(manifest.Skipped[0].Skip, "not present") {
+		t.Fatalf("twelve absent, with the reason: %+v", manifest.Skipped)
 	}
 	if last := manifest.Skipped[len(manifest.Skipped)-1]; last.Path != VerificationSchedulePath {
 		t.Fatalf("the verification schedule is part of the box: %+v", manifest.Skipped)
