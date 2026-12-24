@@ -4462,7 +4462,9 @@ components:
       description: |
         Compose app status. `recreate` makes every container of the app again from its
         files as they are on disk (Compose file, override, `.env`, env files), with the
-        images already there: no pull, and volumes, networks and bind mounts are kept.
+        images already there: no pull, and volumes and bind mounts are kept. A network
+        whose definition changed in the files is replaced by Compose, as for a save, and
+        the containers are connected to it again.
         It answers 409 while another operation holds the app. Files that do not load, and
         an image the box does not hold, are refused before any container is touched: an
         app whose files do not load is not listed, so it answers 404; files that stop

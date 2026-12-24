@@ -17,8 +17,9 @@ import (
 
 // Recreate (#398): every container of the app made again from its files as they are on disk
 // now, for a Compose file or a .env changed outside the dashboard, which a restart never
-// reads. Only the containers go: no Down, so the networks, the named volumes and the bind
-// mounts stay; no pull, so the images are the ones already there; the Compose file is not
+// reads. Only the containers go: no Down, so the named volumes and the bind mounts stay, and
+// so do the networks, but one whose definition changed in the files, which compose replaces as
+// for a save; no pull, so the images are the ones already there; the Compose file is not
 // written.
 
 // beginRecreate claims the app and loads it again from its files. Files that do not load, or
