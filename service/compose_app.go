@@ -1052,8 +1052,9 @@ func (a *ComposeApp) upWithCheckRequire(ctx context.Context, service composeCrea
 func (a *ComposeApp) prepareSources() error {
 	for name, app := range a.Services {
 		for _, volume := range app.Volumes {
-			if _, ok := a.Volumes[volume.Source]; ok {
-				// this is a internal volume, so skip.
+			// only a bind mount has a folder on the host: an anonymous volume or a tmpfs has
+			// no source, and making a folder named "" failed the start
+			if _, ok := a.Volumes[volume.Source]; ok || volume.Type != types.VolumeTypeBind {
 				continue
 			}
 
@@ -1790,6 +1791,17 @@ func (a *ComposeApp) SetStatus(ctx context.Context, status codegen.RequestCompos
 
 				logger.Error("failed to restart compose app", zap.Error(err), zap.String("name", a.Name))
 			}
+		}(ctx)
+	case codegen.RequestComposeAppStatusRecreate:
+		// every refusal is answered: the app busy, its files not loading, an image missing
+		end, reloaded, err := a.beginRecreate(ctx, dockerClient)
+		if err != nil {
+			return err
+		}
+
+		go func(ctx context.Context) {
+			defer end()
+			_ = reloaded.recreate(ctx, service)
 		}(ctx)
 	default:
 		return ErrInvalidComposeAppStatus
