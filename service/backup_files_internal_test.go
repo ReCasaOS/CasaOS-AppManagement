@@ -210,6 +210,39 @@ func TestALinkInsideAChosenFolderThatLeadsToARefusedPathIsLeftOut(t *testing.T) 
 		}
 	}
 	assert.ElementsMatch(t, []string{base + "/srv/conf/hashes", base + "/srv/conf/data"}, leftOut)
+	// the others are said: an rclone copy of a folder skips links
+	kept := []string{}
+	for _, entry := range manifest.Skipped {
+		if entry.Skip == filesLinkKept {
+			kept = append(kept, entry.Path)
+		}
+	}
+	assert.ElementsMatch(t, []string{base + "/srv/conf/other", base + "/srv/conf/masked.service"}, kept)
+}
+
+// A link whose end cannot be told is left out: on any doubt, nothing goes.
+func TestALinkThatLeadsNowhereIsLeftOut(t *testing.T) {
+	base := filesBox(t)
+	writeFile(t, base+"/srv/conf/app.conf", "x")
+	require.NoError(t, os.Symlink(base+"/srv/conf/gone", base+"/srv/conf/dangling"))
+	require.NoError(t, SetFilesBackupPaths([]string{base + "/srv/conf"}))
+
+	copier := &filteringCopier{}
+	manifest, err := RunFilesBackup(context.Background(), copier, FilesBackupOptions{Destination: "offsite", Stamp: restoreStamp})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"dangling"}, manifest.Operations[0].Exclude)
+}
+
+// A refused file under another name, a hard link or a bind mount of it, refuses the backup.
+func TestAHardLinkToARefusedFileRefusesTheBackup(t *testing.T) {
+	base := filesBox(t)
+	require.NoError(t, os.Remove(base+"/etc/shadow"))
+	writeFile(t, base+"/etc/shadow", "root:$6$hash")
+	writeFile(t, base+"/srv/conf/app.conf", "x")
+	require.NoError(t, os.Link(base+"/etc/shadow", base+"/srv/conf/hashes"))
+
+	assert.ErrorIs(t, SetFilesBackupPaths([]string{base + "/srv/conf"}), ErrInvalidFilesPath)
+	assert.ErrorIs(t, SetFilesBackupPaths([]string{base + "/srv/conf/hashes"}), ErrInvalidFilesPath)
 }
 
 func TestAPartThatCannotBeReadRefusesTheBackup(t *testing.T) {
@@ -294,7 +327,8 @@ func TestTheListIsInTheBoxsOwnBackup(t *testing.T) {
 // The reserved name: no app of that name is backed up as one, a rebuild installs nothing of it,
 // a sync does not write there, and no app is stopped along with it.
 func TestTheChosenFilesNameIsReserved(t *testing.T) {
-	for _, name := range []string{FilesBackupName, "Casaos-Files", SystemBackupName, "casaos-restic"} {
+	// any spelling filed under the same folder: spaces, slashes, case
+	for _, name := range []string{FilesBackupName, "Casaos-Files", " casaos-files ", "casaos/files", "casaos:files", SystemBackupName, "casaos-restic"} {
 		assert.True(t, reservedBackupName(name), name)
 	}
 	assert.False(t, reservedBackupName("nextcloud"))

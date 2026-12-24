@@ -294,14 +294,15 @@ func (m *BackupManifest) TotalBySource() []string {
 // passed in rather than taken from the clock here: a plan that reads the clock
 // cannot be tested, and the caller already knows when the run started.
 func RootFor(app, stamp string) string {
-	clean := func(s string) string {
-		s = strings.TrimSpace(s)
-		s = strings.ReplaceAll(s, "/", "-")
-		s = strings.ReplaceAll(s, "\\", "-")
-		s = strings.ReplaceAll(s, ":", "-")
+	return backupFolderName(app) + "/" + backupFolderName(stamp)
+}
 
-		return s
-	}
+// backupFolderName is the folder a name of RootFor is filed under on a destination.
+func backupFolderName(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, "/", "-")
+	s = strings.ReplaceAll(s, "\\", "-")
+	s = strings.ReplaceAll(s, ":", "-")
 
-	return clean(app) + "/" + clean(stamp)
+	return s
 }

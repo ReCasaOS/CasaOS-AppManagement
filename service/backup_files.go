@@ -263,9 +263,11 @@ func writeFileSynced(p string, content []byte) error {
 
 // Why a part of a chosen folder is not copied.
 const (
-	filesLinkOut    = "a symbolic link to a part of the system that is never backed up here"
-	filesNotPlain   = "not a file or a folder"
-	filesNotPresent = "not present on this box"
+	filesLinkOut     = "a symbolic link to a part of the system that is never backed up here"
+	filesLinkNowhere = "a symbolic link whose end cannot be told"
+	filesLinkKept    = "a symbolic link: kept by a Restic destination, not by an rclone one"
+	filesNotPlain    = "not a file or a folder"
+	filesNotPresent  = "not present on this box"
 )
 
 // planFilesBackup is the entries of a backup of paths, checked and measured: each path passes
@@ -299,6 +301,13 @@ func planFilesBackup(paths []string) ([]BackupEntry, error) {
 		}
 	}
 	roots := filesRefusedRoots()
+	// a refused file under another name: a hard link, a bind mount of /etc/shadow
+	refusedFiles := []os.FileInfo{}
+	for _, root := range roots {
+		if info, err := os.Stat(root); err == nil && info.Mode().IsRegular() {
+			refusedFiles = append(refusedFiles, info)
+		}
+	}
 
 	var total int64
 	var skipped []BackupEntry
@@ -306,12 +315,14 @@ func planFilesBackup(paths []string) ([]BackupEntry, error) {
 		if entry.Skip != "" {
 			continue
 		}
+		// what the box leaves out; what the walk leaves out itself it never goes into again
+		configured := slices.Clone(entry.Exclude)
 		err := filepath.WalkDir(entry.Path, func(p string, d iofs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			rel := filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(p, entry.Path), "/"))
-			if rel != "" && slices.ContainsFunc(entries[i].Exclude, func(x string) bool { return within(rel, x) }) {
+			if rel != "" && slices.ContainsFunc(configured, func(x string) bool { return within(rel, x) }) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -324,12 +335,18 @@ func planFilesBackup(paths []string) ([]BackupEntry, error) {
 			}
 			switch kind := d.Type(); {
 			case kind&os.ModeSymlink != 0:
-				// never followed by the copy; left out besides when it leads somewhere refused, or
-				// cannot be told where it leads. /dev/null is a masked unit: it reads nothing.
+				// never followed by the copy; left out when it leads somewhere refused, or cannot be
+				// told where it leads. /dev/null is a masked unit: it reads nothing.
 				target, err := filepath.EvalSymlinks(p)
 				target = filepath.ToSlash(target)
-				if err == nil && target != "/dev/null" && slices.ContainsFunc(roots, func(r string) bool { return within(target, r) }) {
+				switch {
+				case err != nil:
+					leaveOut(filesLinkNowhere)
+				case target != "/dev/null" && slices.ContainsFunc(roots, func(r string) bool { return within(target, r) }):
 					leaveOut(filesLinkOut)
+				default:
+					// said, not left out: restic keeps it, rclone's copy of a folder skips links
+					skipped = append(skipped, BackupEntry{Kind: BackupKindBind, Path: filepath.ToSlash(p), Skip: filesLinkKept})
 				}
 			case kind.IsDir():
 				info, err := d.Info()
@@ -345,6 +362,11 @@ func planFilesBackup(paths []string) ([]BackupEntry, error) {
 				info, err := d.Info()
 				if err != nil {
 					return err
+				}
+				for _, r := range refusedFiles {
+					if os.SameFile(info, r) {
+						return fmt.Errorf("%w: %s is a part of the system that is never backed up here, under another name", ErrInvalidFilesPath, filepath.ToSlash(p))
+					}
 				}
 				if total += info.Size(); total > filesBackupCap {
 					return fmt.Errorf("%w: over %d MiB together, the most a backup of them copies", ErrFilesTooBig, filesBackupCap>>20)
@@ -456,6 +478,8 @@ func FilesBackupOnDemand(ctx context.Context, copier BackupCopier, opts FilesBac
 // box, the chosen files, the repository of restic. An app of that name is not backed up as one,
 // a rebuild installs nothing of it, and a sync does not write there.
 func reservedBackupName(name string) bool {
+	// as it is filed, and whatever its case: " casaos-files " or casaos/files is the same folder
+	name = backupFolderName(name)
 	return strings.EqualFold(name, SystemBackupName) || strings.EqualFold(name, FilesBackupName) ||
 		strings.EqualFold(name, restic.RepositoryFolder)
 }
