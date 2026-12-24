@@ -53,6 +53,13 @@ func TestTheChosenFilesAreTheOwnersOnly(t *testing.T) {
 		"delete": func(a *AppManagement, c echo.Context) error {
 			return a.DeleteBackupRun(c, "nas", service.FilesBackupName, "s")
 		},
+		// a destination that ignores case holds the same folder under another case
+		"browse in capitals": func(a *AppManagement, c echo.Context) error {
+			return a.BrowseBackup(c, "nas", "CASAOS-FILES", "s", codegen.BrowseBackupParams{})
+		},
+		"delete in capitals": func(a *AppManagement, c echo.Context) error {
+			return a.DeleteBackupRun(c, "nas", "Casaos-Files", "s")
+		},
 	}
 	bodies := map[string]string{
 		"set": `{"paths":[]}`, "backup": `{"destination":"nas"}`,

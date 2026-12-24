@@ -127,7 +127,8 @@ func (a *AppManagement) DeleteBackupRun(ctx echo.Context, name codegen.BackupDes
 		message := "a backup is named by its app and its stamp"
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 	}
-	if string(app) == service.FilesBackupName && !isOwner(ctx) {
+	// whatever its case: a destination that ignores case finds the folder under any of them
+	if service.ReservedBackupName(string(app)) && !isOwner(ctx) {
 		return forbidden(ctx)
 	}
 
@@ -873,7 +874,8 @@ func (a *AppManagement) BrowseBackup(ctx echo.Context, name codegen.BackupDestin
 		return backupBadRequest(ctx, service.ErrRestoreBoxInParts)
 	}
 	// the names of the files of the box: the owner's
-	if string(app) == service.FilesBackupName && !isOwner(ctx) {
+	// whatever its case: a destination that ignores case finds the folder under any of them
+	if service.ReservedBackupName(string(app)) && !isOwner(ctx) {
 		return forbidden(ctx)
 	}
 
