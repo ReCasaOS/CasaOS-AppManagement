@@ -10,6 +10,7 @@ import (
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/compose/v5/pkg/api"
+	"github.com/moby/moby/client"
 	"gotest.tools/v3/assert"
 )
 
@@ -66,7 +67,7 @@ func TestRecreateIsRefusedWhileTheAppIsHeld(t *testing.T) {
 	assert.NilError(t, err)
 	defer end()
 
-	_, _, err = (&ComposeApp{Name: "web", ComposeFiles: []string{"unused"}}).beginRecreate()
+	_, _, err = (&ComposeApp{Name: "web", ComposeFiles: []string{"unused"}}).beginRecreate(context.Background(), imageDaemon{})
 	assert.Assert(t, errors.As(err, new(ErrAppBusy)), err)
 }
 
@@ -76,7 +77,7 @@ func TestRecreateRefusesFilesThatDoNotLoad(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "docker-compose.yml")
 	assert.NilError(t, os.WriteFile(file, []byte("services:\n  app:\n    image: [\n"), 0o600))
 
-	_, _, err := (&ComposeApp{Name: "web", ComposeFiles: []string{file}}).beginRecreate()
+	_, _, err := (&ComposeApp{Name: "web", ComposeFiles: []string{file}}).beginRecreate(context.Background(), imageDaemon{})
 	assert.Assert(t, err != nil)
 	assert.Assert(t, !errors.As(err, new(ErrAppBusy)), err)
 
@@ -92,11 +93,59 @@ func TestRecreateReadsTheFilesAgain(t *testing.T) {
 	assert.NilError(t, os.WriteFile(file, []byte("name: web\nservices:\n  app:\n    image: app:${TAG}\n"), 0o600))
 	assert.NilError(t, os.WriteFile(filepath.Join(dir, ".env"), []byte("TAG=2\n"), 0o600))
 
-	end, reloaded, err := (&ComposeApp{Name: "web", ComposeFiles: []string{file}}).beginRecreate()
+	// the image the files name now is not on the box: refused, and the app let go
+	_, _, err := (&ComposeApp{Name: "web", ComposeFiles: []string{file}}).beginRecreate(context.Background(), imageDaemon{"app:1": true})
+	assert.ErrorContains(t, err, "app:2")
+
+	end, reloaded, err := (&ComposeApp{Name: "web", ComposeFiles: []string{file}}).beginRecreate(context.Background(), imageDaemon{"app:2": true})
 	assert.NilError(t, err)
 	assert.Equal(t, reloaded.Services["app"].Image, "app:2")
 
 	_, err = Begin("web", "update")
 	assert.Assert(t, errors.As(err, new(ErrAppBusy)), "the app must stay held while it is recreated")
 	end()
+}
+
+// An anonymous volume or a tmpfs has no folder on the host: it is compose's, and a start or a
+// recreate of an app that has one must not fail on making a folder named "".
+func TestPrepareSourcesMakesFoldersOnlyForBindMounts(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "docker-compose.yml")
+	bind := filepath.Join(dir, "data")
+	assert.NilError(t, os.WriteFile(file, []byte("name: web\nservices:\n  app:\n    image: app:latest\n    volumes:\n      - /cache\n      - "+filepath.ToSlash(bind)+":/data\n      - type: tmpfs\n        target: /tmp\n"), 0o600))
+
+	app, err := LoadComposeAppFromConfigFile("web", file)
+	assert.NilError(t, err)
+	assert.NilError(t, app.prepareSources())
+	_, err = os.Stat(bind)
+	assert.NilError(t, err, "a bind mount's folder is still made")
+}
+
+// imageDaemon answers the images it holds.
+type imageDaemon map[string]bool
+
+func (d imageDaemon) ImageInspect(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+	if d[ref] {
+		return client.ImageInspectResult{}, nil
+	}
+	return client.ImageInspectResult{}, errors.New("No such image: " + ref)
+}
+
+// A recreate pulls nothing: an image the box does not hold is refused before anything is
+// stopped, the image of a service, of a built one or of an image volume alike.
+func TestRecreateRefusesAnImageTheBoxDoesNotHold(t *testing.T) {
+	app := &ComposeApp{Name: "web", Services: types.Services{
+		"app":   {Name: "app", Image: "app:2"},
+		"built": {Name: "built", Build: &types.BuildConfig{Context: "."}},
+		"site":  {Name: "site", Image: "nginx:1", Volumes: []types.ServiceVolumeConfig{{Type: types.VolumeTypeImage, Source: "assets:1", Target: "/a"}}},
+	}}
+	held := imageDaemon{"app:2": true, "web-built": true, "nginx:1": true, "assets:1": true}
+	assert.NilError(t, app.imagesHeld(context.Background(), held))
+
+	for _, missing := range []string{"app:2", "web-built", "assets:1"} {
+		delete(held, missing)
+		err := app.imagesHeld(context.Background(), held)
+		assert.ErrorContains(t, err, missing)
+		held[missing] = true
+	}
 }

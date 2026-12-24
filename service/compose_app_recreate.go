@@ -2,13 +2,16 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/common"
 	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/compose/v5/pkg/api"
+	"github.com/moby/moby/client"
 	"go.uber.org/zap"
 )
 
@@ -18,9 +21,10 @@ import (
 // mounts stay; no pull, so the images are the ones already there; the Compose file is not
 // written.
 
-// beginRecreate claims the app and loads it again from its files. A file that does not load
-// is refused here, before a container is touched. end releases the app.
-func (a *ComposeApp) beginRecreate() (end func(), reloaded *ComposeApp, err error) {
+// beginRecreate claims the app and loads it again from its files. Files that do not load, or
+// name an image the box does not hold, are refused here, before a container is touched. end
+// releases the app.
+func (a *ComposeApp) beginRecreate(ctx context.Context, daemon imageInspector) (end func(), reloaded *ComposeApp, err error) {
 	end, err = Begin(a.Name, "recreate")
 	if err != nil {
 		return nil, nil, err
@@ -38,7 +42,39 @@ func (a *ComposeApp) beginRecreate() (end func(), reloaded *ComposeApp, err erro
 		return nil, nil, err
 	}
 
+	if err := reloaded.imagesHeld(ctx, daemon); err != nil {
+		end()
+		return nil, nil, err
+	}
+
 	return end, reloaded, nil
+}
+
+// imageInspector is what imagesHeld needs of the daemon.
+type imageInspector interface {
+	ImageInspect(ctx context.Context, imageID string, inspectOpts ...client.ImageInspectOption) (client.ImageInspectResult, error)
+}
+
+// imagesHeld refuses an image the box does not hold. Compose would pull it, and with no pull
+// it fails only once it reaches that service, after it stopped the dependents that ask to be
+// restarted with it. The images are the ones compose looks for: each service's, a built one's
+// default name, and the sources of image volumes.
+func (a *ComposeApp) imagesHeld(ctx context.Context, daemon imageInspector) error {
+	for _, name := range slices.Sorted(maps.Keys(a.Services)) {
+		service := a.Services[name]
+		images := []string{api.GetImageNameOrDefault(service, a.Name)}
+		for _, volume := range service.Volumes {
+			if volume.Type == types.VolumeTypeImage {
+				images = append(images, volume.Source)
+			}
+		}
+		for _, image := range images {
+			if _, err := daemon.ImageInspect(ctx, image); err != nil {
+				return fmt.Errorf("the image %s of %s is not on this box, and a recreate pulls nothing: %w", image, name, err)
+			}
+		}
+	}
+	return nil
 }
 
 // recreate is what a start does -- the global variables, the bind folders, the missing
@@ -72,8 +108,8 @@ func (a *ComposeApp) recreate(ctx context.Context, service composeCreateStarter)
 // names some. Inherit is what the CLI sets unless --renew-anon-volumes: without it the
 // library gives a recreated container new anonymous volumes and leaves its data in the old
 // ones. Create pulls an image that is missing, or one whose pull_policy says always or
-// refresh: never keeps the images that are there, and an image that is not is an error
-// before any container is made. The pull policy is not part of compose's config hash.
+// refresh: never keeps the images that are there; one that is not was refused by imagesHeld.
+// The pull policy is not part of compose's config hash.
 type recreateAll struct{ composeCreateStarter }
 
 func (s recreateAll) Create(ctx context.Context, project *types.Project, options api.CreateOptions) error {
