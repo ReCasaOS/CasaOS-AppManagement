@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -70,28 +69,8 @@ func SetBackupExclusions(paths []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(BackupExclusionsPath), 0o700); err != nil {
-		return err
-	}
-	// synced before it takes the name: a power cut must leave the old list or the new one,
-	// not an empty file
-	temp, err := os.OpenFile(BackupExclusionsPath+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := temp.Write(encoded); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
 
-	return os.Rename(temp.Name(), BackupExclusionsPath)
+	return writeFileSynced(BackupExclusionsPath, encoded)
 }
 
 // cleanBackupExclusions is the list as it is kept: absolute host paths, written the short

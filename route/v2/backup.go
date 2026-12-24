@@ -127,6 +127,9 @@ func (a *AppManagement) DeleteBackupRun(ctx echo.Context, name codegen.BackupDes
 		message := "a backup is named by its app and its stamp"
 		return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 	}
+	if string(app) == service.FilesBackupName && !isOwner(ctx) {
+		return forbidden(ctx)
+	}
 
 	if err := restic.NewRouter().Purge(ctx.Request().Context(), string(name), path.Join(string(app), string(stamp))); err != nil {
 		return backupError(ctx, err)
@@ -673,6 +676,14 @@ func (a *AppManagement) RestoreBackup(ctx echo.Context) error {
 	case opts.Stamp == "":
 		return backupBadRequest(ctx, service.ErrRestoreNeedsStamp)
 	}
+	// the chosen files are not an app, and come back path by path only
+	if opts.App == service.FilesBackupName {
+		if !isOwner(ctx) {
+			return forbidden(ctx)
+		}
+
+		return backupBadRequest(ctx, service.ErrRestoreFilesWhole)
+	}
 	// said now rather than from the background, where only the run log would hear it
 	if len(opts.Paths) > 0 {
 		if opts.App == service.SystemBackupName {
@@ -829,7 +840,7 @@ func (a *AppManagement) BackupDestinationRuns(ctx echo.Context, name codegen.Bac
 	if err != nil {
 		return backupError(ctx, err)
 	}
-	installed := map[string]bool{service.SystemBackupName: true}
+	installed := map[string]bool{service.SystemBackupName: true, service.FilesBackupName: true}
 	for appName := range composeApps {
 		installed[appName] = true
 	}
@@ -860,6 +871,10 @@ var backupBrowser = func() service.BackupBrowser { return restic.NewRouter() }
 func (a *AppManagement) BrowseBackup(ctx echo.Context, name codegen.BackupDestinationName, app codegen.BackupApp, stamp codegen.BackupStamp, params codegen.BrowseBackupParams) error {
 	if string(app) == service.SystemBackupName {
 		return backupBadRequest(ctx, service.ErrRestoreBoxInParts)
+	}
+	// the names of the files of the box: the owner's
+	if string(app) == service.FilesBackupName && !isOwner(ctx) {
+		return forbidden(ctx)
 	}
 
 	rel := ""
@@ -923,6 +938,88 @@ func (a *AppManagement) BackupSystem(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, codegen.BaseResponse{
 		Message: utils.Ptr(fmt.Sprintf("backing this box up to `%s` as `%s`", request.Destination, stamp)),
 	})
+}
+
+// BackupFiles backs the chosen files and folders up, in the background. Owner only.
+func (a *AppManagement) BackupFiles(ctx echo.Context) error {
+	if !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+	var request codegen.FilesBackupRequest
+	if err := ctx.Bind(&request); err != nil {
+		return backupBadRequest(ctx, err)
+	}
+	if request.Destination == "" {
+		return backupBadRequest(ctx, errors.New("a backup needs a destination"))
+	}
+	// said now rather than from the background, where only the run log would hear it
+	paths, err := service.FilesBackupPaths()
+	if err != nil {
+		return backupError(ctx, err)
+	}
+	if len(paths) == 0 {
+		return backupBadRequest(ctx, service.ErrNoFilesChosen)
+	}
+
+	stamp := time.Now().UTC().Format(stampLayout)
+	backgroundCtx := common.WithProperties(context.Background(), PropertiesFromQueryParams(ctx))
+	go func() {
+		manifest, err := service.FilesBackupOnDemand(backgroundCtx, restic.NewRouter(), service.FilesBackupOptions{
+			Destination: request.Destination, Stamp: stamp,
+		})
+		if err != nil {
+			logger.Error("backup of the chosen files failed", zap.Error(err), zap.String("destination", request.Destination), zap.String("stamp", stamp))
+			return
+		}
+		logger.Info("backup of the chosen files finished", zap.String("destination", request.Destination), zap.String("stamp", stamp),
+			zap.Int("copied", len(manifest.Operations)), zap.Int("skipped", len(manifest.Skipped)))
+	}()
+
+	return ctx.JSON(http.StatusOK, codegen.BaseResponse{
+		Message: utils.Ptr(fmt.Sprintf("backing the chosen files up to `%s` as `%s`", request.Destination, stamp)),
+	})
+}
+
+// BackupExtraPaths lists the files and folders chosen to back up. Owner only.
+func (a *AppManagement) BackupExtraPaths(ctx echo.Context) error {
+	if !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+	paths, err := service.FilesBackupPaths()
+	if err != nil {
+		return backupError(ctx, err)
+	}
+
+	return ctx.JSON(http.StatusOK, codegen.BackupExtraPathsOK{Data: &codegen.BackupExtraPaths{Paths: paths}})
+}
+
+// SetBackupExtraPaths replaces them. Owner only, read strictly as the exclusions are.
+func (a *AppManagement) SetBackupExtraPaths(ctx echo.Context) error {
+	if !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+	var body struct {
+		Paths *[]string `json:"paths"`
+	}
+	decoder := json.NewDecoder(ctx.Request().Body)
+	decoder.DisallowUnknownFields()
+	err := decoder.Decode(&body)
+	if err == nil && decoder.Decode(&struct{}{}) != io.EOF {
+		err = errors.New("trailing data")
+	}
+	if err != nil || body.Paths == nil {
+		return backupBadRequest(ctx, errors.New("the files to back up are JSON with paths, a list of full paths"))
+	}
+
+	err = service.SetFilesBackupPaths(*body.Paths)
+	if errors.Is(err, service.ErrInvalidFilesPath) || errors.Is(err, service.ErrFilesTooBig) {
+		return backupBadRequest(ctx, err)
+	}
+	if err != nil {
+		return backupError(ctx, err)
+	}
+
+	return a.BackupExtraPaths(ctx)
 }
 
 // BackupSignIn starts a sign-in to a cloud drive and returns the address to open.

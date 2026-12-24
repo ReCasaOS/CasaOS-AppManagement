@@ -30,6 +30,14 @@ func (r *scheduledBackupRunner) Run(ctx context.Context, schedule BackupSchedule
 		})
 	}
 
+	// The chosen files too, with nothing to stop.
+	if schedule.App == FilesBackupName {
+		return RunFilesBackup(ctx, restic.NewRouter(), FilesBackupOptions{
+			Destination: schedule.Destination,
+			Stamp:       stamp,
+		})
+	}
+
 	// Looked up now rather than remembered in the schedule: an app can be
 	// uninstalled between the moment a schedule is saved and tonight, and a
 	// schedule pointing at nothing should say so rather than fail obscurely.
