@@ -945,7 +945,7 @@ paths:
 
   /compose/{id}/status:
     put:
-      summary: Start/restart/stop a compose app
+      summary: Start/restart/stop/recreate a compose app
       description: |
         TODO - add description
       operationId: setComposeAppStatus
@@ -4459,7 +4459,13 @@ components:
               - "stop"
 
     RequestComposeAppStatus:
-      description: Compose app status
+      description: |
+        Compose app status. `recreate` makes every container of the app again from its
+        files as they are on disk (Compose file, override, `.env`, env files), with the
+        images already there: no pull, and volumes, networks and bind mounts are kept.
+        It answers 409 while another operation holds the app. Files that do not load are
+        refused before any container is touched: an app whose files do not load is not
+        listed, so it answers 404. Its progress is the `app:restart-*` events.
       required: true
       content:
         application/json:
@@ -4469,6 +4475,7 @@ components:
               - "start"
               - "restart"
               - "stop"
+              - "recreate"
 
     RequestStatsRules:
       description: The whole set of rules of one container

@@ -1791,6 +1791,17 @@ func (a *ComposeApp) SetStatus(ctx context.Context, status codegen.RequestCompos
 				logger.Error("failed to restart compose app", zap.Error(err), zap.String("name", a.Name))
 			}
 		}(ctx)
+	case codegen.RequestComposeAppStatusRecreate:
+		// both refusals are answered: the app busy, or its files not loading
+		end, reloaded, err := a.beginRecreate()
+		if err != nil {
+			return err
+		}
+
+		go func(ctx context.Context) {
+			defer end()
+			_ = reloaded.recreate(ctx, service)
+		}(ctx)
 	default:
 		return ErrInvalidComposeAppStatus
 	}

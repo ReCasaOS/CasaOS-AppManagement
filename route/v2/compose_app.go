@@ -723,7 +723,8 @@ func (a *AppManagement) SetComposeAppStatus(ctx echo.Context, id codegen.Compose
 			return ctx.JSON(http.StatusBadRequest, codegen.ResponseBadRequest{Message: &message})
 		}
 
-		return ctx.JSON(http.StatusInternalServerError, codegen.ResponseInternalServerError{Message: &message})
+		// a recreate refused because another operation holds the app
+		return conflictOrServerError(ctx, err)
 	}
 
 	return ctx.JSON(http.StatusOK, codegen.RequestComposeAppStatusOK{

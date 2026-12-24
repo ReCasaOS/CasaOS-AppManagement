@@ -27,14 +27,16 @@ type fakeCompose struct {
 	startErrs    []error // when set, the error of each Start in turn (nil past the end), instead of startErr
 	createErrs   []error // the error of each Create in turn, createErr past the end
 	created      *types.Project
-	creates      []*types.Project // every project Create was given
-	starts       []*types.Project // every project Start was given
+	creates      []*types.Project    // every project Create was given
+	createOpts   []api.CreateOptions // the options of every Create
+	starts       []*types.Project    // every project Start was given
 	calls        []string
 	startBlocks  bool // Start waits for ctx, as a wait that never confirms
 }
 
-func (f *fakeCompose) Create(_ context.Context, project *types.Project, _ api.CreateOptions) error {
+func (f *fakeCompose) Create(_ context.Context, project *types.Project, options api.CreateOptions) error {
 	f.created = project
+	f.createOpts = append(f.createOpts, options)
 	f.creates = append(f.creates, project)
 	f.calls = append(f.calls, "create")
 	if n := len(f.creates); n <= len(f.createErrs) {
