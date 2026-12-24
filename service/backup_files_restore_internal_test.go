@@ -229,3 +229,61 @@ func TestTheFolderOfAFileStandsForItAndSaysWhereItCameFrom(t *testing.T) {
 		"binds/1": base + "/etc/fstab", "binds/1/fstab": base + "/etc/fstab", "binds/2": base + "/srv/units",
 	}, targets)
 }
+
+// Every path is checked before the first is written: a restore refused halfway would leave the
+// box with half of it.
+func TestARestoreInPlaceRefusedForOnePathWritesNone(t *testing.T) {
+	base := filesBox(t)
+	writeFile(t, base+"/etc/fstab", "now")
+	writeFile(t, base+"/srv/units/a.service", "now")
+	require.NoError(t, SetFilesBackupPaths([]string{base + "/etc/fstab", base + "/srv/units"}))
+	require.NoError(t, os.Symlink(base+"/etc/shadow", base+"/srv/units/b.service"))
+
+	d := filesBackupHeld(t, base, nil)
+	_, err := restoreFilesFrom(d, "", "binds/1/fstab", "binds/2")
+	assert.ErrorIs(t, err, ErrRestoreFilesInPlace)
+	assert.Empty(t, d.taken, "the first path is not written when the second is refused")
+}
+
+// A backup of the list never nests one copy inside another, so one that does is not put back:
+// a link the first brought back could take the second elsewhere.
+func TestABackupWhoseCopiesNestIsNotPutBack(t *testing.T) {
+	base := filesBox(t)
+	d := filesBackupHeld(t, base, func(m *BackupManifest) { m.Operations[0].Target = base + "/srv/units/etc/fstab" })
+	aside, err := NewFilesAsideFolder(restoreStamp)
+	require.NoError(t, err)
+
+	_, err = restoreFilesFrom(d, aside, "binds/1/fstab", "binds/2")
+	assert.ErrorIs(t, err, ErrBackupPathOutside)
+	assert.Empty(t, d.taken)
+}
+
+// Nothing is written aside through a link, nor into a folder that is not one.
+func TestNothingGoesAsideThroughALink(t *testing.T) {
+	base := filesBox(t)
+	aside, err := NewFilesAsideFolder(restoreStamp)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(aside+"/a", 0o700))
+	require.NoError(t, noLinkBelow(aside, aside+"/a"))
+	require.NoError(t, noLinkBelow(aside, aside))
+
+	require.NoError(t, os.MkdirAll(base+"/elsewhere", 0o700))
+	require.NoError(t, os.Symlink(base+"/elsewhere", aside+"/a/b"))
+	assert.ErrorIs(t, noLinkBelow(aside, aside+"/a/b"), ErrBackupPathOutside)
+	assert.ErrorIs(t, noLinkBelow(aside, aside+"/a/b/c"), ErrBackupPathOutside)
+}
+
+// What was put aside is not deleted under a restore that writes there.
+func TestTheAsideFolderIsNotEmptiedDuringARestore(t *testing.T) {
+	filesBox(t)
+	_, err := NewFilesAsideFolder(restoreStamp)
+	require.NoError(t, err)
+
+	filesRestoreMu.Lock()
+	assert.ErrorIs(t, EmptyFilesAside(), ErrFilesRestoreRunning)
+	assert.DirExists(t, filesRestoredFolder())
+	filesRestoreMu.Unlock()
+
+	require.NoError(t, EmptyFilesAside())
+	assert.NoDirExists(t, filesRestoredFolder())
+}

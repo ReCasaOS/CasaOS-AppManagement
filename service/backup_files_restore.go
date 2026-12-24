@@ -32,6 +32,7 @@ import (
 var (
 	ErrRestoreFilesNeedPaths = errors.New("a restore of the chosen files names the paths to put back")
 	ErrRestoreFilesInPlace   = errors.New("this path cannot be put back in place")
+	ErrFilesRestoreRunning   = errors.New("a restore of the chosen files is running: wait for it to end")
 )
 
 // filesRestoredFolder is where the restores aside go, a child of the data folder: the box's own
@@ -68,7 +69,13 @@ func NewFilesAsideFolder(stamp string) (string, error) {
 }
 
 // EmptyFilesAside deletes what the restores aside put back. A link is removed, never followed.
+// Not while a restore writes there: what it reports as put back would be gone.
 func EmptyFilesAside() error {
+	if !filesRestoreMu.TryLock() {
+		return ErrFilesRestoreRunning
+	}
+	defer filesRestoreMu.Unlock()
+
 	return os.RemoveAll(filesRestoredFolder())
 }
 
@@ -112,6 +119,16 @@ func RestoreFiles(ctx context.Context, restorer BackupPartialRestorer, opts File
 	if manifest.App != FilesBackupName {
 		return report, fmt.Errorf("the backup at %s is of `%s`, not of the chosen files", root, manifest.App)
 	}
+	// the list never nests, so a backup of it does not: one copy put back inside another
+	// could make a link the next is written through
+	held := dataOperations(manifest)
+	for _, one := range held {
+		for _, other := range held {
+			if one.Destination != other.Destination && one.Target != "" && within(one.Target, other.Target) {
+				return report, fmt.Errorf("%w: the backup names %s inside %s", ErrBackupPathOutside, one.Target, other.Target)
+			}
+		}
+	}
 
 	ctx = filesEventContext(ctx, opts.Destination, opts.Stamp, "restore")
 	publishBackupBegin(ctx)
@@ -138,8 +155,16 @@ func restoreFiles(ctx context.Context, restorer BackupPartialRestorer, opts File
 		}
 	}
 
+	// every path is checked before anything is written: a restore refused halfway through
+	// would leave the box with half of it
+	type planned struct {
+		operation           BackupOperation
+		rel, rest, hostPath string
+		protected           []string
+	}
+	var plan []planned
 	held := dataOperations(manifest)
-	for i, wanted := range opts.Paths {
+	for _, wanted := range opts.Paths {
 		rel, err := cleanBackupPath(wanted)
 		if err != nil {
 			return err
@@ -185,19 +210,29 @@ func restoreFiles(ctx context.Context, restorer BackupPartialRestorer, opts File
 				continue
 			}
 		}
+		plan = append(plan, planned{operation: operation, rel: rel, rest: rest, hostPath: hostPath, protected: protected})
+	}
 
-		copyCtx, err := leavingAlone(ctx, restorer, protected)
+	for i, one := range plan {
+		operation, rel, rest, hostPath := one.operation, one.rel, one.rest, one.hostPath
+		copyCtx, err := leavingAlone(ctx, restorer, one.protected)
 		if err != nil {
 			return fmt.Errorf("restoring %s: %w", rel, err)
 		}
-		publishBackupProgress(ctx, i, len(opts.Paths), rel)
+		publishBackupProgress(ctx, i, len(plan), rel)
 		if opts.Aside != "" {
 			// the folders above it, under the aside folder; the engine makes the rest
 			if err := os.MkdirAll(path.Dir(hostPath), 0o700); err != nil {
 				return err
 			}
+			if err := noLinkBelow(opts.Aside, path.Dir(hostPath)); err != nil {
+				return fmt.Errorf("restoring %s: %w", rel, err)
+			}
 			// nothing is there to keep the modes of, and the aside folder is root's alone
 			copyCtx = restic.KeepingModes(copyCtx)
+		} else if err := checkInPlace(operation.Target, hostPath, rest == "", operation.Directory); err != nil {
+			// again, right before the copy: the first copies may have changed the box
+			return err
 		}
 		err = restorer.CopyBack(copyCtx, opts.Destination, path.Join(root, operation.Destination), rest, hostPath)
 		// see restorePaths: a folder that held no file is made
@@ -250,6 +285,26 @@ func BackupTargets(ctx context.Context, browser BackupBrowser, destination, app,
 	}
 
 	return targets, nil
+}
+
+// noLinkBelow says why dir, a folder under the aside folder, is not one to write into: the aside
+// folder itself or a folder between them is a link, or is not a folder.
+func noLinkBelow(aside, dir string) error {
+	at := aside
+	for _, name := range append([]string{""}, strings.Split(strings.TrimPrefix(strings.TrimPrefix(dir, aside), "/"), "/")...) {
+		if name != "" {
+			at = path.Join(at, name)
+		}
+		info, err := os.Lstat(at)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || info.Mode()&iofs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s is not a folder of the aside folder", ErrBackupPathOutside, at)
+		}
+	}
+
+	return nil
 }
 
 // asidePath is where a copy goes aside: its original path, under the aside folder. The original

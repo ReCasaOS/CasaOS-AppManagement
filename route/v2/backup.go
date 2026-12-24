@@ -798,6 +798,10 @@ func (a *AppManagement) EmptyBackupFilesRestored(ctx echo.Context) error {
 		return forbidden(ctx)
 	}
 	if err := service.EmptyFilesAside(); err != nil {
+		if errors.Is(err, service.ErrFilesRestoreRunning) {
+			message := err.Error()
+			return ctx.JSON(http.StatusConflict, codegen.ResponseConflict{Message: &message})
+		}
 		return backupError(ctx, err)
 	}
 
