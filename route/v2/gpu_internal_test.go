@@ -295,3 +295,37 @@ func TestGetGPUAppsAbsentWhenTheListFails(t *testing.T) {
 	listComposeApps = func(echo.Context) (map[string]*service.ComposeApp, error) { return nil, errors.New("no apps") }
 	assert.Assert(t, appsOf(t, codegen.GetGPUParams{}) == nil)
 }
+
+func TestGetGPUListsTheNvidiaCards(t *testing.T) {
+	all, zero := "nvidia.com/gpu=all", "nvidia.com/gpu=0"
+	for name, tc := range map[string]struct {
+		state     string
+		devices   []string
+		alone     [2]bool
+		choosable bool
+	}{
+		"uuid names listed": {gpu.NvidiaReady, []string{all, "nvidia.com/gpu=GPU-aaaa", "nvidia.com/gpu=GPU-bbbb"}, [2]bool{true, true}, true},
+		"all only":          {gpu.NvidiaReady, []string{all}, [2]bool{false, false}, false},
+		"one card named":    {gpu.NvidiaReady, []string{all, zero}, [2]bool{true, false}, false},
+		"not ready":         {gpu.NvidiaNoToolkit, nil, [2]bool{false, false}, false},
+	} {
+		host := gpu.Host{
+			NVIDIA:        tc.state,
+			NVIDIACards:   []gpu.NvidiaCard{{Index: 0, UUID: "GPU-aaaa", Name: "RTX 3060"}, {Index: 1, UUID: "GPU-bbbb", Name: "RTX 4090"}},
+			NVIDIADevices: tc.devices,
+		}
+		var got struct {
+			Cards     []map[string]any `json:"cards"`
+			Choosable *bool            `json:"choosable"`
+		}
+		assert.NilError(t, json.Unmarshal(gpuData(t, host)["nvidia"], &got))
+		// maps, so that the keys are pinned to their exact case
+		assert.DeepEqual(t, got.Cards, []map[string]any{
+			{"index": float64(0), "uuid": "GPU-aaaa", "name": "RTX 3060", "alone": tc.alone[0]},
+			{"index": float64(1), "uuid": "GPU-bbbb", "name": "RTX 4090", "alone": tc.alone[1]},
+		})
+		assert.Assert(t, got.Choosable != nil && *got.Choosable == tc.choosable, name)
+	}
+
+	assert.Equal(t, string(gpuData(t, gpu.Host{NVIDIA: gpu.NvidiaReady})["nvidia"]), `{"state":"ready"}`)
+}

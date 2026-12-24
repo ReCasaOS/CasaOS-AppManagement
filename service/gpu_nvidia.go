@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	nvidiaSMITimeout  = 3 * time.Second         // one `nvidia-smi -L`
+	nvidiaSMITimeout  = 3 * time.Second         // one `nvidia-smi --query-gpu`
 	dockerInfoTimeout = 1500 * time.Millisecond // one Docker Info: with nvidia-smi's, within nvidiaProbeDeadline
 	nvidiaStateTTL    = 5 * time.Second
 	// an nvidia-smi that only answers by its timeout costs that timeout once a minute, not on every read
@@ -28,14 +28,20 @@ const (
 var nvidiaProbes = func() gpu.Probes {
 	return gpu.Probes{
 		LookPath: exec.LookPath,
-		SMI: func(ctx context.Context) error {
+		SMI: func(ctx context.Context) ([]gpu.NvidiaCard, error) {
 			ctx, cancel := context.WithTimeout(ctx, nvidiaSMITimeout)
 			defer cancel()
-			err := exec.CommandContext(ctx, "nvidia-smi", "-L").Run()
+			cmd := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=index,uuid,name", "--format=csv,noheader")
+			// a child that keeps stdout/stderr open must not keep the probe past its kill
+			cmd.WaitDelay = time.Second
+			out, err := cmd.Output()
 			if ctx.Err() != nil {
-				return ctx.Err() // killed by the timeout, not a failing driver
+				return nil, ctx.Err() // killed by the timeout, not a failing driver
 			}
-			return err
+			if err != nil {
+				return nil, err
+			}
+			return gpu.ParseSMICards(out), nil
 		},
 		Docker: func(ctx context.Context) (runtimes, devices []string, err error) {
 			cli, err := engine.Docker.Client()
@@ -66,16 +72,23 @@ var nvidiaProbeDeadline = 5 * time.Second
 // nvidiaFlight is one probe run in progress; done is closed once its answer is cached.
 type nvidiaFlight struct{ done chan struct{} }
 
+// nvidiaRun is what one probe run answers; the cache serves, keeps and drops it whole.
+type nvidiaRun struct {
+	state   string
+	cdi     bool // its run saw gpu.NvidiaCDIAll
+	cards   []gpu.NvidiaCard
+	devices []string // Docker's discovered device IDs
+}
+
 var nvidiaCache struct {
 	sync.Mutex
-	state  string
-	at     time.Time
-	ttl    time.Duration // how long state is kept
-	kept   bool          // state is a ready kept over a run that could not answer, not an answer
-	own    string        // with kept: that run's own answer
-	cdi    bool          // with state: its run saw gpu.NvidiaCDIAll; a kept ready keeps its run's
-	set    bool
-	flight *nvidiaFlight
+	nvidiaRun // a kept ready keeps its run's
+	at        time.Time
+	ttl       time.Duration // how long state is kept
+	kept      bool          // state is a ready kept over a run that could not answer, not an answer
+	own       string        // with kept: that run's own answer
+	set       bool
+	flight    *nvidiaFlight
 	// running is set while a probe goroutine is alive, abandoned or not; only that goroutine clears it
 	running bool
 }
@@ -86,29 +99,35 @@ func cachedNvidiaState(ctx context.Context, h gpu.Host, p gpu.Probes, now func()
 	return state
 }
 
-// cachedNvidia keeps gpu.NvidiaState's answer, and whether the same run saw gpu.NvidiaCDIAll, for
+// cachedNvidia is cachedNvidiaRun's state and CDI flag.
+func cachedNvidia(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time.Time) (string, bool) {
+	run := cachedNvidiaRun(ctx, h, p, now)
+	return run.state, run.cdi
+}
+
+// cachedNvidiaRun keeps gpu.NvidiaState's answer, and what the same run saw of cards and devices, for
 // 5 s (60 s when nvidia-smi only stopped at its timeout), so a burst of starts runs the probes once:
 // callers that arrive while a probe runs wait for it. The probe runs in its own goroutine under
 // one overall deadline; at the deadline the answer is deadlineAnswer's, and is cached
 // like any other, while the abandoned probe's late result is dropped. The mutex is never held across
 // a probe.
-func cachedNvidia(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time.Time) (string, bool) {
+func cachedNvidiaRun(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time.Time) nvidiaRun {
 	c := &nvidiaCache
 	c.Lock()
 	if c.set && now().Sub(c.at) < c.ttl {
 		defer c.Unlock()
-		return c.state, c.cdi
+		return c.nvidiaRun
 	}
 	f := c.flight
 	if f == nil && c.running {
 		// an abandoned probe is still stuck: start nothing, repeat the timeout answer; a ready kept
 		// at its deadline has had its one period, so the deadline's own answer takes over
 		if c.kept {
-			c.state, c.kept, c.cdi = c.own, false, false // own is never ready
+			c.nvidiaRun, c.kept = nvidiaRun{state: c.own}, false // own is never ready
 		}
 		c.at = now()
 		defer c.Unlock()
-		return c.state, c.cdi
+		return c.nvidiaRun
 	}
 	if f == nil {
 		c.running = true
@@ -120,7 +139,7 @@ func cachedNvidia(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time
 		// is the net if that ready is wrong. Only an answered ready is kept, and for one period: the
 		// next run that cannot answer gives its own state. byProbe clears the running marker in the same step, so a
 		// cleared marker means the probe's answer was offered.
-		resolve := func(state string, cdi, answered, byProbe bool, ttl time.Duration) (applied, kept bool) {
+		resolve := func(run nvidiaRun, answered, byProbe bool, ttl time.Duration) (applied, kept bool) {
 			c.Lock()
 			if byProbe {
 				c.running = false
@@ -129,12 +148,12 @@ func cachedNvidia(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time
 				c.Unlock()
 				return false, false
 			}
-			kept = !answered && c.set && c.state == gpu.NvidiaReady && !c.kept && state != gpu.NvidiaReady
-			c.own = state
+			kept = !answered && c.set && c.state == gpu.NvidiaReady && !c.kept && run.state != gpu.NvidiaReady
+			c.own = run.state
 			if kept {
-				state, cdi = gpu.NvidiaReady, c.cdi
+				run = c.nvidiaRun
 			}
-			c.state, c.cdi, c.at, c.ttl, c.kept, c.set, c.flight = state, cdi, now(), ttl, kept, true, nil
+			c.nvidiaRun, c.at, c.ttl, c.kept, c.set, c.flight = run, now(), ttl, kept, true, nil
 			close(f.done)
 			c.Unlock()
 			if kept {
@@ -155,19 +174,23 @@ func cachedNvidia(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time
 			return path, err
 		}
 		var smiTimedOut atomic.Bool
-		probes.SMI = func(ctx context.Context) error {
-			err := p.SMI(ctx)
+		var seen nvidiaRun // written and read by the probe goroutine only
+		probes.SMI = func(ctx context.Context) ([]gpu.NvidiaCard, error) {
+			cards, err := p.SMI(ctx)
+			seen.cards = cards
 			if err == nil {
 				smi.Store(smiAnswered)
 			}
 			smiTimedOut.Store(errors.Is(err, context.DeadlineExceeded))
-			return err
+			return cards, err
 		}
-		var dockerFailed, sawCDI atomic.Bool
+		var dockerFailed atomic.Bool
 		probes.Docker = func(ctx context.Context) ([]string, []string, error) {
 			runtimes, devices, err := p.Docker(ctx)
 			dockerFailed.Store(err != nil)
-			sawCDI.Store(err == nil && gpu.HasCDIAll(devices))
+			if err == nil {
+				seen.cdi, seen.devices = gpu.HasCDIAll(devices), devices
+			}
 			return runtimes, devices, err
 		}
 		// the probe runs under the first caller's ctx (only context.Background is passed today)
@@ -176,12 +199,12 @@ func cachedNvidia(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time
 		timer := time.AfterFunc(deadline, func() {
 			cancel()
 			// nothing here may block: only what the probe goroutine already recorded
-			resolve(deadlineAnswer(h, smi.Load()), false, false, false, nvidiaStateTTL)
+			resolve(nvidiaRun{state: deadlineAnswer(h, smi.Load())}, false, false, nvidiaStateTTL)
 			// once per probe run, after the waiters are released: the cached answer is reused silently
 			logger.Warn("the NVIDIA probe did not answer within the deadline; AppManagement must be restarted if it stays stuck", zap.Duration("deadline", deadline))
 		})
 		go func() {
-			state := gpu.NvidiaState(pctx, h, probes)
+			seen.state = gpu.NvidiaState(pctx, h, probes)
 			timer.Stop()
 			cancel()
 			// an nvidia-smi timeout is no answer either: a previous ready is kept, for a minute like no_driver
@@ -190,7 +213,7 @@ func cachedNvidia(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time
 			if hung {
 				ttl = nvidiaSMIHungTTL
 			}
-			if applied, kept := resolve(state, sawCDI.Load(), !dockerFailed.Load() && !hung, true, ttl); applied && !kept && hung {
+			if applied, kept := resolve(seen, !dockerFailed.Load() && !hung, true, ttl); applied && !kept && hung {
 				logger.Warn("nvidia-smi did not answer within its timeout: apps start without the NVIDIA card meanwhile, asked again in a minute", zap.Duration("timeout", nvidiaSMITimeout))
 			}
 		}()
@@ -200,7 +223,7 @@ func cachedNvidia(ctx context.Context, h gpu.Host, p gpu.Probes, now func() time
 	<-f.done // closed by whichever of the probe and the deadline comes first
 	c.Lock()
 	defer c.Unlock()
-	return c.state, c.cdi
+	return c.nvidiaRun
 }
 
 // What the probe learned of nvidia-smi before the deadline; 0 is the lookup not finished.

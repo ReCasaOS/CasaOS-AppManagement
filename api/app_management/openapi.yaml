@@ -5599,21 +5599,44 @@ components:
           type: string
           enum: [off, active, pending, unavailable, manual]
           description: |
-            `off`: the service does not ask for the GPU. `active`: its container is running with an NVIDIA device request (`gpus` or the CDI device `nvidia.com/gpu=…`), with
-            /dev/dri while the host's NVIDIA is not `ready`, or at all when its file asks for the NVIDIA card itself.
-            `pending`: it asks, the host can serve it, the container does not have it yet (with the NVIDIA card `ready`, a running
+            `off`: the service does not ask for the GPU. `active`: its container is running with an NVIDIA device request (`gpus` or the CDI device `nvidia.com/gpu=…`; with a chosen card, only a request naming that card), with
+            /dev/dri when a restart would not add the NVIDIA card (the host's NVIDIA is not `ready`, or the chosen card cannot be given alone), or at all when its file asks for the NVIDIA card itself.
+            `pending`: it asks, the host can serve it (a usable /dev/dri is enough, even when the chosen card cannot be given), the container does not have it yet (with the NVIDIA card `ready`, a running
             container that has /dev/dri but not the card: a restart gives it).
-            `unavailable`: it asks, the host cannot serve it.
+            `unavailable`: it asks, the host cannot serve it; with a chosen card that cannot be given and no usable /dev/dri, also while `usable` is true.
             `manual`: it does not ask, but a running container has /dev/dri or a node under it (as its file maps it): the GPU is given by the file, not by the switch.
 
     GPUNvidia:
       type: object
-      description: What the NVIDIA card lacks; the GPU object has it only when an NVIDIA card or `nvidia-smi` is seen.
+      description: What the NVIDIA card lacks and the cards `nvidia-smi` lists; the GPU object has it only when an NVIDIA card or `nvidia-smi` is seen.
       required: [state]
       properties:
         state:
           type: string
           enum: [no_driver, no_toolkit, not_configured, ready]
+        cards:
+          type: array
+          description: The cards `nvidia-smi` lists; absent when there are none.
+          items:
+            $ref: "#/components/schemas/GPUNvidiaCard"
+        choosable:
+          type: boolean
+          description: Whether Docker on this box can give each of `cards` alone (false while NVIDIA is not ready); absent when there are none.
+
+    GPUNvidiaCard:
+      type: object
+      required: [index, uuid, name, alone]
+      properties:
+        index:
+          type: integer
+        uuid:
+          type: string
+          description: What `x-casaos.nvidia_card` holds.
+        name:
+          type: string
+        alone:
+          type: boolean
+          description: Whether Docker on this box can give this card to a service alone.
 
     GPU:
       type: object

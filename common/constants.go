@@ -16,6 +16,7 @@ const (
 	ComposeExtensionPropertyNameTitle          = "title"
 	ComposeExtensionPropertyNameIsUncontrolled = "is_uncontrolled"
 	ComposeExtensionPropertyNameGPU            = "gpu"
+	ComposeExtensionPropertyNameNvidiaCard     = "nvidia_card"
 
 	ComposeYAMLFileName = "docker-compose.yml"
 

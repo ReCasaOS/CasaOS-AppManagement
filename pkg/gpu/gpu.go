@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -32,6 +33,33 @@ type Host struct {
 	NVIDIA      string // one of the Nvidia* states, "" when not probed
 	// NVIDIACDI: Docker lists the CDI device NvidiaCDIAll, read in the same probe run as NVIDIA
 	NVIDIACDI bool
+	// NVIDIACards and NVIDIADevices (Docker's discovered device IDs) come from that run too
+	NVIDIACards   []NvidiaCard
+	NVIDIADevices []string
+}
+
+// NvidiaCard is one card as nvidia-smi lists it.
+type NvidiaCard struct {
+	Index      int
+	UUID, Name string
+}
+
+// ParseSMICards reads `nvidia-smi --query-gpu=index,uuid,name --format=csv,noheader`.
+func ParseSMICards(out []byte) []NvidiaCard {
+	var cards []NvidiaCard
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.SplitN(line, ",", 3) // the name may hold commas
+		if len(f) != 3 {
+			continue
+		}
+		index, err := strconv.Atoi(strings.TrimSpace(f[0]))
+		uuid := strings.TrimSpace(f[1])
+		if err != nil || uuid == "" {
+			continue
+		}
+		cards = append(cards, NvidiaCard{Index: index, UUID: uuid, Name: strings.TrimSpace(f[2])})
+	}
+	return cards
 }
 
 var vendors = map[string][2]string{
@@ -126,6 +154,8 @@ const (
 	NvidiaReady         = "ready"
 )
 
+const nvidiaCDIPrefix = "nvidia.com/gpu="
+
 // NvidiaCDIAll is the CDI device the NVIDIA Container Toolkit writes for every card: Docker serves
 // it as soon as it lists it, where `gpus: all` waits for a Docker restart.
 const NvidiaCDIAll = "nvidia.com/gpu=all"
@@ -133,10 +163,45 @@ const NvidiaCDIAll = "nvidia.com/gpu=all"
 // HasCDIAll reports whether Docker's discovered devices list NvidiaCDIAll.
 func HasCDIAll(devices []string) bool { return slices.Contains(devices, NvidiaCDIAll) }
 
+// NvidiaCardOf returns the card with that UUID.
+func (h Host) NvidiaCardOf(uuid string) (NvidiaCard, bool) {
+	for _, c := range h.NVIDIACards {
+		if c.UUID == uuid {
+			return c, true
+		}
+	}
+	return NvidiaCard{}, false
+}
+
+// NvidiaCDIName is the CDI device Docker lists for c alone, by UUID first: an index can move.
+func (h Host) NvidiaCDIName(c NvidiaCard) (string, bool) {
+	for _, name := range []string{nvidiaCDIPrefix + c.UUID, nvidiaCDIPrefix + strconv.Itoa(c.Index)} {
+		if slices.Contains(h.NVIDIADevices, name) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// ListsNvidiaCDI reports whether Docker lists any NVIDIA CDI device.
+func (h Host) ListsNvidiaCDI() bool {
+	return slices.ContainsFunc(h.NVIDIADevices, func(d string) bool { return strings.HasPrefix(d, nvidiaCDIPrefix) })
+}
+
+// GivesNvidiaCard reports whether a start would give a service that card alone.
+func (h Host) GivesNvidiaCard(uuid string) bool {
+	card, found := h.NvidiaCardOf(uuid)
+	if h.NVIDIA != NvidiaReady || !found {
+		return false
+	}
+	_, listed := h.NvidiaCDIName(card)
+	return listed || !h.ListsNvidiaCDI()
+}
+
 // Probes is what NvidiaState asks the host, injected for tests.
 type Probes struct {
 	LookPath func(file string) (string, error)
-	SMI      func(ctx context.Context) error // nvidia-smi answers
+	SMI      func(ctx context.Context) ([]NvidiaCard, error) // nvidia-smi answers, with its cards
 	// Docker returns the daemon's runtime names and discovered device IDs (docker info:
 	// Runtimes, DiscoveredDevices[].ID).
 	Docker func(ctx context.Context) (runtimes, devices []string, err error)
@@ -160,7 +225,10 @@ func NvidiaState(ctx context.Context, h Host, p Probes) string {
 	if smiErr != nil && !h.HasNVIDIACard() {
 		return NvidiaNone
 	}
-	if smiErr != nil || p.SMI(ctx) != nil {
+	if smiErr != nil {
+		return NvidiaNoDriver
+	}
+	if _, err := p.SMI(ctx); err != nil {
 		return NvidiaNoDriver
 	}
 	if _, err := p.LookPath("nvidia-ctk"); err != nil {

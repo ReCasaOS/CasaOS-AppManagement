@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -432,6 +433,39 @@ func TestCachedNvidiaStateCarriesTheCDIDevice(t *testing.T) {
 	})
 }
 
+// The cards and Docker's device list follow the state through the cache, as the CDI flag does.
+func TestCachedNvidiaRunCarriesCardsAndDevices(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	resetNvidiaCache(t, 0)
+	nvidia := gpu.Host{Cards: []gpu.Card{{Vendor: "nvidia"}}}
+	probes := func(uuid string, runtimes, devices []string, info error) gpu.Probes {
+		p := readyProbes(nil, nil, nil, nil)
+		p.SMI = func(context.Context) ([]gpu.NvidiaCard, error) {
+			return []gpu.NvidiaCard{{UUID: uuid}}, nil
+		}
+		p.Docker = func(context.Context) ([]string, []string, error) { return runtimes, devices, info }
+		return p
+	}
+	clock := time.Unix(1000, 0)
+	now := func() time.Time { return clock }
+	check := func(step string, p gpu.Probes, state, uuid string, devices []string) {
+		t.Helper()
+		got := cachedNvidiaRun(context.Background(), nvidia, p, now)
+		if got.state != state || !reflect.DeepEqual(got.cards, []gpu.NvidiaCard{{UUID: uuid}}) || !reflect.DeepEqual(got.devices, devices) {
+			t.Fatalf("%s: %+v", step, got)
+		}
+	}
+	first := []string{"nvidia.com/gpu=all", "nvidia.com/gpu=0"}
+	check("served", probes("GPU-a", nil, first, nil), gpu.NvidiaReady, "GPU-a", first)
+	clock = clock.Add(time.Second)
+	check("cached", probes("GPU-b", nil, []string{"nvidia.com/gpu=1"}, nil), gpu.NvidiaReady, "GPU-a", first)
+	clock = clock.Add(61 * time.Second)
+	check("kept", probes("GPU-c", nil, nil, errors.New("EOF")), gpu.NvidiaReady, "GPU-a", first)
+	clock = clock.Add(61 * time.Second)
+	other := []string{"docker.com/gpu=webgpu"}
+	check("dropped", probes("GPU-d", nil, other, nil), gpu.NvidiaNotConfigured, "GPU-d", other)
+}
+
 func TestCachedNvidiaState(t *testing.T) {
 	resetNvidiaCache(t, 0)
 
@@ -513,7 +547,7 @@ func hangingProbes(release <-chan struct{}, calls *atomic.Int32, smi string) gpu
 			}
 			return "", nil
 		},
-		SMI: func(context.Context) error { <-release; return errors.New(smi) },
+		SMI: func(context.Context) ([]gpu.NvidiaCard, error) { <-release; return nil, errors.New(smi) },
 	}
 }
 
@@ -640,11 +674,11 @@ func TestCachedNvidiaStateDeadlineAnswer(t *testing.T) {
 			t.Cleanup(func() { close(release) })
 			p := gpu.Probes{
 				LookPath: func(string) (string, error) { return "/usr/bin/x", nil },
-				SMI: func(context.Context) error {
+				SMI: func(context.Context) ([]gpu.NvidiaCard, error) {
 					if tc.hangSMI {
 						<-release
 					}
-					return nil
+					return nil, nil
 				},
 				Docker: func(context.Context) ([]string, []string, error) {
 					<-release
@@ -666,7 +700,7 @@ func TestCachedNvidiaStateDeadlineAnswer(t *testing.T) {
 func readyProbes(smi error, runtimes []string, info error, hang <-chan struct{}) gpu.Probes {
 	return gpu.Probes{
 		LookPath: func(string) (string, error) { return "/usr/bin/x", nil },
-		SMI:      func(context.Context) error { return smi },
+		SMI:      func(context.Context) ([]gpu.NvidiaCard, error) { return nil, smi },
 		Docker: func(context.Context) ([]string, []string, error) {
 			if hang != nil {
 				<-hang
@@ -759,7 +793,7 @@ func TestCachedNvidiaStateAStuckProbeDoesNotKeepReady(t *testing.T) {
 			var probes atomic.Int32
 			p := readyProbes(nil, []string{"nvidia"}, nil, release)
 			if tc.hangSMI {
-				p.SMI = func(context.Context) error { <-release; return nil }
+				p.SMI = func(context.Context) ([]gpu.NvidiaCard, error) { <-release; return nil, nil }
 			}
 			look := p.LookPath
 			p.LookPath = func(f string) (string, error) {
@@ -813,7 +847,7 @@ func TestCachedNvidiaStateAHungNvidiaSMIIsAskedOnceAMinute(t *testing.T) {
 			probes := 0
 			p := readyProbes(tc.smi, []string{"nvidia"}, nil, nil)
 			smi := p.SMI
-			p.SMI = func(ctx context.Context) error { probes++; return smi(ctx) }
+			p.SMI = func(ctx context.Context) ([]gpu.NvidiaCard, error) { probes++; return smi(ctx) }
 			if tc.before {
 				cachedNvidiaState(context.Background(), nvidia, readyProbes(nil, []string{"nvidia"}, nil, nil), now)
 				offset += 5 * time.Second // past the ready answer's cache
@@ -1177,7 +1211,7 @@ func TestGPUState(t *testing.T) {
 		"/dev/dri only, ready through CDI":      {true, cdiHost(hostWith(1)), dri, "pending", false},
 		"another brand's CDI, NVIDIA not ready": {true, hostWith(1), withCDI(true, "amd.com/gpu=all"), "active", false},
 	} {
-		if got := gpuState(tc.wanted, tc.asks, tc.host, tc.c); got != tc.want {
+		if got := gpuState(tc.wanted, tc.asks, "", tc.host, tc.c); got != tc.want {
 			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)
 		}
 	}
@@ -1297,5 +1331,251 @@ func TestGPUContainerIDsLeaveAManualServiceOut(t *testing.T) {
 	got := gpuContainerIDs(app, []api.ContainerSummary{{ID: "a", Service: "gpu"}, {ID: "b", Service: "hand"}})
 	if want := map[string][]string{"gpu": {"a"}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("ids = %v, want %v", got, want)
+	}
+}
+
+var (
+	cardA = gpu.NvidiaCard{Index: 0, UUID: "GPU-aaaa"}
+	cardB = gpu.NvidiaCard{Index: 1, UUID: "GPU-bbbb"}
+)
+
+// cardHost is a ready NVIDIA-only host with two cards; devices is what Docker lists.
+func cardHost(devices ...string) gpu.Host {
+	return gpu.Host{
+		Cards: []gpu.Card{{Vendor: "nvidia"}, {Vendor: "nvidia"}}, NVIDIA: gpu.NvidiaReady,
+		NVIDIACards: []gpu.NvidiaCard{cardA, cardB}, NVIDIADevices: devices, NVIDIACDI: gpu.HasCDIAll(devices),
+	}
+}
+
+func cardSvc(card any, mod func(*types.ServiceConfig)) types.ServiceConfig {
+	return gpuSvc(true, func(s *types.ServiceConfig) {
+		s.Extensions["x-casaos"] = map[string]interface{}{"gpu": true, "nvidia_card": card}
+		if mod != nil {
+			mod(s)
+		}
+	})
+}
+
+func cdiDevice(name string) types.DeviceMapping {
+	return types.DeviceMapping{Source: name, Target: name, Permissions: "rwm"}
+}
+
+var (
+	allListed   = []string{"nvidia.com/gpu=all", "nvidia.com/gpu=0", "nvidia.com/gpu=1", "nvidia.com/gpu=GPU-aaaa", "nvidia.com/gpu=GPU-bbbb"}
+	cardByUUID  = cdiDevice("nvidia.com/gpu=GPU-bbbb")
+	cardRequest = types.DeviceRequest{IDs: []string{"GPU-bbbb"}}
+)
+
+func TestWithGPUNvidiaCard(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	dri := types.DeviceMapping{Source: "/dev/dri", Target: "/dev/dri", Permissions: "rwm"}
+	mixed := cardHost(allListed...)
+	mixed.Cards = append(mixed.Cards, gpu.Card{Vendor: "intel"})
+	mixed.RenderNodes = hostWith(104).RenderNodes
+	tests := []struct {
+		name        string
+		svc         types.ServiceConfig
+		host        gpu.Host
+		wantSame    bool
+		wantDevices []types.DeviceMapping
+		wantGroups  []string
+		wantGpus    []types.DeviceRequest
+	}{
+		{name: "uuid listed", svc: cardSvc("GPU-bbbb", nil), host: cardHost(allListed...), wantDevices: []types.DeviceMapping{cardByUUID}},
+		{name: "index only", svc: cardSvc("GPU-bbbb", nil), host: cardHost(allListed[:3]...), wantDevices: []types.DeviceMapping{cdiDevice("nvidia.com/gpu=1")}},
+		{name: "all only (WSL2)", svc: cardSvc("GPU-bbbb", nil), host: cardHost(allListed[0]), wantSame: true},
+		{name: "runtime only", svc: cardSvc("GPU-bbbb", nil), host: cardHost(), wantGpus: []types.DeviceRequest{cardRequest}},
+		{name: "card not on the box", svc: cardSvc("GPU-zzzz", nil), host: cardHost(allListed...), wantSame: true},
+		{name: "no intent", svc: gpuSvc(false, func(s *types.ServiceConfig) {
+			s.Extensions["x-casaos"] = map[string]interface{}{"nvidia_card": "GPU-bbbb"}
+		}), host: cardHost(allListed...), wantSame: true},
+		{name: "file asks itself", svc: cardSvc("GPU-bbbb", func(s *types.ServiceConfig) {
+			s.Devices = []types.DeviceMapping{cdiDevice("nvidia.com/gpu=0")}
+		}), host: cardHost(allListed...), wantSame: true},
+		{name: "mixed box", svc: cardSvc("GPU-bbbb", nil), host: mixed,
+			wantDevices: []types.DeviceMapping{cardByUUID, dri}, wantGroups: []string{"104"}},
+		{name: "empty choice", svc: cardSvc("", nil), host: cardHost(allListed...), wantDevices: []types.DeviceMapping{cdiAll}},
+		{name: "not a string", svc: cardSvc(123, nil), host: cardHost(allListed...), wantDevices: []types.DeviceMapping{cdiAll}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			listed := slices.Clone(tc.host.NVIDIADevices) // the probe cache shares these slices
+			got := withGPU(tc.svc, tc.host)
+			if !slices.Equal(tc.host.NVIDIADevices, listed) || !slices.Equal(tc.host.NVIDIACards, []gpu.NvidiaCard{cardA, cardB}) {
+				t.Error("the host's slices were written")
+			}
+			if tc.wantSame {
+				if !reflect.DeepEqual(got, tc.svc) {
+					t.Fatalf("service changed: %+v", got)
+				}
+				return
+			}
+			if !reflect.DeepEqual(got.Devices, tc.wantDevices) {
+				t.Errorf("devices = %+v, want %+v", got.Devices, tc.wantDevices)
+			}
+			if !reflect.DeepEqual(got.Gpus, tc.wantGpus) {
+				t.Errorf("gpus = %+v, want %+v", got.Gpus, tc.wantGpus)
+			}
+			if !slices.Equal(got.GroupAdd, tc.wantGroups) {
+				t.Errorf("group_add = %v, want %v", got.GroupAdd, tc.wantGroups)
+			}
+		})
+	}
+}
+
+func TestChosenCardRequestIsWhatTheLoaderMakes(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	load := func(yaml string) types.ServiceConfig {
+		f := filepath.Join(t.TempDir(), "docker-compose.yml")
+		if err := os.WriteFile(f, []byte("name: web\nservices:\n  web:\n    image: alpine\n"+yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		app, err := LoadComposeAppFromConfigFile("web", f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return app.Services["web"]
+	}
+
+	written := load("    gpus:\n      - device_ids: [GPU-bbbb]\n").Gpus
+	if derived := withGPU(cardSvc("GPU-bbbb", nil), cardHost()).Gpus; !reflect.DeepEqual(derived, written) {
+		t.Errorf("derived %+v, a file gives %+v", derived, written)
+	}
+	devices := load("    devices:\n      - nvidia.com/gpu=GPU-bbbb\n").Devices
+	if derived := withGPU(cardSvc("GPU-bbbb", nil), cardHost(allListed...)).Devices; !reflect.DeepEqual(derived, devices) {
+		t.Errorf("derived %+v, a file gives %+v", derived, devices)
+	}
+}
+
+func TestAddedNVIDIAForAChosenCard(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	for name, host := range map[string]gpu.Host{"cdi": cardHost(allListed...), "runtime": cardHost()} {
+		t.Run(name, func(t *testing.T) {
+			a := &ComposeApp{Name: "app", Services: types.Services{"app": cardSvc("GPU-bbbb", nil)}}
+			project := (*codegen.ComposeApp)(a.withGPU(host))
+			if !a.addedNVIDIA(project) {
+				t.Fatal("our request is not recognised")
+			}
+			again := a.withoutOurNVIDIA(context.Background(), project, host, errors.New("no such device"))
+			if again == nil || len(again.Services["app"].Devices) != 0 || len(again.Services["app"].Gpus) != 0 {
+				t.Fatalf("retry = %+v", again)
+			}
+		})
+	}
+}
+
+func TestPodmanAppGetsNoChosenCard(t *testing.T) {
+	podmanFiles(t, "app")
+	old := detectGPU
+	t.Cleanup(func() { detectGPU = old })
+	detectGPU = func() gpu.Host { return cardHost(allListed...) }
+
+	a := &ComposeApp{Name: "app", Services: types.Services{"app": cardSvc("GPU-bbbb", nil)}}
+	if s := a.forCompose().Services["app"]; len(s.Devices) != 0 || len(s.Gpus) != 0 {
+		t.Fatalf("Podman app given an NVIDIA request: %+v", s)
+	}
+}
+
+func TestWithGPUNvidiaCardDoesNotMutate(t *testing.T) {
+	devs := make([]types.DeviceMapping, 1, 8)
+	devs[0] = types.DeviceMapping{Source: "/dev/x", Target: "/dev/x"}
+	a := &ComposeApp{Services: types.Services{"app": cardSvc("GPU-bbbb", func(s *types.ServiceConfig) { s.Devices = devs })}}
+	got := a.withGPU(cardHost(allListed...))
+	if !reflect.DeepEqual(a.Services["app"].Devices, devs) || !reflect.DeepEqual(devs[:2][1], types.DeviceMapping{}) {
+		t.Fatal("original service or its backing array written")
+	}
+	if len(got.Services["app"].Devices) != 2 {
+		t.Fatalf("copy not derived: %+v", got.Services["app"])
+	}
+}
+
+// runningWith is a running container with those device requests.
+func runningWith(requests ...container.DeviceRequest) *dockertypes.ContainerJSON {
+	return &dockertypes.ContainerJSON{ContainerJSONBase: &dockertypes.ContainerJSONBase{
+		State:      &dockertypes.ContainerState{Running: true},
+		HostConfig: &container.HostConfig{Resources: container.Resources{DeviceRequests: requests}},
+	}}
+}
+
+func cdiRequest(id string) container.DeviceRequest {
+	return container.DeviceRequest{Driver: "cdi", DeviceIDs: []string{id}}
+}
+
+func TestGPUStateWithAChosenCard(t *testing.T) {
+	gpuCaps := [][]string{{"gpu"}}
+	dri := runningWith()
+	dri.HostConfig.Devices = []container.DeviceMapping{{PathOnHost: "/dev/dri"}}
+	mixed := cardHost(allListed...)
+	mixed.Cards = append(mixed.Cards, gpu.Card{Vendor: "intel"})
+	mixed.RenderNodes = hostWith(104).RenderNodes
+	ready := cardHost(allListed...)
+	mixedAll := mixed
+	mixedAll.NVIDIADevices = allListed[:1]
+
+	for name, tc := range map[string]struct {
+		card string
+		host gpu.Host
+		c    *dockertypes.ContainerJSON
+		want string
+		asks bool
+	}{
+		"cdi by uuid":                  {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=GPU-bbbb")), "active", false},
+		"cdi by index":                 {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=1")), "active", false},
+		"gpu request by uuid":          {"GPU-bbbb", cardHost(), runningWith(container.DeviceRequest{DeviceIDs: []string{"GPU-bbbb"}, Capabilities: gpuCaps}), "active", false},
+		"gpu request by index":         {"GPU-bbbb", cardHost(), runningWith(container.DeviceRequest{DeviceIDs: []string{"1"}, Capabilities: gpuCaps}), "active", false},
+		"cdi with every card":          {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=all")), "pending", false},
+		"request for every card":       {"GPU-bbbb", cardHost(), runningWith(container.DeviceRequest{Count: -1, Capabilities: gpuCaps}), "pending", false},
+		"cdi of the other card":        {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=0")), "pending", false},
+		"card not on the box":          {"GPU-zzzz", ready, nil, "unavailable", false},
+		"card not on the box, index 0": {"GPU-zzzz", ready, runningWith(cdiRequest("nvidia.com/gpu=0")), "unavailable", false},
+		"mixed, card gone, /dev/dri":   {"GPU-zzzz", mixed, dri, "active", false},
+		"mixed, card here, /dev/dri":   {"GPU-bbbb", mixed, dri, "pending", false},
+		"the file asks NVIDIA itself":  {"GPU-bbbb", ready, runningWith(cdiRequest("nvidia.com/gpu=all")), "active", true},
+		"not running, card choosable":  {"GPU-bbbb", ready, nil, "pending", false},
+		"not running, only =all":       {"GPU-bbbb", cardHost(allListed[0]), nil, "unavailable", false},
+		"asks itself, choice ignored":  {"GPU-bbbb", cardHost(allListed[0]), nil, "pending", true},
+		"mixed, only =all, /dev/dri":   {"GPU-bbbb", mixedAll, dri, "active", false},
+		"partial list, listed card":    {"GPU-aaaa", cardHost(allListed[:2]...), nil, "pending", false},
+		"partial list, other card":     {"GPU-bbbb", cardHost(allListed[:2]...), nil, "unavailable", false},
+	} {
+		if got := gpuState(true, tc.asks, tc.card, tc.host, tc.c); got != tc.want {
+			t.Errorf("%s: gpuState = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// The list of the apps that have a card counts one running with every card, whatever its file chose.
+func TestGPUAppHasCardIgnoresTheChoice(t *testing.T) {
+	old := GPUInspectServices
+	t.Cleanup(func() { GPUInspectServices = old })
+	GPUInspectServices = func(context.Context, *ComposeApp) (map[string][]dockertypes.ContainerJSON, error) {
+		return map[string][]dockertypes.ContainerJSON{"web": {*runningWith(cdiRequest("nvidia.com/gpu=all"))}}, nil
+	}
+	app := &ComposeApp{Services: types.Services{"web": cardSvc("GPU-bbbb", nil)}}
+
+	if got := GPUServiceStates(context.Background(), app, cardHost(allListed...)); got["web"] != "pending" {
+		t.Errorf("states = %v, want pending", got)
+	}
+	if has, err := GPUAppHasCard(context.Background(), app, cardHost(allListed...)); err != nil || !has {
+		t.Errorf("has = %v, err = %v", has, err)
+	}
+}
+
+func TestNvidiaSMIProbeIsNotHeldByAChild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake nvidia-smi is a shell script")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "nvidia-smi"), []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := nvidiaProbes().SMI(ctx)
+	if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took > 5*time.Second {
+		t.Fatalf("the probe took %s: %v", took, err)
 	}
 }
