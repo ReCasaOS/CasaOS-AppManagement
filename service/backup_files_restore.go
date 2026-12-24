@@ -1,0 +1,333 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	iofs "io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ReCasaOS/CasaOS-Common/utils/logger"
+	"go.uber.org/zap"
+
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/restic"
+)
+
+// Putting chosen files back, path by path (ReCasaOS/CasaOS#309).
+//
+// Aside by default: into a folder of its own under the data folder, readable by root only,
+// where nothing is written over and no container or share can read or change what came back
+// (/DATA is mounted by both). The owner looks, then copies what they want themselves.
+//
+// In place only when asked, and only onto a path the box's list holds now: the manifest comes
+// from a destination, so from outside, and does not choose where root writes. It picks the copy
+// to read, nothing more. The copy goes over what is there and deletes nothing around it.
+
+var (
+	ErrRestoreFilesNeedPaths = errors.New("a restore of the chosen files names the paths to put back")
+	ErrRestoreFilesInPlace   = errors.New("this path cannot be put back in place")
+)
+
+// filesRestoredFolder is where the restores aside go, a child of the data folder: the box's own
+// backup leaves it out (systemExclusions), and it is refused as a path to back up.
+func filesRestoredFolder() string { return path.Join(systemDataRoot, "restored") }
+
+// NewFilesAsideFolder makes the folder one restore aside writes into: new, under
+// filesRestoredFolder, both readable by root only. A second restore never writes into the
+// first's.
+func NewFilesAsideFolder(stamp string) (string, error) {
+	root := filesRestoredFolder()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a folder: nothing is put aside there", root)
+	}
+	if err := os.Chmod(root, 0o700); err != nil {
+		return "", err
+	}
+	name := strings.NewReplacer("/", "-", "\\", "-", ":", "-", ".", "-").Replace(strings.TrimSpace(stamp))
+
+	// made 0700 by MkdirTemp
+	dir, err := os.MkdirTemp(root, name+"-")
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.ToSlash(dir), nil
+}
+
+// EmptyFilesAside deletes what the restores aside put back. A link is removed, never followed.
+func EmptyFilesAside() error {
+	return os.RemoveAll(filesRestoredFolder())
+}
+
+// FilesRestoreOptions is one restore of chosen files.
+type FilesRestoreOptions struct {
+	Destination string
+	Stamp       string
+	// Paths in the backup, as browsing it names them
+	Paths []string
+	// Aside is the folder from NewFilesAsideFolder; "" puts the paths back in place
+	Aside string
+}
+
+// filesRestoreMu makes restores of the chosen files run one after the other.
+var filesRestoreMu sync.Mutex
+
+// RestoreFiles puts some paths of a backup of the chosen files back, aside or in place.
+func RestoreFiles(ctx context.Context, restorer BackupPartialRestorer, opts FilesRestoreOptions) (RestoreReport, error) {
+	report := RestoreReport{Restored: []BackupOperation{}, Missing: []BackupOperation{}, Skipped: []BackupEntry{}}
+	switch {
+	case opts.Destination == "":
+		return report, ErrRestoreNeedsDestination
+	case opts.Stamp == "":
+		return report, ErrRestoreNeedsStamp
+	case len(opts.Paths) == 0:
+		return report, ErrRestoreFilesNeedPaths
+	}
+	if err := CheckRestorePaths(opts.Paths); err != nil {
+		return report, err
+	}
+
+	filesRestoreMu.Lock()
+	defer filesRestoreMu.Unlock()
+	defer markInProgress(FilesBackupName, "restore")()
+
+	root := RootFor(FilesBackupName, opts.Stamp)
+	manifest, err := fetchManifest(ctx, restorer, opts.Destination, root)
+	if err != nil {
+		return report, err
+	}
+	if manifest.App != FilesBackupName {
+		return report, fmt.Errorf("the backup at %s is of `%s`, not of the chosen files", root, manifest.App)
+	}
+
+	ctx = filesEventContext(ctx, opts.Destination, opts.Stamp, "restore")
+	publishBackupBegin(ctx)
+	err = restoreFiles(ctx, restorer, opts, manifest, root, &report)
+	if err != nil {
+		publishBackupError(ctx, err)
+		return report, err
+	}
+	publishBackupEnd(ctx)
+
+	return report, nil
+}
+
+func restoreFiles(ctx context.Context, restorer BackupPartialRestorer, opts FilesRestoreOptions, manifest BackupManifest, root string, report *RestoreReport) error {
+	var listed []string
+	var excluded []string
+	if opts.Aside == "" {
+		var err error
+		if listed, err = FilesBackupPaths(); err != nil {
+			return err
+		}
+		if excluded, err = BackupExclusions(); err != nil {
+			return fmt.Errorf("could not tell which folders this box leaves out, so nothing was written: %w", err)
+		}
+	}
+
+	held := dataOperations(manifest)
+	for i, wanted := range opts.Paths {
+		rel, err := cleanBackupPath(wanted)
+		if err != nil {
+			return err
+		}
+		operation, rest, found := operationFor(held, rel)
+		if !found {
+			// the folder a single file is filed in (binds/1 for binds/1/fstab) stands for it
+			operation, rest, found = fileFiledIn(held, rel)
+		}
+		if !found {
+			return fmt.Errorf("%w: %q", ErrBackupPathNotHeld, wanted)
+		}
+
+		var hostPath string
+		var protected []string
+		if opts.Aside != "" {
+			hostPath, err = asidePath(opts.Aside, operation, rest)
+			if err != nil {
+				return err
+			}
+		} else {
+			// onto a path of the list as it is now, never one the manifest names
+			if !slices.Contains(listed, operation.Target) {
+				report.Missing = append(report.Missing, operation)
+				continue
+			}
+			hostPath = operation.Target
+			if rest != "" {
+				hostPath = path.Join(hostPath, rest)
+			}
+			if err := checkInPlace(operation.Target, hostPath, rest == "", operation.Directory); err != nil {
+				return err
+			}
+			entry := withoutExcluded([]BackupEntry{{Kind: BackupKindBind, Path: operation.Target}}, excluded)[0]
+			if entry.Skip != "" {
+				report.Missing = append(report.Missing, operation)
+				continue
+			}
+			var inside bool
+			protected, inside = protectedUnder(protectedInside(entry.Exclude, operation.Exclude), rest)
+			if inside {
+				report.Missing = append(report.Missing, operation)
+				continue
+			}
+		}
+
+		copyCtx, err := leavingAlone(ctx, restorer, protected)
+		if err != nil {
+			return fmt.Errorf("restoring %s: %w", rel, err)
+		}
+		publishBackupProgress(ctx, i, len(opts.Paths), rel)
+		if opts.Aside != "" {
+			// the folders above it, under the aside folder; the engine makes the rest
+			if err := os.MkdirAll(path.Dir(hostPath), 0o700); err != nil {
+				return err
+			}
+			// nothing is there to keep the modes of, and the aside folder is root's alone
+			copyCtx = restic.KeepingModes(copyCtx)
+		}
+		err = restorer.CopyBack(copyCtx, opts.Destination, path.Join(root, operation.Destination), rest, hostPath)
+		// see restorePaths: a folder that held no file is made
+		if operation.Directory && operation.Empty && rest == "" && nothingThere(err) {
+			err = makeRestoredFolder(hostPath)
+		}
+		if err != nil {
+			return fmt.Errorf("restoring %s: %w", rel, err)
+		}
+
+		report.Restored = append(report.Restored, BackupOperation{
+			Kind: operation.Kind, Source: hostPath, Destination: rel, Directory: operation.Directory && rest == "", Target: operation.Target,
+		})
+	}
+	if opts.Aside != "" && len(report.Restored) > 0 {
+		report.Notes = append(report.Notes, "put aside in "+opts.Aside+", readable by root only: nothing on the box was changed")
+	}
+
+	return nil
+}
+
+// fileFiledIn is the copy of one file filed right in folder rel, as MarkBindFiles files it.
+func fileFiledIn(operations []BackupOperation, rel string) (BackupOperation, string, bool) {
+	for _, operation := range operations {
+		if !operation.Directory && path.Dir(operation.Destination) == rel {
+			return operation, "", true
+		}
+	}
+
+	return BackupOperation{}, "", false
+}
+
+// BackupTargets is, for each copy of a backup, the path on the box it was taken from, keyed by
+// where the copy is filed and, for a file, by the folder it is filed in too: what a look inside
+// a backup of the chosen files shows beside binds/1. Read from the manifest, so only shown.
+func BackupTargets(ctx context.Context, browser BackupBrowser, destination, app, stamp string) (map[string]string, error) {
+	manifest, err := fetchManifest(ctx, browser, destination, RootFor(app, stamp))
+	if err != nil {
+		return nil, err
+	}
+	targets := map[string]string{}
+	for _, operation := range dataOperations(manifest) {
+		if operation.Target == "" {
+			continue
+		}
+		targets[operation.Destination] = operation.Target
+		if !operation.Directory {
+			targets[path.Dir(operation.Destination)] = operation.Target
+		}
+	}
+
+	return targets, nil
+}
+
+// asidePath is where a copy goes aside: its original path, under the aside folder. The original
+// comes from the manifest, so it is held to a full clean path, and what is made of it must stay
+// in the aside folder.
+func asidePath(aside string, operation BackupOperation, rest string) (string, error) {
+	original := operation.Target
+	if _, err := cleanFilesPath(original); err != nil {
+		return "", fmt.Errorf("the backup names a place that is not one: %w", err)
+	}
+	hostPath := path.Join(aside, original, rest)
+	if !strings.HasPrefix(hostPath, aside+"/") {
+		return "", fmt.Errorf("%w: %q", ErrBackupPathOutside, rest)
+	}
+
+	return hostPath, nil
+}
+
+// checkInPlace says why hostPath, the chosen path listed or a path under it, may not be written
+// in place now. The chosen path is held to the rules of a backup (checkFilesPath), or, when it
+// is gone, its folder is; nothing on the way to hostPath may be a link. A folder put back whole,
+// or one under it, must hold no link: whether the engine writes through one is not something
+// to find out on a live system.
+func checkInPlace(listed, hostPath string, whole, folder bool) error {
+	refuse := func(why string) error { return fmt.Errorf("%w: %s %s", ErrRestoreFilesInPlace, hostPath, why) }
+	if err := checkFilesPath(listed); err != nil && !errors.Is(err, iofs.ErrNotExist) {
+		return fmt.Errorf("%w: %v", ErrRestoreFilesInPlace, err)
+	}
+	if root := refusedRoot(hostPath); root != "" {
+		return refuse("is a part of the system that is never written here: " + root)
+	}
+	info, err := linkFree(hostPath)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrRestoreFilesInPlace, err)
+	}
+	if info == nil {
+		return nil
+	}
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		return refuse("is not a file or a folder")
+	}
+	if whole && info.IsDir() != folder {
+		return refuse("is not what the backup holds there: a file and a folder are not put back over each other")
+	}
+	if !info.IsDir() {
+		return nil
+	}
+
+	return filepath.WalkDir(hostPath, func(p string, d iofs.DirEntry, err error) error {
+		if err != nil {
+			return refuse("cannot be read whole: " + err.Error())
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return refuse("holds a symbolic link, " + filepath.ToSlash(p) + ": put it aside instead, and copy what is wanted by hand")
+		}
+
+		return nil
+	})
+}
+
+// FilesRestoreOnDemand runs one restore of chosen files and records it.
+func FilesRestoreOnDemand(ctx context.Context, restorer BackupPartialRestorer, opts FilesRestoreOptions) (RestoreReport, error) {
+	record := BackupRunRecord{
+		App: FilesBackupName, Destination: opts.Destination, Stamp: opts.Stamp,
+		StartedAt: time.Now(), Scheduled: false, Restore: true,
+	}
+
+	report, err := RestoreFiles(ctx, restorer, opts)
+
+	record.FinishedAt = time.Now()
+	record.Copied = len(report.Restored)
+	record.SkippedCount = len(report.Missing)
+	if err != nil {
+		record.Error = err.Error()
+	}
+	if logErr := RecordBackupRun(record); logErr != nil {
+		logger.Error("a restore ran and could not be written down", zap.Error(logErr), zap.String("app", FilesBackupName))
+	}
+
+	return report, err
+}

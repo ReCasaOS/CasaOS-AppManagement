@@ -86,6 +86,19 @@ func TestTheChosenFilesAreTheOwnersOnly(t *testing.T) {
 	if code := chosenFilesCall(t, true, `{}`, calls["backup"]); code != http.StatusBadRequest {
 		t.Errorf("a backup with no destination: %d, want 400", code)
 	}
+	// aside or in place, and for the chosen files only
+	for _, body := range []string{
+		`{"destination":"nas","app":"casaos-files","stamp":"s","paths":["binds/1/fstab"],"into":"over"}`,
+		`{"destination":"nas","app":"casaos-files","stamp":"s","paths":["binds/../../etc"],"into":"in_place"}`,
+		`{"destination":"nas","app":"blog","stamp":"s","paths":["volumes/data/x"],"into":"aside"}`,
+	} {
+		if code := chosenFilesCall(t, true, body, calls["restore"]); code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", body, code)
+		}
+	}
+	if code := chosenFilesCall(t, false, "", func(a *AppManagement, c echo.Context) error { return a.EmptyBackupFilesRestored(c) }); code != http.StatusForbidden {
+		t.Errorf("emptying what was put aside by an account that is not the owner: %d, want 403", code)
+	}
 	// never whole
 	if code := chosenFilesCall(t, true, `{"destination":"nas","app":"casaos-files","stamp":"s"}`, calls["restore"]); code != http.StatusBadRequest {
 		t.Errorf("a whole restore of the chosen files: %d, want 400", code)

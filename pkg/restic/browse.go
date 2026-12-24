@@ -104,8 +104,9 @@ func (e *Engine) CopyBack(ctx context.Context, destinationName, remotePath, sub,
 		return err
 	}
 	if len(nodes) == 1 && nodes[0].Path == abs {
-		if sub != "" {
-			return takeOne() // a file holds nothing to leave alone
+		// a file holds nothing to leave alone; asked to, the one copied whole keeps its owner and mode
+		if sub != "" || ModesKept(ctx) {
+			return takeOne()
 		}
 
 		return e.RestoreFile(ctx, destinationName, remotePath, hostPath)
@@ -115,6 +116,18 @@ func (e *Engine) CopyBack(ctx context.Context, destinationName, remotePath, sub,
 
 	return err
 }
+
+type modesKey struct{}
+
+// KeepingModes asks CopyBack to restore a copy that is one file with its owner and mode, as
+// restic keeps them, into a folder of its own. Without it the file is written as RestoreFile
+// writes it (0600 when it is new): an app's .env or a key must not come back readable by others.
+func KeepingModes(ctx context.Context) context.Context {
+	return context.WithValue(ctx, modesKey{}, true)
+}
+
+// ModesKept says whether ctx asks for it.
+func ModesKept(ctx context.Context) bool { kept, _ := ctx.Value(modesKey{}).(bool); return kept }
 
 // globEscape keeps a name from being read as a pattern by --include.
 func globEscape(name string) string {

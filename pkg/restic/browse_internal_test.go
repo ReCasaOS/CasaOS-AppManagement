@@ -135,6 +135,22 @@ func TestTakingBackAFileCopyWritesThatFile(t *testing.T) {
 	}
 }
 
+// Asked to keep modes, a file copied whole is restored by restic, owner and mode with it.
+func TestAFileCopyTakenBackKeepingModesIsRestoredByRestic(t *testing.T) {
+	f := &fake{replies: map[string]func() ([]byte, error){
+		"snapshots": reply(`[{"id":"fff","time":"2026-10-02T10:00:00Z","paths":["/etc/fstab"],"tags":["casaos","key=casaos-files/20261002/binds/1/fstab"]}]`, nil),
+		"ls":        reply(`{"name":"fstab","type":"file","path":"/etc/fstab","size":4,"struct_type":"node"}`, nil),
+	}}
+	e := engineWith(t, f)
+
+	if err := e.CopyBack(KeepingModes(context.Background()), "nas", "casaos-files/20261002/binds/1/fstab", "", "/aside/etc/fstab"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.last(), " "); got != "restore fff:/etc --target /aside/etc --include /fstab" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestANameIsNotReadAsAPattern(t *testing.T) {
 	f := &fake{replies: map[string]func() ([]byte, error){"snapshots": reply(held, nil)}}
 	e := engineWith(t, f)
