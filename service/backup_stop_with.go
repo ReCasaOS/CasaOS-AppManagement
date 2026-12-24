@@ -136,6 +136,8 @@ func cleanStopWith(links map[string][]string) (map[string][]string, error) {
 			return refuse("%q is not the name of an app", app)
 		case app == SystemBackupName:
 			return refuse("the backup of the box stops services, not apps")
+		case app == FilesBackupName:
+			return refuse("the backup of the chosen files stops nothing")
 		}
 
 		return nil

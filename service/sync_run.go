@@ -15,7 +15,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
-	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/restic"
 )
 
 // One pass of a sync task: everything that stops it before a file moves, the pass itself, what
@@ -162,7 +161,7 @@ func checkNoBoxBackups(task SyncTask, engine syncEngine) error {
 		return fmt.Errorf("the destination %q cannot be read: %w", task.Destination, err)
 	}
 	if slices.ContainsFunc(names, func(name string) bool {
-		return strings.EqualFold(name, SystemBackupName) || strings.EqualFold(name, restic.RepositoryFolder)
+		return reservedBackupName(name)
 	}) {
 		return errors.New("this cloud folder holds this box's backups")
 	}

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/rclone"
-	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/restic"
 )
 
 // Scheduled folder sync: the tasks file, and everything a task is refused for.
@@ -422,7 +421,7 @@ func checkSyncTaskListing(task SyncTask, others []SyncTask, list bool) error {
 		for _, folder := range []string{remote, remote + "-archive"} {
 			first, _, _ := strings.Cut(folder, "/")
 			// Dropbox and OneDrive do not tell "Immich" from "immich"
-			if strings.EqualFold(first, restic.RepositoryFolder) || strings.EqualFold(first, SystemBackupName) ||
+			if reservedBackupName(first) ||
 				slices.ContainsFunc(syncAppNames(), func(app string) bool { return strings.EqualFold(app, first) }) {
 				return SyncRefusal(fmt.Sprintf("%q belongs to the backups: pick another folder", first))
 			}

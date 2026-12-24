@@ -1893,6 +1893,77 @@ paths:
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
+  /backup/files:
+    post:
+      summary: Back up the files and folders chosen on this box
+      description: |
+        Not an app, nor the box: the files and folders the owner chose
+        (`/backup/extra-paths`), filed at the destination under the name
+        `casaos-files`. Each path is checked again first, and the whole is
+        measured: over 1 GiB together, nothing is copied. Symbolic links are
+        never followed. Owner only.
+
+        Returns as soon as the copy has started; the outcome is written to the run
+        log under `casaos-files`.
+      operationId: backupFiles
+      tags:
+        - Backup methods
+      requestBody:
+        $ref: "#/components/requestBodies/RequestFilesBackup"
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+  /backup/extra-paths:
+    get:
+      summary: The files and folders chosen to back up, outside the apps
+      description: |-
+        One list for the box. Owner only.
+      operationId: backupExtraPaths
+      tags:
+        - Backup methods
+      responses:
+        "200":
+          $ref: "#/components/responses/BackupExtraPathsOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
+    put:
+      summary: Replace the files and folders chosen to back up
+      description: |-
+        Every path must be a full path on this box now, a file or a folder, and
+        neither a symbolic link nor under one. Refused: the kernel's own trees,
+        `/run` and `/tmp`, all of `/DATA`, the box's data folder and its own
+        files, the containers' storage, the password hashes, and any folder that
+        holds one of them. A path inside another chosen one is refused, and all
+        of them together must stay under 1 GiB. Owner only.
+      operationId: setBackupExtraPaths
+      tags:
+        - Backup methods
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BackupExtraPaths"
+      responses:
+        "200":
+          $ref: "#/components/responses/BackupExtraPathsOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
   /backup/rebuild/check:
     get:
       summary: What a rebuild from a destination would do
@@ -4340,6 +4411,14 @@ components:
           schema:
             $ref: "#/components/schemas/SystemBackupRequest"
 
+    RequestFilesBackup:
+      description: Where to put a backup of the chosen files
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/FilesBackupRequest"
+
     RequestRestore:
       description: Which backup to put back, and of which app
       required: true
@@ -5107,6 +5186,17 @@ components:
               - properties:
                   data:
                     $ref: "#/components/schemas/BackupExclusions"
+
+    BackupExtraPathsOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    $ref: "#/components/schemas/BackupExtraPaths"
 
     BackupStopWithOK:
       description: OK
@@ -6757,6 +6847,17 @@ components:
             type: string
           example: ["/mnt/nas"]
 
+    BackupExtraPaths:
+      type: object
+      required: [paths]
+      properties:
+        paths:
+          type: array
+          description: Full paths of files and folders on the box.
+          items:
+            type: string
+          example: ["/etc/fstab", "/etc/systemd/system"]
+
     BackupStopWith:
       type: object
       required: [links]
@@ -7043,6 +7144,14 @@ components:
           description: Its runs, newest first, as the run log names them.
           items:
             type: string
+
+    FilesBackupRequest:
+      required:
+        - destination
+      properties:
+        destination:
+          type: string
+          example: "offsite"
 
     SystemBackupRequest:
       required:

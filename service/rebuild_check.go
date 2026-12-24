@@ -305,7 +305,8 @@ func CheckRebuild(ctx context.Context, source rebuildSource, destination string,
 
 	var apps []BackupHeldApp
 	for _, entry := range held {
-		if entry.App != SystemBackupName && entry.App != restic.RepositoryFolder {
+		// the box, its chosen files, the repository: none is an app to install
+		if !reservedBackupName(entry.App) {
 			apps = append(apps, entry)
 		}
 	}
@@ -427,7 +428,7 @@ func ValidateRebuild(ctx context.Context, lister backupLister, request RebuildRe
 	seen := map[string]bool{}
 	for _, app := range request.Apps {
 		switch {
-		case app.Name == SystemBackupName || app.Name == restic.RepositoryFolder || seen[app.Name]:
+		case reservedBackupName(app.Name) || seen[app.Name]:
 			return fmt.Errorf("`%s` is not an app to restore", app.Name)
 		case !slices.Contains(stamps[app.Name], app.Stamp):
 			return fmt.Errorf("the destination holds no backup of `%s` as of `%s`", app.Name, app.Stamp)

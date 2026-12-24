@@ -77,6 +77,10 @@ func RunBackup(ctx context.Context, app *ComposeApp, docker backupDocker, copier
 	if opts.Stamp == "" {
 		return BackupManifest{}, errors.New("a backup needs a name to file it under")
 	}
+	// its backups would be filed with the box's, or the chosen files', and read back as theirs
+	if reservedBackupName(app.Name) {
+		return BackupManifest{}, fmt.Errorf("`%s` is a name the backups keep for themselves: an app of that name is not backed up", app.Name)
+	}
 
 	release, err := claimStamp(app.Name, opts.Destination, opts.Stamp)
 	if err != nil {
