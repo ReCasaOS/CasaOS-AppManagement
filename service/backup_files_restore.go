@@ -87,10 +87,22 @@ type FilesRestoreOptions struct {
 	Paths []string
 	// Aside is the folder from NewFilesAsideFolder; "" puts the paths back in place
 	Aside string
+	// Held says the caller holds the restore lock (HoldFilesRestore) and releases it after
+	Held bool
 }
 
 // filesRestoreMu makes restores of the chosen files run one after the other.
 var filesRestoreMu sync.Mutex
+
+// HoldFilesRestore takes the restore lock for a restore about to start, before its aside folder
+// is made, so the folder cannot be emptied before the restore writes there; or says one runs.
+func HoldFilesRestore() (release func(), err error) {
+	if !filesRestoreMu.TryLock() {
+		return nil, ErrFilesRestoreRunning
+	}
+
+	return filesRestoreMu.Unlock, nil
+}
 
 // RestoreFiles puts some paths of a backup of the chosen files back, aside or in place.
 func RestoreFiles(ctx context.Context, restorer BackupPartialRestorer, opts FilesRestoreOptions) (RestoreReport, error) {
@@ -107,8 +119,10 @@ func RestoreFiles(ctx context.Context, restorer BackupPartialRestorer, opts File
 		return report, err
 	}
 
-	filesRestoreMu.Lock()
-	defer filesRestoreMu.Unlock()
+	if !opts.Held {
+		filesRestoreMu.Lock()
+		defer filesRestoreMu.Unlock()
+	}
 	defer markInProgress(FilesBackupName, "restore")()
 
 	root := RootFor(FilesBackupName, opts.Stamp)
@@ -224,6 +238,10 @@ func restoreFiles(ctx context.Context, restorer BackupPartialRestorer, opts File
 			// the folders above it, under the aside folder; the engine makes the rest
 			if err := mkdirBelow(opts.Aside, path.Dir(hostPath)); err != nil {
 				return fmt.Errorf("restoring %s: %w", rel, err)
+			}
+			// nor onto a link an earlier path of the same copy brought back
+			if info, err := os.Lstat(hostPath); err == nil && info.Mode()&iofs.ModeSymlink != 0 {
+				return fmt.Errorf("restoring %s: %w: %s is a link", rel, ErrBackupPathOutside, hostPath)
 			}
 			// nothing is there to keep the modes of, and the aside folder is root's alone
 			copyCtx = restic.KeepingModes(copyCtx)

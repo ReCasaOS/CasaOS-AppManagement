@@ -57,6 +57,9 @@ func TestTheChosenFilesAreTheOwnersOnly(t *testing.T) {
 		"browse in capitals": func(a *AppManagement, c echo.Context) error {
 			return a.BrowseBackup(c, "nas", "CASAOS-FILES", "s", codegen.BrowseBackupParams{})
 		},
+		"browse with spaces": func(a *AppManagement, c echo.Context) error {
+			return a.BrowseBackup(c, "nas", " casaos-files ", "s", codegen.BrowseBackupParams{})
+		},
 		"delete in capitals": func(a *AppManagement, c echo.Context) error {
 			return a.DeleteBackupRun(c, "nas", "Casaos-Files", "s")
 		},

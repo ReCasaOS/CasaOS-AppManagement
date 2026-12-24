@@ -767,11 +767,18 @@ func restoreFilesInBackground(ctx echo.Context, request codegen.RestoreRequest, 
 		}
 	}
 
-	filesOpts := service.FilesRestoreOptions{Destination: opts.Destination, Stamp: opts.Stamp, Paths: opts.Paths}
+	// held from before the aside folder is made until the restore ends: emptying it meanwhile is a 409
+	release, err := service.HoldFilesRestore()
+	if err != nil {
+		message := err.Error()
+		return ctx.JSON(http.StatusConflict, codegen.ResponseConflict{Message: &message})
+	}
+	filesOpts := service.FilesRestoreOptions{Destination: opts.Destination, Stamp: opts.Stamp, Paths: opts.Paths, Held: true}
 	where := "in place"
 	if !inPlace {
 		aside, err := service.NewFilesAsideFolder(opts.Stamp)
 		if err != nil {
+			release()
 			return backupError(ctx, err)
 		}
 		filesOpts.Aside, where = aside, "aside in "+aside
@@ -779,6 +786,7 @@ func restoreFilesInBackground(ctx echo.Context, request codegen.RestoreRequest, 
 
 	backgroundCtx := common.WithProperties(context.Background(), PropertiesFromQueryParams(ctx))
 	go func() {
+		defer release()
 		report, err := service.FilesRestoreOnDemand(backgroundCtx, restic.NewRouter(), filesOpts)
 		if err != nil {
 			logger.Error("restore of the chosen files failed", zap.Error(err), zap.String("destination", opts.Destination), zap.String("stamp", opts.Stamp))

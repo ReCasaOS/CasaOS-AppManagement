@@ -26,10 +26,15 @@ type takenBack struct {
 type filesDestination struct {
 	*fakeRestorer
 	taken []takenBack
+	// what the engine writes, when a test needs it written
+	write func(hostPath string)
 }
 
 func (d *filesDestination) CopyBack(ctx context.Context, _, remotePath, sub, hostPath string) error {
 	d.taken = append(d.taken, takenBack{remotePath, sub, hostPath, restic.ModesKept(ctx)})
+	if d.write != nil {
+		d.write(hostPath)
+	}
 
 	return nil
 }
@@ -311,6 +316,44 @@ func TestInPlaceAFolderGoesBackOnlyWhereThereIsNone(t *testing.T) {
 	_, err = restoreFilesFrom(d, "", "binds/2")
 	require.NoError(t, err)
 	assert.Equal(t, base+"/srv/units", d.taken[0].host)
+}
+
+// Two paths of one copy, one inside the other: what the first brought back is not written through.
+func TestAnOverlappingPathIsNotPutAsideThroughALinkTheFirstBroughtBack(t *testing.T) {
+	base := filesBox(t)
+	d := filesBackupHeld(t, base, nil)
+	d.write = func(hostPath string) {
+		if strings.HasSuffix(hostPath, "/srv/units") {
+			require.NoError(t, os.MkdirAll(hostPath, 0o700))
+			require.NoError(t, os.Symlink(base+"/etc", hostPath+"/sub"))
+		}
+	}
+	aside, err := NewFilesAsideFolder(restoreStamp)
+	require.NoError(t, err)
+
+	_, err = restoreFilesFrom(d, aside, "binds/2", "binds/2/sub")
+	assert.ErrorIs(t, err, ErrBackupPathOutside)
+	require.Len(t, d.taken, 1, "the second path is not copied onto the link")
+}
+
+// A restore held from before its aside folder is made: emptying meanwhile is refused, and the
+// restore runs under the hold without taking the lock again.
+func TestARestoreHeldBeforeItsFolderIsMadeKeepsIt(t *testing.T) {
+	base := filesBox(t)
+	release, err := HoldFilesRestore()
+	require.NoError(t, err)
+	_, err = HoldFilesRestore()
+	assert.ErrorIs(t, err, ErrFilesRestoreRunning)
+	aside, err := NewFilesAsideFolder(restoreStamp)
+	require.NoError(t, err)
+	assert.ErrorIs(t, EmptyFilesAside(), ErrFilesRestoreRunning)
+
+	d := filesBackupHeld(t, base, nil)
+	_, err = RestoreFiles(context.Background(), d, FilesRestoreOptions{Destination: "offsite", Stamp: restoreStamp, Paths: []string{"binds/1/fstab"}, Aside: aside, Held: true})
+	require.NoError(t, err)
+	assert.Len(t, d.taken, 1)
+	release()
+	require.NoError(t, EmptyFilesAside())
 }
 
 // What was put aside is not deleted under a restore that writes there.
