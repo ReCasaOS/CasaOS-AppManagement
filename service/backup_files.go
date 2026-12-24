@@ -126,31 +126,18 @@ func cleanFilesPath(p string) (string, error) {
 // what is not a file or a folder. A path that is not there is iofs.ErrNotExist.
 func checkFilesPath(p string) error {
 	refuse := func(why string) error { return fmt.Errorf("%w: %s %s", ErrInvalidFilesPath, p, why) }
-	roots := filesRefusedRoots()
-	for _, root := range roots {
-		if within(p, root) || within(root, p) {
-			return refuse("is or holds a part of the system that is never backed up here: " + root)
-		}
+	if root := refusedRoot(p); root != "" {
+		return refuse("is or holds a part of the system that is never backed up here: " + root)
 	}
-
-	// every part, from the top: a link anywhere on the way is refused, before p itself is looked at
-	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
-	for i := range parts {
-		q := "/" + strings.Join(parts[:i+1], "/")
-		info, err := filesLstat(q)
-		if err != nil {
-			if errors.Is(err, iofs.ErrNotExist) {
-				return fmt.Errorf("%w: %s is not on this box", iofs.ErrNotExist, p)
-			}
-
-			return refuse("cannot be read: " + err.Error())
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return refuse("is or lies under a symbolic link, " + q + ": choose the folder it leads to")
-		}
-		if i == len(parts)-1 && !info.Mode().IsRegular() && !info.IsDir() {
-			return refuse("is not a file or a folder")
-		}
+	info, err := linkFree(p)
+	if err != nil {
+		return err
+	}
+	if info == nil {
+		return fmt.Errorf("%w: %s is not on this box", iofs.ErrNotExist, p)
+	}
+	if !info.Mode().IsRegular() && !info.IsDir() {
+		return refuse("is not a file or a folder")
 	}
 
 	// the same answer twice: what the system resolves p to is p
@@ -160,6 +147,45 @@ func checkFilesPath(p string) error {
 	}
 
 	return nil
+}
+
+// refusedRoot is the refused path p is, lies under or holds, "" when none.
+func refusedRoot(p string) string {
+	for _, root := range filesRefusedRoots() {
+		if within(p, root) || within(root, p) {
+			return root
+		}
+	}
+
+	return ""
+}
+
+// linkFree reads every part of p from the top and refuses a symbolic link anywhere on the way,
+// p itself included, or a part that cannot be read. It returns what p is, or nil when p alone is
+// not there (its folder is): a missing folder on the way is refused too.
+func linkFree(p string) (iofs.FileInfo, error) {
+	refuse := func(why string) error { return fmt.Errorf("%w: %s %s", ErrInvalidFilesPath, p, why) }
+	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	var info iofs.FileInfo
+	for i := range parts {
+		q := "/" + strings.Join(parts[:i+1], "/")
+		var err error
+		info, err = filesLstat(q)
+		if errors.Is(err, iofs.ErrNotExist) && i == len(parts)-1 {
+			return nil, nil
+		}
+		if errors.Is(err, iofs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %s is not on this box", iofs.ErrNotExist, p)
+		}
+		if err != nil {
+			return nil, refuse("cannot be read: " + err.Error())
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, refuse("is or lies under a symbolic link, " + q + ": choose the folder it leads to")
+		}
+	}
+
+	return info, nil
 }
 
 // FilesBackupPaths reads the list; a missing file is an empty one, one that cannot be read is an

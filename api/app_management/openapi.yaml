@@ -1920,6 +1920,25 @@ paths:
         "500":
           $ref: "#/components/responses/ResponseInternalServerError"
 
+  /backup/files/restored:
+    delete:
+      summary: Delete what restores of the chosen files put aside
+      description: |-
+        Empties the folder, readable by root only, a restore of `casaos-files`
+        puts paths aside in. Owner only.
+      operationId: emptyBackupFilesRestored
+      tags:
+        - Backup methods
+      responses:
+        "200":
+          $ref: "#/components/responses/ResponseOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "409":
+          $ref: "#/components/responses/ResponseConflict"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+
   /backup/extra-paths:
     get:
       summary: The files and folders chosen to back up, outside the apps
@@ -7183,6 +7202,11 @@ components:
         modified:
           type: string
           format: date-time
+        target:
+          type: string
+          description: |-
+            For a backup of `casaos-files`: the path on the box a copy at this level
+            was taken from.
 
     RebuildRequest:
       required:
@@ -7254,6 +7278,17 @@ components:
           items:
             type: string
           example: ["volumes/data/docs/report.odt"]
+        into:
+          type: string
+          enum: [aside, in_place]
+          description: |
+            For `casaos-files` only, whose restore always names its paths. `aside`, the
+            default, copies them under a new folder of
+            `/var/lib/casaos/restored`, readable by root only, at their original
+            path inside it: nothing on the box is written over. `in_place` copies
+            them back to where they were, over what is there and deleting nothing
+            around it, and only onto a path the box's list holds now; a folder that
+            holds a symbolic link now is not written in place. Owner only.
 
     BackupRequest:
       required:

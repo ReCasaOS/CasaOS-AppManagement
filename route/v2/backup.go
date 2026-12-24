@@ -679,11 +679,10 @@ func (a *AppManagement) RestoreBackup(ctx echo.Context) error {
 	}
 	// the chosen files are not an app, and come back path by path only
 	if opts.App == service.FilesBackupName {
-		if !isOwner(ctx) {
-			return forbidden(ctx)
-		}
-
-		return backupBadRequest(ctx, service.ErrRestoreFilesWhole)
+		return restoreFilesInBackground(ctx, request, opts)
+	}
+	if request.Into != nil {
+		return backupBadRequest(ctx, errors.New("only the chosen files are put back aside or in place"))
 	}
 	// said now rather than from the background, where only the run log would hear it
 	if len(opts.Paths) > 0 {
@@ -743,6 +742,78 @@ func (a *AppManagement) RestoreBackup(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, codegen.BaseResponse{
 		Message: utils.Ptr(fmt.Sprintf("restoring `%s` from `%s` as of `%s`", opts.App, opts.Destination, opts.Stamp)),
 	})
+}
+
+// restoreFilesInBackground puts paths of a backup of the chosen files back, aside unless the
+// request says in place. Owner only. The aside folder is made before the answer, which names it.
+func restoreFilesInBackground(ctx echo.Context, request codegen.RestoreRequest, opts service.RestoreOptions) error {
+	if !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+	if len(opts.Paths) == 0 {
+		return backupBadRequest(ctx, service.ErrRestoreFilesWhole)
+	}
+	if err := service.CheckRestorePaths(opts.Paths); err != nil {
+		return backupBadRequest(ctx, err)
+	}
+	inPlace := false
+	if request.Into != nil {
+		switch *request.Into {
+		case codegen.Aside:
+		case codegen.InPlace:
+			inPlace = true
+		default:
+			return backupBadRequest(ctx, errors.New("into is aside or in_place"))
+		}
+	}
+
+	// held from before the aside folder is made until the restore ends: emptying it meanwhile is a 409
+	release, err := service.HoldFilesRestore()
+	if err != nil {
+		message := err.Error()
+		return ctx.JSON(http.StatusConflict, codegen.ResponseConflict{Message: &message})
+	}
+	filesOpts := service.FilesRestoreOptions{Destination: opts.Destination, Stamp: opts.Stamp, Paths: opts.Paths, Held: true}
+	where := "in place"
+	if !inPlace {
+		aside, err := service.NewFilesAsideFolder(opts.Stamp)
+		if err != nil {
+			release()
+			return backupError(ctx, err)
+		}
+		filesOpts.Aside, where = aside, "aside in "+aside
+	}
+
+	backgroundCtx := common.WithProperties(context.Background(), PropertiesFromQueryParams(ctx))
+	go func() {
+		defer release()
+		report, err := service.FilesRestoreOnDemand(backgroundCtx, restic.NewRouter(), filesOpts)
+		if err != nil {
+			logger.Error("restore of the chosen files failed", zap.Error(err), zap.String("destination", opts.Destination), zap.String("stamp", opts.Stamp))
+			return
+		}
+		logger.Info("restore of the chosen files finished", zap.Int("restored", len(report.Restored)), zap.Int("missing", len(report.Missing)))
+	}()
+
+	return ctx.JSON(http.StatusOK, codegen.BaseResponse{
+		Message: utils.Ptr(fmt.Sprintf("putting %d path(s) of `%s` back %s", len(opts.Paths), opts.Stamp, where)),
+	})
+}
+
+// EmptyBackupFilesRestored deletes what restores of the chosen files put aside. Owner only.
+func (a *AppManagement) EmptyBackupFilesRestored(ctx echo.Context) error {
+	if !isOwner(ctx) {
+		return forbidden(ctx)
+	}
+	if err := service.EmptyFilesAside(); err != nil {
+		if errors.Is(err, service.ErrFilesRestoreRunning) {
+			message := err.Error()
+			return ctx.JSON(http.StatusConflict, codegen.ResponseConflict{Message: &message})
+		}
+		return backupError(ctx, err)
+	}
+
+	return ctx.JSON(http.StatusOK, codegen.ResponseOK{Message: utils.Ptr("OK")})
 }
 
 func backupBadRequest(ctx echo.Context, err error) error {
@@ -894,12 +965,23 @@ func (a *AppManagement) BrowseBackup(ctx echo.Context, name codegen.BackupDestin
 		return backupError(ctx, err)
 	}
 
+	// the chosen files say where each copy came from: binds/1 alone says nothing
+	var targets map[string]string
+	if string(app) == service.FilesBackupName {
+		if targets, err = service.BackupTargets(ctx.Request().Context(), backupBrowser(), string(name), string(app), string(stamp)); err != nil {
+			return backupError(ctx, err)
+		}
+	}
+
 	out := make([]codegen.BackupFile, 0, len(files))
 	for _, file := range files {
 		item := codegen.BackupFile{Name: file.Name, Directory: file.Directory, Size: file.Size}
 		if !file.Modified.IsZero() {
 			modified := file.Modified
 			item.Modified = &modified
+		}
+		if target, ok := targets[strings.TrimPrefix(path.Join(rel, file.Name), "/")]; ok {
+			item.Target = &target
 		}
 		out = append(out, item)
 	}
