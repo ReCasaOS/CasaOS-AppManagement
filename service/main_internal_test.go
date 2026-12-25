@@ -16,6 +16,7 @@ func TestMain(m *testing.M) {
 	}
 	moduleKeptDir = filepath.Join(dir, "modules-kept")
 	vmHandoffDir = filepath.Join(dir, "virt-definitions-restored")
+	widgetHistoryRestoreEpoch = filepath.Join(dir, "stats", "widget-history-restore-epoch")
 	// no link of the host's is followed, and nothing waits for an app to be ready
 	BackupStopWithPath = filepath.Join(dir, "stop-with.json")
 	linkedPatience, linkedSettle, linkedPoll = 50*time.Millisecond, 0, time.Millisecond
