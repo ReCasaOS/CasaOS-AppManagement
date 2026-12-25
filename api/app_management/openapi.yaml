@@ -16,6 +16,10 @@ tags:
     description: |-
       methods for common usage
 
+  - name: Swarm methods
+    description: |-
+      the services of the Swarm cluster, on a box whose Docker engine manages one
+
   - name: AppStore methods
     description: |-
       methods for accessing local app store
@@ -3706,6 +3710,193 @@ paths:
         "403":
           $ref: "#/components/responses/ResponseForbidden"
 
+  /swarm/services:
+    get:
+      summary: The services of the Swarm cluster, with their tasks
+      description: |-
+        Owner only. Answers only on a box whose Docker engine is a manager of a cluster:
+        otherwise 409 (503 when Docker does not answer) with `data.reason`: `podman`,
+        `no_cluster`, `not_manager` or `docker_missing`.
+      operationId: getSwarmServices
+      tags:
+        - Swarm methods
+      responses:
+        "200":
+          $ref: "#/components/responses/SwarmOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "409":
+          $ref: "#/components/responses/SwarmRefused"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+        "503":
+          $ref: "#/components/responses/SwarmRefused"
+    post:
+      summary: Create a service of the cluster from a form
+      description: |-
+        Owner only. `name`, `image`, `mode` (`replicated`, the default, or `global`),
+        `replicas` (replicated only, default 1), `ports`, `boxes` (box ids it may run on,
+        none = any box) and `env`.
+      operationId: createSwarmService
+      tags:
+        - Swarm methods
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SwarmServiceForm"
+      responses:
+        "200":
+          $ref: "#/components/responses/SwarmOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "409":
+          $ref: "#/components/responses/SwarmRefused"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+        "503":
+          $ref: "#/components/responses/SwarmRefused"
+
+  /swarm/services/{id}:
+    put:
+      summary: Rolling update of a service of the cluster
+      description: |-
+        Owner only. Any of `image`, `env` (replaces all of it), `ports` (replaces all of
+        them) and `replicas` (a scale; replicated services only).
+      operationId: updateSwarmService
+      tags:
+        - Swarm methods
+      parameters:
+        - $ref: "#/components/parameters/SwarmServiceID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SwarmServiceChange"
+      responses:
+        "200":
+          $ref: "#/components/responses/SwarmOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/SwarmRefused"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+        "503":
+          $ref: "#/components/responses/SwarmRefused"
+    delete:
+      summary: Remove a service of the cluster
+      description: Owner only.
+      operationId: removeSwarmService
+      tags:
+        - Swarm methods
+      parameters:
+        - $ref: "#/components/parameters/SwarmServiceID"
+      responses:
+        "200":
+          $ref: "#/components/responses/SwarmOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/SwarmRefused"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+        "503":
+          $ref: "#/components/responses/SwarmRefused"
+
+  /swarm/services/{id}/rollback:
+    post:
+      summary: Put a service of the cluster back to its spec before the last update
+      description: Owner only. 409 with `data.reason` `no_previous_spec` when it has none.
+      operationId: rollbackSwarmService
+      tags:
+        - Swarm methods
+      parameters:
+        - $ref: "#/components/parameters/SwarmServiceID"
+      responses:
+        "200":
+          $ref: "#/components/responses/SwarmOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/SwarmRefused"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+        "503":
+          $ref: "#/components/responses/SwarmRefused"
+
+  /swarm/stacks:
+    post:
+      summary: Deploy a pasted stack file on the cluster
+      description: |-
+        Owner only. `name` and `file` (the stack file's text), read as `docker stack deploy`
+        reads it. A stack of that name is updated. Keys Swarm would drop and keys that
+        would read files of this box are refused (400, `data.refused`); keys it drops
+        without changing what runs are answered in `data.ignored`.
+      operationId: deploySwarmStack
+      tags:
+        - Swarm methods
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SwarmStackDeploy"
+      responses:
+        "200":
+          $ref: "#/components/responses/SwarmOK"
+        "400":
+          $ref: "#/components/responses/SwarmRefused"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "409":
+          $ref: "#/components/responses/SwarmRefused"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+        "503":
+          $ref: "#/components/responses/SwarmRefused"
+
+  /swarm/stacks/{name}:
+    delete:
+      summary: Remove a stack of the cluster
+      description: |-
+        Owner only. Its services, networks, secrets and configs: what carries the label
+        `com.docker.stack.namespace` = the name.
+      operationId: removeSwarmStack
+      tags:
+        - Swarm methods
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/SwarmOK"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/SwarmRefused"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+        "503":
+          $ref: "#/components/responses/SwarmRefused"
+
   /before-update/{app}:
     get:
       summary: The copy of an app taken before its last update, and room for the next one
@@ -3937,6 +4128,14 @@ components:
       name: Authorization
 
   parameters:
+    SwarmServiceID:
+      name: id
+      in: path
+      required: true
+      description: The service's id (or its name).
+      schema:
+        type: string
+
     VisibilityApp:
       name: app
       in: path
@@ -4682,6 +4881,28 @@ components:
           example:
             message: "Bad Request"
     
+    SwarmOK:
+      description: OK
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    type: object
+
+    SwarmRefused:
+      description: Refused, with `data.reason` (or `data.refused` for a stack file)
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/BaseResponse"
+              - properties:
+                  data:
+                    type: object
+
     ResponseConflict:
       description: Conflict
       content:
@@ -5802,6 +6023,89 @@ components:
     ContainerEngineKind:
       type: string
       enum: [docker, podman]
+
+    SwarmPort:
+      type: object
+      additionalProperties: false
+      required: [target]
+      properties:
+        published:
+          type: integer
+          minimum: 0
+          maximum: 65535
+          description: 0 or absent, Docker chooses one.
+        target:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        protocol:
+          type: string
+          enum: [tcp, udp]
+        mode:
+          type: string
+          enum: [ingress, host]
+
+    SwarmEnv:
+      type: object
+      description: Variable names to values.
+      additionalProperties:
+        type: string
+
+    SwarmServiceForm:
+      type: object
+      additionalProperties: false
+      required: [name, image]
+      properties:
+        name:
+          type: string
+        image:
+          type: string
+        mode:
+          type: string
+          enum: [replicated, global]
+        replicas:
+          type: integer
+          minimum: 0
+          description: Replicated services only; 1 when absent.
+        ports:
+          type: array
+          items:
+            $ref: "#/components/schemas/SwarmPort"
+        boxes:
+          type: array
+          description: Box ids (or the node id of a node that is no box) it may run on; none = any.
+          items:
+            type: string
+        env:
+          $ref: "#/components/schemas/SwarmEnv"
+
+    SwarmServiceChange:
+      type: object
+      additionalProperties: false
+      description: What is given changes; env and ports replace all of theirs.
+      properties:
+        image:
+          type: string
+        env:
+          $ref: "#/components/schemas/SwarmEnv"
+        ports:
+          type: array
+          items:
+            $ref: "#/components/schemas/SwarmPort"
+        replicas:
+          type: integer
+          minimum: 0
+
+    SwarmStackDeploy:
+      type: object
+      additionalProperties: false
+      required: [name, file]
+      properties:
+        name:
+          type: string
+        file:
+          type: string
+          description: The stack file's text.
 
     ContainerEngine:
       type: object

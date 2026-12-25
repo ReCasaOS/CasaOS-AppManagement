@@ -137,6 +137,7 @@ func TestLeftoverVolumesAreWhatNoContainerHoldsAndNoAppOwns(t *testing.T) {
 		"a container holds it":              {aVolume("scratch", 1, nil), false},
 		"a count the daemon did not give":   {aVolume("scratch", -1, nil), false},
 		"no usage data at all":              {&volume.Volume{Name: "scratch"}, false},
+		"of a stack of the cluster":         {aVolume("blog_db", 0, map[string]string{"com.docker.stack.namespace": "blog"}), false},
 		"nothing":                           {nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {

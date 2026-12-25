@@ -277,6 +277,10 @@ func (ds *dockerService) GetContainerAppList(name, image, state *string) (*[]mod
 	casaOSApps := []model.MyAppList{}
 
 	for i, m := range containers {
+		// a task of a Swarm service is the cluster's, listed with its services, not an app of this box
+		if m.Labels["com.docker.swarm.service.id"] != "" {
+			continue
+		}
 
 		if name != nil && len(*name) > 0 {
 			if !lo.ContainsBy(m.Names, func(n string) bool { return strings.Contains(n, *name) }) {
