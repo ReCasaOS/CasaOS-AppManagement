@@ -130,22 +130,22 @@ type swarmTask struct {
 }
 
 type swarmService struct {
-	ID            string      `json:"id"`
-	Name          string      `json:"name"`
-	Stack         string      `json:"stack"`
-	Image         string      `json:"image"`
-	Mode          string      `json:"mode"`
-	Replicas      uint64      `json:"replicas"`
-	Running       uint64      `json:"running"`
-	Ports         []swarmPort `json:"ports"`
-	Boxes         []string    `json:"boxes"`
-	Constraints   []string    `json:"constraints"`
-	Env           []string    `json:"env"`
-	UpdateState   string      `json:"update_state"`
-	UpdateMessage string      `json:"update_message"`
-	CanRollback   bool        `json:"can_rollback"`
-	UpdatedAt     string      `json:"updated_at"`
-	Tasks         []swarmTask `json:"tasks"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Stack         string            `json:"stack"`
+	Image         string            `json:"image"`
+	Mode          string            `json:"mode"`
+	Replicas      uint64            `json:"replicas"`
+	Running       uint64            `json:"running"`
+	Ports         []swarmPort       `json:"ports"`
+	Boxes         []string          `json:"boxes"`
+	Constraints   []string          `json:"constraints"`
+	Env           map[string]string `json:"env"`
+	UpdateState   string            `json:"update_state"`
+	UpdateMessage string            `json:"update_message"`
+	CanRollback   bool              `json:"can_rollback"`
+	UpdatedAt     string            `json:"updated_at"`
+	Tasks         []swarmTask       `json:"tasks"`
 }
 
 // GetSwarmServices lists the services of the cluster with their tasks.
@@ -193,7 +193,7 @@ func (a *AppManagement) GetSwarmServices(ctx echo.Context) error {
 	for _, s := range services.Items {
 		out := swarmService{
 			ID: s.ID, Name: s.Spec.Name, Stack: s.Spec.Labels[stackNamespace],
-			Mode: "replicated", Ports: []swarmPort{}, Boxes: boxesOf(s.Spec, byNode), Constraints: []string{}, Env: []string{},
+			Mode: "replicated", Ports: []swarmPort{}, Boxes: boxesOf(s.Spec), Constraints: []string{}, Env: map[string]string{},
 			CanRollback: s.PreviousSpec != nil, UpdatedAt: s.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 			Tasks: byService[s.ID],
 		}
@@ -202,8 +202,9 @@ func (a *AppManagement) GetSwarmServices(ctx echo.Context) error {
 		}
 		if spec := s.Spec.TaskTemplate.ContainerSpec; spec != nil {
 			out.Image = spec.Image
-			if spec.Env != nil {
-				out.Env = spec.Env
+			for _, entry := range spec.Env {
+				k, v, _ := strings.Cut(entry, "=")
+				out.Env[k] = v
 			}
 		}
 		if p := s.Spec.TaskTemplate.Placement; p != nil && p.Constraints != nil {
@@ -242,7 +243,7 @@ func (a *AppManagement) GetSwarmServices(ctx echo.Context) error {
 }
 
 // boxesOf reads the boxes a service may run on: what a form recorded, else its `==` on a box id.
-func boxesOf(spec swarm.ServiceSpec, nodes map[string]swarm.Node) []string {
+func boxesOf(spec swarm.ServiceSpec) []string {
 	if recorded := spec.Labels[serviceBoxes]; recorded != "" {
 		return strings.Split(recorded, ",")
 	}
@@ -251,7 +252,10 @@ func boxesOf(spec swarm.ServiceSpec, nodes map[string]swarm.Node) []string {
 		return boxes
 	}
 	for _, c := range spec.TaskTemplate.Placement.Constraints {
-		if id, ok := strings.CutPrefix(strings.ReplaceAll(c, " ", ""), "node.labels."+nodeBoxID+"=="); ok {
+		c = strings.ReplaceAll(c, " ", "")
+		if id, ok := strings.CutPrefix(c, "node.labels."+nodeBoxID+"=="); ok {
+			boxes = append(boxes, id)
+		} else if id, ok := strings.CutPrefix(c, "node.id=="); ok {
 			boxes = append(boxes, id)
 		}
 	}
@@ -322,9 +326,10 @@ func envList(env map[string]string) ([]string, error) {
 	return out, nil
 }
 
-// placement writes the boxes a service may run on. Constraints are all true at once, and
-// can only say == or !=: one box is `==` its id; several are `!=` every other node.
-// shortcut: a box that joins the cluster later is allowed until the service is created again.
+// placement writes the boxes a service may run on. An entry is a box id, or the node id of a
+// node that has none (a master that is no box of its own fleet). Constraints are all true at
+// once, and can only say == or !=: one entry is `==`; several are `!=` every other node.
+// shortcut: with several, a box that joins the cluster later is allowed until the service is created again.
 func placement(ctx context.Context, cli *mobyclient.Client, boxes []string) (*swarm.Placement, error) {
 	if len(boxes) == 0 {
 		return nil, nil
@@ -333,23 +338,26 @@ func placement(ctx context.Context, cli *mobyclient.Client, boxes []string) (*sw
 	if err != nil {
 		return nil, err
 	}
-	known := map[string]bool{}
+	// what each entry names: a box label, or a node without one
+	byEntry := map[string]string{}
 	for _, node := range nodes.Items {
 		if id := node.Spec.Labels[nodeBoxID]; id != "" {
-			known[id] = true
+			byEntry[id] = "node.labels." + nodeBoxID + "==" + id
+		} else {
+			byEntry[node.ID] = "node.id==" + node.ID
 		}
 	}
 	for _, box := range boxes {
-		if !known[box] {
+		if byEntry[box] == "" {
 			return nil, errUnknownBox{box}
 		}
 	}
 	if len(boxes) == 1 {
-		return &swarm.Placement{Constraints: []string{"node.labels." + nodeBoxID + "==" + boxes[0]}}, nil
+		return &swarm.Placement{Constraints: []string{byEntry[boxes[0]]}}, nil
 	}
 	constraints := []string{}
 	for _, node := range nodes.Items {
-		if !slices.Contains(boxes, node.Spec.Labels[nodeBoxID]) {
+		if !slices.Contains(boxes, node.Spec.Labels[nodeBoxID]) && !slices.Contains(boxes, node.ID) {
 			constraints = append(constraints, "node.id!="+node.ID)
 		}
 	}

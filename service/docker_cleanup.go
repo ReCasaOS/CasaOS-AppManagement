@@ -517,6 +517,10 @@ func leftoverVolumes(usage dockertypes.DiskUsage, protection cleanupProtection, 
 		if holds.holdsVolume(volume) {
 			continue
 		}
+		// a stack of the Swarm cluster may place its task back on this box, onto this data
+		if volume.Labels["com.docker.stack.namespace"] != "" {
+			continue
+		}
 		app := volume.Labels["com.docker.compose.project"]
 		if _, owned := protection.Projects[app]; owned && app != "" {
 			continue

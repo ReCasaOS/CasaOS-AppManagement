@@ -40,6 +40,7 @@ type stackRefusal struct {
 var refusedKeys = map[string]string{
 	"container_name": "Swarm names the containers of a service itself",
 	"env_file":       "it would read a file of this box",
+	"tmpfs":          "Swarm drops it: use a volume of type tmpfs",
 }
 
 // ignoredKeys change nothing of what runs: they are dropped and named in the answer.
@@ -125,6 +126,11 @@ func composeLabel(labels any) string {
 // scanLoaded lists what the loaded file binds of the boxes' own disks.
 func scanLoaded(config *composetypes.Config) (refused []stackRefusal) {
 	for _, service := range config.Services {
+		for name, network := range service.Networks {
+			if network != nil && (network.Ipv4Address != "" || network.Ipv6Address != "") {
+				refused = append(refused, stackRefusal{Key: "networks." + name + ".ipv4_address", Service: service.Name, Why: "Swarm drops a fixed address: a task gets one of the network"})
+			}
+		}
 		for _, volume := range service.Volumes {
 			if volume.Type == "bind" {
 				refused = append(refused, stackRefusal{Key: "volumes", Service: service.Name, Why: volume.Source + ": a folder of a box; use a named volume"})

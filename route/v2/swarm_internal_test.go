@@ -311,8 +311,8 @@ func TestSwarmServicesListsTasksOnTheirBoxes(t *testing.T) {
 	assert.Equal(t, code, http.StatusOK)
 	data, _ := json.Marshal(answer["data"])
 	assert.Equal(t, string(data), `{"services":[`+
-		`{"boxes":[],"can_rollback":false,"constraints":[],"env":[],"id":"s2","image":"exporter:2","mode":"global","name":"agent","ports":[],"replicas":3,"running":3,"stack":"","tasks":[],"update_message":"","update_state":"","updated_at":"0001-01-01T00:00:00Z"},`+
-		`{"boxes":["box-a"],"can_rollback":true,"constraints":["node.labels.recasaos.box.id == box-a"],"env":["A=1"],"id":"s1","image":"nginx:1@sha256:abc","mode":"replicated","name":"web",`+
+		`{"boxes":[],"can_rollback":false,"constraints":[],"env":{},"id":"s2","image":"exporter:2","mode":"global","name":"agent","ports":[],"replicas":3,"running":3,"stack":"","tasks":[],"update_message":"","update_state":"","updated_at":"0001-01-01T00:00:00Z"},`+
+		`{"boxes":["box-a"],"can_rollback":true,"constraints":["node.labels.recasaos.box.id == box-a"],"env":{"A":"1"},"id":"s1","image":"nginx:1@sha256:abc","mode":"replicated","name":"web",`+
 		`"ports":[{"mode":"ingress","protocol":"tcp","published":8080,"target":80}],"replicas":2,"running":1,"stack":"site",`+
 		`"tasks":[{"box_id":"box-a","box_name":"Attic","desired_state":"running","error":"exit 1","id":"t1","image":"nginx:1@sha256:abc","message":"started","node_id":"n1","slot":1,"state":"failed","updated_at":"2026-12-25T10:00:00Z"}],`+
 		`"update_message":"rolled back","update_state":"rollback_completed","updated_at":"0001-01-01T00:00:00Z"}]}`)
@@ -330,6 +330,7 @@ func TestCreateSwarmServiceRefusesABadForm(t *testing.T) {
 		`{"name":"web","image":"nginx","ports":[{"target":80,"published":80},{"target":81,"published":80}]}`,
 		`{"name":"web","image":"nginx","env":{"1A":"x"}}`,
 		`{"name":"web","image":"nginx","boxes":["box-z"]}`,
+		`{"name":"web","image":"nginx","boxes":["n1"]}`, // a node id only names a node that is no box
 		`not json`,
 	} {
 		code, _ := callSwarm(t, true, swarmRoutes["create"], body)
@@ -365,6 +366,21 @@ func TestCreateSwarmServiceOnSeveralBoxesLeavesTheOthersOut(t *testing.T) {
 	assert.Assert(t, spec.Mode.Global != nil)
 	assert.DeepEqual(t, spec.TaskTemplate.Placement.Constraints, []string{"node.id!=n3"})
 	assert.Equal(t, spec.Labels[serviceBoxes], "box-a,box-b")
+}
+
+func TestCreateSwarmServiceOnANodeThatIsNoBox(t *testing.T) {
+	f := newFakeSwarm(t)
+	code, _ := callSwarm(t, true, swarmRoutes["create"], `{"name":"web3","image":"nginx","boxes":["n3"]}`)
+	assert.Equal(t, code, http.StatusOK)
+	var spec swarm.ServiceSpec
+	f.body(t, "POST /services/create", &spec)
+	assert.DeepEqual(t, spec.TaskTemplate.Placement.Constraints, []string{"node.id==n3"})
+	assert.DeepEqual(t, boxesOf(spec), []string{"n3"})
+
+	code, _ = callSwarm(t, true, swarmRoutes["create"], `{"name":"web4","image":"nginx","boxes":["n3","box-b"]}`)
+	assert.Equal(t, code, http.StatusOK)
+	f.body(t, "POST /services/create", &spec)
+	assert.DeepEqual(t, spec.TaskTemplate.Placement.Constraints, []string{"node.id!=n1"})
 }
 
 func TestUpdateSwarmServiceRollsTheSpecOver(t *testing.T) {
@@ -436,19 +452,21 @@ func deployBody(t *testing.T, name, file string) string {
 
 func TestDeploySwarmStackRefusesWhatSwarmWouldDropOrWhatReadsTheBox(t *testing.T) {
 	for file, want := range map[string]string{
-		"services:\n  a:\n    image: x\n    container_name: a\n":                                             "container_name",
-		"services:\n  a:\n    image: x\n    privileged: true\n":                                              "privileged",
-		"services:\n  a:\n    image: x\n    restart: \"no\"\n":                                               "restart",
-		"services:\n  a:\n    image: x\n    devices: [\"/dev/dri\"]\n":                                       "devices",
-		"services:\n  a:\n    image: x\n    network_mode: host\n":                                            "network_mode",
-		"services:\n  a:\n    build: .\n":                                                                    "build",
-		"services:\n  a:\n    image: x\n    env_file: /etc/shadow\n":                                         "env_file",
-		"services:\n  a:\n    image: x\n    volumes: [\"/:/host\"]\n":                                        "volumes",
-		"services:\n  a:\n    image: x\n    volumes: [\"./data:/data\"]\n":                                   "volumes",
-		"services:\n  a:\n    image: x\n    labels: {com.docker.compose.project: jellyfin}\n":                "labels",
-		"services:\n  a:\n    image: x\n    deploy:\n      labels: [\"com.docker.compose.service=a\"]\n":     "labels",
-		"services:\n  a:\n    image: x\nsecrets:\n  s:\n    file: /etc/shadow\n":                             "secrets.s.file",
-		"services:\n  a:\n    image: x\nvolumes:\n  v:\n    driver_opts: {type: none, o: bind, device: /}\n": "volumes.v.driver_opts",
+		"services:\n  a:\n    image: x\n    container_name: a\n":                                                       "container_name",
+		"services:\n  a:\n    image: x\n    privileged: true\n":                                                        "privileged",
+		"services:\n  a:\n    image: x\n    restart: \"no\"\n":                                                         "restart",
+		"services:\n  a:\n    image: x\n    devices: [\"/dev/dri\"]\n":                                                 "devices",
+		"services:\n  a:\n    image: x\n    network_mode: host\n":                                                      "network_mode",
+		"services:\n  a:\n    image: x\n    tmpfs: /run\n":                                                             "tmpfs",
+		"services:\n  a:\n    image: x\n    networks:\n      n:\n        ipv4_address: 10.0.0.9\nnetworks:\n  n: {}\n": "networks.n.ipv4_address",
+		"services:\n  a:\n    build: .\n":                                                                              "build",
+		"services:\n  a:\n    image: x\n    env_file: /etc/shadow\n":                                                   "env_file",
+		"services:\n  a:\n    image: x\n    volumes: [\"/:/host\"]\n":                                                  "volumes",
+		"services:\n  a:\n    image: x\n    volumes: [\"./data:/data\"]\n":                                             "volumes",
+		"services:\n  a:\n    image: x\n    labels: {com.docker.compose.project: jellyfin}\n":                          "labels",
+		"services:\n  a:\n    image: x\n    deploy:\n      labels: [\"com.docker.compose.service=a\"]\n":               "labels",
+		"services:\n  a:\n    image: x\nsecrets:\n  s:\n    file: /etc/shadow\n":                                       "secrets.s.file",
+		"services:\n  a:\n    image: x\nvolumes:\n  v:\n    driver_opts: {type: none, o: bind, device: /}\n":           "volumes.v.driver_opts",
 	} {
 		f := newFakeSwarm(t)
 		code, answer := callSwarm(t, true, swarmRoutes["deploy"], deployBody(t, "site", file))
