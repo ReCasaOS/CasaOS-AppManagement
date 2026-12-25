@@ -224,8 +224,11 @@ func TestSwarmServiceLogsAreASnapshotOfAllItsTasks(t *testing.T) {
 	code, answer = callLogs(t, &two)
 	assert.Equal(t, code, http.StatusOK)
 	logs = logsOf(t, answer)
-	assert.Equal(t, len(logs.Lines), 2)
-	assert.Equal(t, logs.Lines[1].Text, "third")
+	// the two last lines of the tasks, after the engine's, which tail never cuts
+	assert.Equal(t, len(logs.Lines), 3)
+	assert.Equal(t, logs.Lines[0].Stream, "error")
+	assert.Equal(t, logs.Lines[1].Text, "second")
+	assert.Equal(t, logs.Lines[2].Text, "third")
 
 	for _, bad := range []int{0, 1001} {
 		code, _ = callLogs(t, &bad)
