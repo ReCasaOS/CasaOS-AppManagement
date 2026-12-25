@@ -82,15 +82,6 @@ func scanStack(dict map[string]any) (refused []stackRefusal, ignored []stackRefu
 		if key := restrictedPort(service["ports"]); key != "" {
 			refused = append(refused, stackRefusal{Key: "ports", Service: name, Why: key + ": Swarm publishes a port on every address of every box"})
 		}
-		labels := []any{service["labels"]}
-		if deploy, ok := service["deploy"].(map[string]any); ok {
-			labels = append(labels, deploy["labels"])
-		}
-		for _, l := range labels {
-			if key := composeLabel(l); key != "" {
-				refused = append(refused, stackRefusal{Key: "labels", Service: name, Why: key + ": a label of the box's own apps"})
-			}
-		}
 	}
 	for _, section := range []string{"secrets", "configs"} {
 		objects, _ := dict[section].(map[string]any)
@@ -130,32 +121,18 @@ func restrictedPort(ports any) string {
 	return ""
 }
 
-// composeLabel is a com.docker.compose.* key among labels in either form, or "": the box's
-// app screens would take the container for one of its apps.
-func composeLabel(labels any) string {
-	var keys []string
-	switch l := labels.(type) {
-	case map[string]any:
-		for k := range l {
-			keys = append(keys, k)
-		}
-	case []any:
-		for _, item := range l {
-			keys = append(keys, strings.SplitN(fmt.Sprint(item), "=", 2)[0])
-		}
-	}
-	for _, k := range keys {
-		if strings.HasPrefix(k, "com.docker.compose.") {
-			return k
-		}
-	}
-
-	return ""
-}
-
-// scanLoaded lists what the loaded file binds of the boxes' own disks.
+// scanLoaded lists what the loaded file binds of the boxes' own disks, and what it would make
+// the box's app screens take for one of its apps.
 func scanLoaded(config *composetypes.Config) (refused []stackRefusal) {
 	for _, service := range config.Services {
+		// read once interpolated: "${L:-com.docker.compose.project=x}" is one too
+		for _, labels := range []composetypes.Labels{service.Labels, service.Deploy.Labels} {
+			for key := range labels {
+				if strings.HasPrefix(key, "com.docker.compose.") {
+					refused = append(refused, stackRefusal{Key: "labels", Service: service.Name, Why: key + ": a label of the box's own apps"})
+				}
+			}
+		}
 		for name, network := range service.Networks {
 			if network != nil && (network.Ipv4Address != "" || network.Ipv6Address != "") {
 				refused = append(refused, stackRefusal{Key: "networks." + name + ".ipv4_address", Service: service.Name, Why: "Swarm drops a fixed address: a task gets one of the network"})
@@ -206,19 +183,23 @@ func (a *AppManagement) DeploySwarmStack(ctx echo.Context) error {
 	if err != nil {
 		return badSwarmRequest(ctx, "the file is no YAML: %s", err)
 	}
-	refused, ignored := scanStack(dict)
+	// no environment: a ${VAR} of the file is not this service's own; each one read is named in the answer (empty, or its default)
+	unset := map[string]bool{}
+	lookup := interp.LookupValue(func(name string) (string, bool) { unset[name] = true; return "", false })
+	// scanned as the loader will read it: "${IP:-127.0.0.1}:8080:80" is bound to one address too
+	resolved, err := interp.Interpolate(dict, interp.Options{LookupValue: lookup})
+	if err != nil {
+		return badSwarmRequest(ctx, "%s", err)
+	}
+	refused, ignored := scanStack(resolved)
 	if len(refused) > 0 {
 		return stackRefused(ctx, refused)
 	}
-	// no environment: a ${VAR} of the file is not this service's own; each one read is named in the answer (empty, or its default)
-	unset := map[string]bool{}
 	config, err := loader.Load(composetypes.ConfigDetails{
 		WorkingDir:  "/nonexistent",
 		ConfigFiles: []composetypes.ConfigFile{{Filename: "stack.yml", Config: dict}},
 		Environment: map[string]string{},
-	}, func(o *loader.Options) {
-		o.Interpolate.LookupValue = interp.LookupValue(func(name string) (string, bool) { unset[name] = true; return "", false })
-	})
+	}, func(o *loader.Options) { o.Interpolate.LookupValue = lookup })
 	if err != nil {
 		return badSwarmRequest(ctx, "%s", err)
 	}

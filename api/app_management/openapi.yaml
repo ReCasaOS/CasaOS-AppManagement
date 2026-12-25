@@ -3745,7 +3745,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              $ref: "#/components/schemas/SwarmServiceForm"
       responses:
         "200":
           $ref: "#/components/responses/SwarmOK"
@@ -3776,7 +3776,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              $ref: "#/components/schemas/SwarmServiceChange"
       responses:
         "200":
           $ref: "#/components/responses/SwarmOK"
@@ -3853,7 +3853,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              $ref: "#/components/schemas/SwarmStackDeploy"
       responses:
         "200":
           $ref: "#/components/responses/SwarmOK"
@@ -6023,6 +6023,89 @@ components:
     ContainerEngineKind:
       type: string
       enum: [docker, podman]
+
+    SwarmPort:
+      type: object
+      additionalProperties: false
+      required: [target]
+      properties:
+        published:
+          type: integer
+          minimum: 0
+          maximum: 65535
+          description: 0 or absent, Docker chooses one.
+        target:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        protocol:
+          type: string
+          enum: [tcp, udp]
+        mode:
+          type: string
+          enum: [ingress, host]
+
+    SwarmEnv:
+      type: object
+      description: Variable names to values.
+      additionalProperties:
+        type: string
+
+    SwarmServiceForm:
+      type: object
+      additionalProperties: false
+      required: [name, image]
+      properties:
+        name:
+          type: string
+        image:
+          type: string
+        mode:
+          type: string
+          enum: [replicated, global]
+        replicas:
+          type: integer
+          minimum: 0
+          description: Replicated services only; 1 when absent.
+        ports:
+          type: array
+          items:
+            $ref: "#/components/schemas/SwarmPort"
+        boxes:
+          type: array
+          description: Box ids (or the node id of a node that is no box) it may run on; none = any.
+          items:
+            type: string
+        env:
+          $ref: "#/components/schemas/SwarmEnv"
+
+    SwarmServiceChange:
+      type: object
+      additionalProperties: false
+      description: What is given changes; env and ports replace all of theirs.
+      properties:
+        image:
+          type: string
+        env:
+          $ref: "#/components/schemas/SwarmEnv"
+        ports:
+          type: array
+          items:
+            $ref: "#/components/schemas/SwarmPort"
+        replicas:
+          type: integer
+          minimum: 0
+
+    SwarmStackDeploy:
+      type: object
+      additionalProperties: false
+      required: [name, file]
+      properties:
+        name:
+          type: string
+        file:
+          type: string
+          description: The stack file's text.
 
     ContainerEngine:
       type: object

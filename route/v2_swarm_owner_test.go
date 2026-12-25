@@ -28,6 +28,16 @@ func TestTheSwarmRoutesAreServedToTheOwnerOnly(t *testing.T) {
 		assert.Equal(t, got.Code, http.StatusForbidden, "%s %s: %s", c.method, c.path, bodyOf(got))
 	}
 
+	// a field the spec does not name is the validator's refusal, before any handler
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/swarm/services", `{"name":"web","image":"nginx","replica":2}`},
+		{http.MethodPut, "/swarm/services/web", `{"replica":2}`},
+		{http.MethodPost, "/swarm/stacks", `{"name":"blog","stack":"services: {}"}`},
+	} {
+		got := r.do(r.v2, c.method, "/v2/app_management"+c.path, r.admin, c.body)
+		assert.Equal(t, got.Code, http.StatusBadRequest, "%s %s: %s", c.method, c.path, bodyOf(got))
+	}
+
 	got := r.do(r.v2, http.MethodGet, "/v2/app_management/swarm/services", r.admin, "")
 	var answer struct {
 		Data struct {
