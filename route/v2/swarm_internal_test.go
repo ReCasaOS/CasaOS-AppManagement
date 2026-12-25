@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/codegen"
 	"github.com/labstack/echo/v4"
 	"github.com/moby/moby/api/types/swarm"
 	mobyclient "github.com/moby/moby/client"
@@ -32,6 +33,8 @@ type fakeSwarm struct {
 	ingress   map[string]string // the options of the ingress network
 	updateErr int               // the status an update answers, 0 = ok
 	createErr int               // the status a service creation answers, 0 = ok
+	logs      []byte            // what /services/{id}/logs answers, frames as the engine writes them
+	logHang   bool              // the logs answer their frames, then wait as a node that does not answer
 	busy      int               // how many times a network removal answers "in use"
 	calls     []string
 	bodies    map[string][]byte
@@ -106,6 +109,14 @@ func (f *fakeSwarm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusCreated, map[string]any{"ID": "new-service"})
 	case strings.HasPrefix(path, "/distribution/"):
 		refuse(http.StatusNotFound, "no such image in this test")
+	case strings.HasPrefix(path, "/services/") && strings.HasSuffix(path, "/logs"):
+		w.Header().Set("Content-Type", "application/vnd.docker.multiplexed-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(f.logs)
+		w.(http.Flusher).Flush()
+		if f.logHang {
+			<-r.Context().Done()
+		}
 	case strings.HasPrefix(path, "/services/") && strings.HasSuffix(path, "/update"):
 		if f.updateErr != 0 {
 			refuse(f.updateErr, "rpc error: code = Unknown desc = update out of sequence")
@@ -246,6 +257,10 @@ var swarmRoutes = map[string]swarmCall{
 	"remove":   func(a *AppManagement, c echo.Context) error { return a.RemoveSwarmService(c, "s1") },
 	"deploy":   func(a *AppManagement, c echo.Context) error { return a.DeploySwarmStack(c) },
 	"unstack":  func(a *AppManagement, c echo.Context) error { return a.RemoveSwarmStack(c, "site") },
+	"logs": func(a *AppManagement, c echo.Context) error {
+		return a.GetSwarmServiceLogs(c, "s1", codegen.GetSwarmServiceLogsParams{})
+	},
+	"rebalance": func(a *AppManagement, c echo.Context) error { return a.RebalanceSwarmService(c, "s1") },
 }
 
 func callSwarm(t *testing.T, owner bool, route swarmCall, body string) (int, map[string]any) {
@@ -325,11 +340,11 @@ func TestSwarmServicesListsTasksOnTheirBoxes(t *testing.T) {
 	assert.Equal(t, code, http.StatusOK)
 	data, _ := json.Marshal(answer["data"])
 	assert.Equal(t, string(data), `{"services":[`+
-		`{"boxes":[],"can_rollback":false,"constraints":[],"env":{},"id":"s2","image":"exporter:2","mode":"global","name":"agent","ports":[],"replicas":3,"running":3,"stack":"","tasks":[],"update_message":"","update_state":"","updated_at":"0001-01-01T00:00:00Z"},`+
-		`{"boxes":["box-a"],"can_rollback":true,"constraints":["node.labels.recasaos.box.id == box-a"],"env":{"A":"1"},"id":"s1","image":"nginx:1@sha256:abc","mode":"replicated","name":"web",`+
+		`{"boxes":[],"can_rollback":false,"constraints":[],"cpu_limit":0,"env":{},"health":null,"id":"s2","image":"exporter:2","memory_limit":0,"mode":"global","name":"agent","ports":[],"replicas":3,"running":3,"stack":"","tasks":[],"update_message":"","update_order":"stop-first","update_state":"","updated_at":"0001-01-01T00:00:00Z"},`+
+		`{"boxes":["box-a"],"can_rollback":true,"constraints":["node.labels.recasaos.box.id == box-a"],"cpu_limit":0,"env":{"A":"1"},"health":null,"id":"s1","image":"nginx:1@sha256:abc","memory_limit":0,"mode":"replicated","name":"web",`+
 		`"ports":[{"mode":"ingress","protocol":"tcp","published":8080,"target":80}],"replicas":2,"running":1,"stack":"site",`+
 		`"tasks":[{"box_id":"box-a","box_name":"Attic","desired_state":"running","error":"exit 1","id":"t1","image":"nginx:1@sha256:abc","message":"started","node_id":"n1","slot":1,"state":"failed","updated_at":"2026-12-25T10:00:00Z"}],`+
-		`"update_message":"rolled back","update_state":"rollback_completed","updated_at":"0001-01-01T00:00:00Z"}]}`)
+		`"update_message":"rolled back","update_order":"stop-first","update_state":"rollback_completed","updated_at":"0001-01-01T00:00:00Z"}]}`)
 }
 
 func TestCreateSwarmServiceRefusesABadForm(t *testing.T) {

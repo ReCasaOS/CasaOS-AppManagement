@@ -3837,6 +3837,68 @@ paths:
         "503":
           $ref: "#/components/responses/SwarmRefused"
 
+  /swarm/services/{id}/rebalance:
+    post:
+      summary: Restart the tasks of a service one by one, so Swarm places them again
+      description: Owner only. Adds one to the service's ForceUpdate; the tasks restart, one at a time.
+      operationId: rebalanceSwarmService
+      tags:
+        - Swarm methods
+      parameters:
+        - $ref: "#/components/parameters/SwarmServiceID"
+      responses:
+        "200":
+          $ref: "#/components/responses/SwarmOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/SwarmRefused"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+        "503":
+          $ref: "#/components/responses/SwarmRefused"
+
+  /swarm/services/{id}/logs:
+    get:
+      summary: The last lines of all the tasks of a service
+      description: >
+        Owner only. A snapshot, read through the manager, of stdout and stderr: `data.lines`
+        in time order, each with its box, task, time and stream. The read stops after a few
+        seconds or a few MiB: `data.complete` is false when the time ran out (a node that does
+        not answer), `data.truncated` true when the size did.
+      operationId: getSwarmServiceLogs
+      tags:
+        - Swarm methods
+      parameters:
+        - $ref: "#/components/parameters/SwarmServiceID"
+        - name: tail
+          in: query
+          description: How many lines, at most, in all.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+      responses:
+        "200":
+          $ref: "#/components/responses/SwarmOK"
+        "400":
+          $ref: "#/components/responses/ResponseBadRequest"
+        "403":
+          $ref: "#/components/responses/ResponseForbidden"
+        "404":
+          $ref: "#/components/responses/ResponseNotFound"
+        "409":
+          $ref: "#/components/responses/SwarmRefused"
+        "500":
+          $ref: "#/components/responses/ResponseInternalServerError"
+        "503":
+          $ref: "#/components/responses/SwarmRefused"
+
   /swarm/stacks:
     post:
       summary: Deploy a pasted stack file on the cluster
@@ -6078,6 +6140,55 @@ components:
             type: string
         env:
           $ref: "#/components/schemas/SwarmEnv"
+        health:
+          $ref: "#/components/schemas/SwarmHealth"
+        memory_limit:
+          $ref: "#/components/schemas/SwarmMemoryLimit"
+        cpu_limit:
+          $ref: "#/components/schemas/SwarmCPULimit"
+
+    SwarmHealth:
+      type: object
+      additionalProperties: false
+      description: >
+        A health check run in the container. `test` empty takes the check off: the image's own,
+        if it has one, applies again (the other fields must then be 0 or absent).
+      properties:
+        test:
+          type: string
+          description: A shell command (CMD-SHELL); exit 0 is healthy.
+        interval:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          description: Seconds between checks; 0 = Docker's default (30).
+        timeout:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          description: Seconds before a check counts as failed; 0 = Docker's default (30).
+        start_period:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          description: Seconds after the start when failures do not count; 0 = none.
+        retries:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Failures in a row before unhealthy; 0 = Docker's default (3).
+
+    SwarmMemoryLimit:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Bytes; 0 = no limit (on a change, takes the limit off). At least 6 MiB otherwise.
+
+    SwarmCPULimit:
+      type: number
+      minimum: 0
+      maximum: 1024
+      description: Cores, decimal (0.5 = half a core); 0 = no limit (on a change, takes it off). At least 0.01 otherwise.
 
     SwarmServiceChange:
       type: object
@@ -6095,6 +6206,18 @@ components:
         replicas:
           type: integer
           minimum: 0
+        update_order:
+          type: string
+          enum: [start-first, stop-first]
+          description: >
+            The order of an update and of a rollback. start-first is refused (409 `host_port`)
+            when the service publishes a port in host mode.
+        health:
+          $ref: "#/components/schemas/SwarmHealth"
+        memory_limit:
+          $ref: "#/components/schemas/SwarmMemoryLimit"
+        cpu_limit:
+          $ref: "#/components/schemas/SwarmCPULimit"
 
     SwarmStackDeploy:
       type: object

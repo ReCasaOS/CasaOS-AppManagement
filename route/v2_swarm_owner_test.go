@@ -21,6 +21,8 @@ func TestTheSwarmRoutesAreServedToTheOwnerOnly(t *testing.T) {
 		{http.MethodPut, "/swarm/services/web", `{"replicas":2}`},
 		{http.MethodDelete, "/swarm/services/web", ""},
 		{http.MethodPost, "/swarm/services/web/rollback", ""},
+		{http.MethodPost, "/swarm/services/web/rebalance", ""},
+		{http.MethodGet, "/swarm/services/web/logs?tail=10", ""},
 		{http.MethodPost, "/swarm/stacks", `{"name":"blog","file":"services: {}"}`},
 		{http.MethodDelete, "/swarm/stacks/blog", ""},
 	} {
@@ -32,6 +34,9 @@ func TestTheSwarmRoutesAreServedToTheOwnerOnly(t *testing.T) {
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodPost, "/swarm/services", `{"name":"web","image":"nginx","replica":2}`},
 		{http.MethodPut, "/swarm/services/web", `{"replica":2}`},
+		{http.MethodPut, "/swarm/services/web", `{"health":{"test":"true","every":5}}`},
+		{http.MethodPut, "/swarm/services/web", `{"update_order":"sideways"}`},
+		{http.MethodGet, "/swarm/services/web/logs?tail=5000", ""},
 		{http.MethodPost, "/swarm/stacks", `{"name":"blog","stack":"services: {}"}`},
 	} {
 		got := r.do(r.v2, c.method, "/v2/app_management"+c.path, r.admin, c.body)
