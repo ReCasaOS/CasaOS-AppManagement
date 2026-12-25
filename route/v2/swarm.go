@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/labstack/echo/v4"
+	dockercontainer "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/api/types/swarm"
 	mobyclient "github.com/moby/moby/client"
@@ -147,7 +150,162 @@ type swarmService struct {
 	UpdateMessage string            `json:"update_message"`
 	CanRollback   bool              `json:"can_rollback"`
 	UpdatedAt     string            `json:"updated_at"`
+	UpdateOrder   string            `json:"update_order"`
+	Health        *swarmHealth      `json:"health"`
+	MemoryLimit   int64             `json:"memory_limit"`
+	CPULimit      float64           `json:"cpu_limit"`
 	Tasks         []swarmTask       `json:"tasks"`
+}
+
+// swarmHealth is a health check in seconds; Test is a shell command (CMD-SHELL).
+type swarmHealth struct {
+	Test        string `json:"test"`
+	Interval    uint32 `json:"interval"`
+	Timeout     uint32 `json:"timeout"`
+	StartPeriod uint32 `json:"start_period"`
+	Retries     uint32 `json:"retries"`
+}
+
+// healthOf reads a spec's check back. A stack may write CMD or NONE: the words after it are the test.
+func healthOf(h *dockercontainer.HealthConfig) *swarmHealth {
+	if h == nil || len(h.Test) == 0 {
+		return nil
+	}
+	test := ""
+	switch h.Test[0] {
+	case "NONE":
+		test = "NONE"
+	case "CMD-SHELL":
+		test = strings.Join(h.Test[1:], " ")
+	default: // CMD: each argument quoted, so the text sent back runs the same words
+		quoted := []string{}
+		for _, arg := range h.Test[1:] {
+			quoted = append(quoted, shellQuote(arg))
+		}
+		test = strings.Join(quoted, " ")
+	}
+
+	return &swarmHealth{
+		Test: test, Interval: uint32(h.Interval / time.Second), Timeout: uint32(h.Timeout / time.Second),
+		StartPeriod: uint32(h.StartPeriod / time.Second), Retries: uint32(h.Retries),
+	}
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+func shellQuote(arg string) string {
+	if shellSafe.MatchString(arg) {
+		return arg
+	}
+
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
+// healthConfig is the check a form asks for; nil (test empty) is the image's own, NONE none at all.
+func healthConfig(h *swarmHealth) (*dockercontainer.HealthConfig, error) {
+	if h == nil || strings.TrimSpace(h.Test) == "" {
+		if h != nil && (h.Interval != 0 || h.Timeout != 0 || h.StartPeriod != 0 || h.Retries != 0) {
+			return nil, fmt.Errorf("a health check needs its test")
+		}
+		return nil, nil
+	}
+	if h.Interval > 86400 || h.Timeout > 86400 || h.StartPeriod > 86400 || h.Retries > 100 {
+		return nil, fmt.Errorf("health: up to 86400 seconds and 100 retries")
+	}
+	if strings.TrimSpace(h.Test) == "NONE" {
+		return &dockercontainer.HealthConfig{Test: []string{"NONE"}}, nil
+	}
+	second := func(n uint32) time.Duration { return time.Duration(n) * time.Second }
+
+	return &dockercontainer.HealthConfig{
+		Test: []string{"CMD-SHELL", h.Test}, Interval: second(h.Interval), Timeout: second(h.Timeout),
+		StartPeriod: second(h.StartPeriod), Retries: int(h.Retries),
+	}, nil
+}
+
+const minMemoryLimit = 6 << 20 // what Docker takes at least
+
+// setLimits puts the memory and CPU limits on a task, keeping its other resources; 0 takes one off.
+func setLimits(task *swarm.TaskSpec, memory *int64, cpu *float64) error {
+	if memory == nil && cpu == nil {
+		return nil
+	}
+	resources := swarm.ResourceRequirements{}
+	if task.Resources != nil {
+		resources = *task.Resources
+	}
+	limits := swarm.Limit{}
+	if resources.Limits != nil {
+		limits = *resources.Limits
+	}
+	if memory != nil {
+		if *memory != 0 && *memory < minMemoryLimit {
+			return fmt.Errorf("memory_limit: 0 (none) or at least 6 MiB")
+		}
+		if *memory < 0 {
+			return fmt.Errorf("memory_limit: 0 (none) or at least 6 MiB")
+		}
+		limits.MemoryBytes = *memory
+	}
+	if cpu != nil {
+		if *cpu < 0 || (*cpu != 0 && *cpu < 0.01) || *cpu > 1024 {
+			return fmt.Errorf("cpu_limit: 0 (none) or 0.01 to 1024 cores")
+		}
+		limits.NanoCPUs = int64(math.Round(*cpu * 1e9))
+	}
+	resources.Limits = &limits
+	if limits == (swarm.Limit{}) {
+		resources.Limits = nil
+	}
+	task.Resources = &resources
+	if resources.Limits == nil && resources.Reservations == nil && resources.SwapBytes == nil && resources.MemorySwappiness == nil {
+		task.Resources = nil
+	}
+
+	return nil
+}
+
+func hostPort(ports []swarm.PortConfig) bool {
+	for _, p := range ports {
+		if p.PublishMode == swarm.PortConfigPublishModeHost {
+			return true
+		}
+	}
+
+	return false
+}
+
+// rollouts are how a form's service updates and rolls back: the new task first, so the service
+// never stops, and back to the old spec by itself when the new one fails. A port in host mode
+// cannot be held by two tasks of one box: such a service stops the old task first.
+func rollouts(ports []swarm.PortConfig) (*swarm.UpdateConfig, *swarm.UpdateConfig) {
+	order := swarm.UpdateOrderStartFirst
+	if hostPort(ports) {
+		order = swarm.UpdateOrderStopFirst
+	}
+
+	return &swarm.UpdateConfig{Parallelism: 1, Order: order, FailureAction: swarm.UpdateFailureActionRollback},
+		&swarm.UpdateConfig{Parallelism: 1, Order: order}
+}
+
+func orderOf(spec swarm.ServiceSpec) swarm.UpdateOrder {
+	if spec.UpdateConfig == nil || spec.UpdateConfig.Order == "" {
+		return swarm.UpdateOrderStopFirst // Docker's default
+	}
+
+	return spec.UpdateConfig.Order
+}
+
+// setOrder sets the order of both the update and the rollback of a spec, keeping the rest.
+func setOrder(spec *swarm.ServiceSpec, order swarm.UpdateOrder) {
+	for _, config := range []**swarm.UpdateConfig{&spec.UpdateConfig, &spec.RollbackConfig} {
+		changed := swarm.UpdateConfig{Parallelism: 1}
+		if *config != nil {
+			changed = **config
+		}
+		changed.Order = order
+		*config = &changed
+	}
 }
 
 // GetSwarmServices lists the services of the cluster with their tasks.
@@ -197,13 +355,16 @@ func (a *AppManagement) GetSwarmServices(ctx echo.Context) error {
 			ID: s.ID, Name: s.Spec.Name, Stack: s.Spec.Labels[stackNamespace],
 			Mode: "replicated", Ports: []swarmPort{}, Boxes: boxesOf(s.Spec), Constraints: []string{}, Env: map[string]string{},
 			CanRollback: s.PreviousSpec != nil, UpdatedAt: s.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"),
-			Tasks: byService[s.ID],
+			UpdateOrder: string(orderOf(s.Spec)), Tasks: byService[s.ID],
+		}
+		if r := s.Spec.TaskTemplate.Resources; r != nil && r.Limits != nil {
+			out.MemoryLimit, out.CPULimit = r.Limits.MemoryBytes, float64(r.Limits.NanoCPUs)/1e9
 		}
 		if out.Tasks == nil {
 			out.Tasks = []swarmTask{}
 		}
 		if spec := s.Spec.TaskTemplate.ContainerSpec; spec != nil {
-			out.Image = spec.Image
+			out.Image, out.Health = spec.Image, healthOf(spec.Healthcheck)
 			for _, entry := range spec.Env {
 				k, v, _ := strings.Cut(entry, "=")
 				out.Env[k] = v
@@ -278,6 +439,9 @@ type swarmForm struct {
 	Ports    []swarmPort       `json:"ports"`
 	Boxes    []string          `json:"boxes"`
 	Env      map[string]string `json:"env"`
+	Health   *swarmHealth      `json:"health"`
+	Memory   int64             `json:"memory_limit"`
+	CPU      float64           `json:"cpu_limit"`
 }
 
 func portConfigs(ports []swarmPort) ([]swarm.PortConfig, error) {
@@ -447,6 +611,14 @@ func (a *AppManagement) CreateSwarmService(ctx echo.Context) error {
 	if err != nil {
 		return badSwarmRequest(ctx, "%s", err)
 	}
+	health, err := healthConfig(form.Health)
+	if err != nil {
+		return badSwarmRequest(ctx, "%s", err)
+	}
+	task := swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{Image: form.Image, Env: env, Healthcheck: health}}
+	if err := setLimits(&task, &form.Memory, &form.CPU); err != nil {
+		return badSwarmRequest(ctx, "%s", err)
+	}
 	c := ctx.Request().Context()
 	// before any node label is touched: a service of that name may own the label already
 	if _, err := cli.ServiceInspect(c, form.Name, mobyclient.ServiceInspectOptions{}); err == nil {
@@ -467,12 +639,14 @@ func (a *AppManagement) CreateSwarmService(ctx echo.Context) error {
 		undo()
 		return swarmError(ctx, err)
 	}
+	task.Placement = place
 	spec := swarm.ServiceSpec{
 		Annotations:  swarm.Annotations{Name: form.Name, Labels: map[string]string{}},
 		Mode:         mode,
-		TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{Image: form.Image, Env: env}, Placement: place},
+		TaskTemplate: task,
 		EndpointSpec: &swarm.EndpointSpec{Ports: ports},
 	}
+	spec.UpdateConfig, spec.RollbackConfig = rollouts(ports)
 	if len(form.Boxes) > 1 {
 		spec.Labels[serviceBoxes] = strings.Join(form.Boxes, ",")
 	}
@@ -499,6 +673,10 @@ type swarmUpdate struct {
 	Env      *map[string]string `json:"env"`
 	Ports    *[]swarmPort       `json:"ports"`
 	Replicas *uint64            `json:"replicas"`
+	Order    *string            `json:"update_order"`
+	Health   *swarmHealth       `json:"health"`
+	Memory   *int64             `json:"memory_limit"`
+	CPU      *float64           `json:"cpu_limit"`
 }
 
 // UpdateSwarmService changes a service: Swarm rolls its tasks over to the new spec.
@@ -512,8 +690,11 @@ func (a *AppManagement) UpdateSwarmService(ctx echo.Context, id string) error {
 	if err := ctx.Bind(&change); err != nil {
 		return badSwarmRequest(ctx, "the body is not a service change")
 	}
-	if change.Image == nil && change.Env == nil && change.Ports == nil && change.Replicas == nil {
-		return badSwarmRequest(ctx, "nothing to change: image, env, ports or replicas")
+	if change == (swarmUpdate{}) {
+		return badSwarmRequest(ctx, "nothing to change: image, env, ports, replicas, update_order, health, memory_limit or cpu_limit")
+	}
+	if change.Order != nil && *change.Order != string(swarm.UpdateOrderStartFirst) && *change.Order != string(swarm.UpdateOrderStopFirst) {
+		return badSwarmRequest(ctx, "update_order is start-first or stop-first, not %q", *change.Order)
 	}
 	c := ctx.Request().Context()
 	inspected, err := cli.ServiceInspect(c, id, mobyclient.ServiceInspectOptions{})
@@ -525,14 +706,14 @@ func (a *AppManagement) UpdateSwarmService(ctx echo.Context, id string) error {
 	if spec.TaskTemplate.ContainerSpec == nil {
 		return swarmAnswer(ctx, http.StatusConflict, "this service runs no container", map[string]any{"reason": "not_a_container"})
 	}
-	container := *spec.TaskTemplate.ContainerSpec
-	spec.TaskTemplate.ContainerSpec = &container
+	cs := *spec.TaskTemplate.ContainerSpec
+	spec.TaskTemplate.ContainerSpec = &cs
 	queryRegistry := false
 	if change.Image != nil {
 		if strings.TrimSpace(*change.Image) == "" || strings.ContainsAny(*change.Image, " \t\n") {
 			return badSwarmRequest(ctx, "image is required")
 		}
-		container.Image, queryRegistry = *change.Image, true
+		cs.Image, queryRegistry = *change.Image, true
 		// a stack keeps the image it was given here: a later deploy compares with it
 		if _, ok := spec.Labels["com.docker.stack.image"]; ok {
 			spec.Labels = cloneLabels(spec.Labels)
@@ -540,7 +721,7 @@ func (a *AppManagement) UpdateSwarmService(ctx echo.Context, id string) error {
 		}
 	}
 	if change.Env != nil {
-		if container.Env, err = envList(*change.Env); err != nil {
+		if cs.Env, err = envList(*change.Env); err != nil {
 			return badSwarmRequest(ctx, "%s", err)
 		}
 	}
@@ -563,12 +744,32 @@ func (a *AppManagement) UpdateSwarmService(ctx echo.Context, id string) error {
 		replicas := *change.Replicas
 		spec.Mode.Replicated = &swarm.ReplicatedService{Replicas: &replicas}
 	}
+	if change.Health != nil {
+		if cs.Healthcheck, err = healthConfig(change.Health); err != nil {
+			return badSwarmRequest(ctx, "%s", err)
+		}
+	}
+	if err := setLimits(&spec.TaskTemplate, change.Memory, change.CPU); err != nil {
+		return badSwarmRequest(ctx, "%s", err)
+	}
+	warnings := []string{}
+	host := spec.EndpointSpec != nil && hostPort(spec.EndpointSpec.Ports)
+	switch {
+	case change.Order != nil && host && swarm.UpdateOrder(*change.Order) == swarm.UpdateOrderStartFirst:
+		return swarmAnswer(ctx, http.StatusConflict, "a port in host mode cannot be held by two tasks of one box: this service updates stop-first", map[string]any{"reason": "host_port"})
+	case change.Order != nil:
+		setOrder(&spec, swarm.UpdateOrder(*change.Order))
+	// a port put in host mode on a start-first service: the old task has to stop first now
+	case change.Ports != nil && host && (orderOf(spec) == swarm.UpdateOrderStartFirst || spec.RollbackConfig != nil && spec.RollbackConfig.Order == swarm.UpdateOrderStartFirst):
+		setOrder(&spec, swarm.UpdateOrderStopFirst)
+		warnings = append(warnings, "a port is in host mode: the service now updates and rolls back stop-first")
+	}
 	updated, err := cli.ServiceUpdate(c, s.ID, mobyclient.ServiceUpdateOptions{Version: s.Version, Spec: spec, QueryRegistry: queryRegistry})
 	if err != nil {
 		return swarmError(ctx, err)
 	}
 
-	return ctx.JSON(http.StatusOK, map[string]any{"data": map[string]any{"id": s.ID, "warnings": nonNil(updated.Warnings)}})
+	return ctx.JSON(http.StatusOK, map[string]any{"data": map[string]any{"id": s.ID, "warnings": append(warnings, nonNil(updated.Warnings)...)}})
 }
 
 func cloneLabels(labels map[string]string) map[string]string {
