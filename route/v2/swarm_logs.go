@@ -38,6 +38,7 @@ type swarmLogLine struct {
 	TaskID  string `json:"task_id"`
 	Stream  string `json:"stream"`
 	Text    string `json:"text"`
+	at      time.Time
 }
 
 // logSink keeps the frames of one stream in the order they come, with the other stream's.
@@ -55,15 +56,17 @@ func (s logSink) Write(p []byte) (int, error) {
 }
 
 // parseLogLine splits what the engine writes with timestamps and details:
-// "<time> <k=v,k=v> <text>". A line that is not so (an error of the engine) stays text.
-func parseLogLine(line *swarmLogLine) {
+// "<time> <k=v,k=v> <text>". Every line of a task has its time: a line without one is the
+// engine's own (a task it could not read, written in the stream), and false is answered.
+func parseLogLine(line *swarmLogLine) bool {
 	stamp, rest, ok := strings.Cut(line.Text, " ")
 	at, err := time.Parse(time.RFC3339Nano, stamp)
 	if !ok || err != nil {
-		return
+		line.Stream = "error"
+		return false
 	}
 	details, text, _ := strings.Cut(rest, " ")
-	line.Time, line.Text = at.UTC().Format(time.RFC3339Nano), text
+	line.at, line.Time, line.Text = at, at.UTC().Format(time.RFC3339Nano), text
 	for _, pair := range strings.Split(details, ",") {
 		k, v, _ := strings.Cut(pair, "=")
 		k, _ = url.QueryUnescape(k)
@@ -75,6 +78,8 @@ func parseLogLine(line *swarmLogLine) {
 			line.TaskID = v
 		}
 	}
+
+	return true
 }
 
 // GetSwarmServiceLogs answers the last lines of all the tasks of a service: a snapshot, not a stream.
@@ -116,28 +121,28 @@ func (a *AppManagement) GetSwarmServiceLogs(ctx echo.Context, id codegen.SwarmSe
 	}
 	defer stream.Close()
 	lines := []swarmLogLine{}
-	limited := &io.LimitedReader{R: stream, N: swarmLogBytes}
+	// one byte past the size tells a stream cut from one that ends just there
+	limited := &io.LimitedReader{R: stream, N: swarmLogBytes + 1}
 	if s.Spec.TaskTemplate.ContainerSpec != nil && s.Spec.TaskTemplate.ContainerSpec.TTY {
 		// a service with a terminal writes one raw stream
 		var raw bytes.Buffer
 		_, err = io.Copy(&raw, limited)
-		_, _ = logSink{&lines, "stdout"}.Write(raw.Bytes())
+		text := raw.Bytes()
+		if limited.N <= 0 {
+			// the last line, cut in its middle, is left out
+			text = text[:bytes.LastIndexByte(text, '\n')+1]
+		}
+		_, _ = logSink{&lines, "stdout"}.Write(text)
 	} else {
+		// past the size, StdCopy drops the frame it cut
 		_, err = stdcopy.StdCopy(logSink{&lines, "stdout"}, logSink{&lines, "stderr"}, limited)
 	}
 	complete, truncated := true, limited.N <= 0
-	switch {
-	case truncated:
-		// past the size, StdCopy drops a frame cut in its middle; a raw stream's last line may be cut
-		if raw := s.Spec.TaskTemplate.ContainerSpec; raw != nil && raw.TTY && len(lines) > 0 {
-			lines = lines[:len(lines)-1]
-		}
-	case read.Err() != nil:
+	if read.Err() != nil {
 		complete = false // the time ran out: what came is answered
-	case err != nil && !errors.Is(err, io.EOF):
-		// an error the engine wrote in the stream (a task it could not read): said as a line of its own
-		complete = false
-		lines = append(lines, swarmLogLine{Stream: "error", Text: err.Error()})
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		// an error frame of the engine (a task it could not read)
+		lines = append(lines, swarmLogLine{Text: err.Error()})
 	}
 
 	byNode := map[string][2]string{}
@@ -145,12 +150,14 @@ func (a *AppManagement) GetSwarmServiceLogs(ctx echo.Context, id codegen.SwarmSe
 		byNode[node.ID] = [2]string{node.Spec.Labels[nodeBoxID], node.Spec.Labels[nodeBoxName]}
 	}
 	for i := range lines {
-		parseLogLine(&lines[i])
+		if !parseLogLine(&lines[i]) {
+			complete = false
+		}
 		box := byNode[lines[i].NodeID]
 		lines[i].BoxID, lines[i].BoxName = box[0], box[1]
 	}
-	// RFC 3339 in UTC with nanoseconds sorts as text; a line without time keeps its place first
-	sort.SliceStable(lines, func(i, j int) bool { return lines[i].Time < lines[j].Time })
+	// a line of the engine has no time: it comes first, where it is seen
+	sort.SliceStable(lines, func(i, j int) bool { return lines[i].at.Before(lines[j].at) })
 	if len(lines) > tail {
 		lines = lines[len(lines)-tail:]
 	}
@@ -158,8 +165,8 @@ func (a *AppManagement) GetSwarmServiceLogs(ctx echo.Context, id codegen.SwarmSe
 	return ctx.JSON(http.StatusOK, map[string]any{"data": map[string]any{"lines": lines, "complete": complete, "truncated": truncated}})
 }
 
-// RebalanceSwarmService restarts the tasks of a service one by one: Swarm places them again
-// on the boxes there are now.
+// RebalanceSwarmService restarts the tasks of a service as its update settings say (one at a
+// time for a service of the form): Swarm places them again on the boxes there are now.
 func (a *AppManagement) RebalanceSwarmService(ctx echo.Context, id codegen.SwarmServiceID) error {
 	cli, err := swarmGate(ctx)
 	if cli == nil {

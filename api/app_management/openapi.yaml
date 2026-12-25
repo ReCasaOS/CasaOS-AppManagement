@@ -3839,8 +3839,10 @@ paths:
 
   /swarm/services/{id}/rebalance:
     post:
-      summary: Restart the tasks of a service one by one, so Swarm places them again
-      description: Owner only. Adds one to the service's ForceUpdate; the tasks restart, one at a time.
+      summary: Restart the tasks of a service, so Swarm places them again
+      description: >
+        Owner only. Adds one to the service's ForceUpdate: the tasks restart as the service's
+        own update settings say (one at a time for a service made by the form).
       operationId: rebalanceSwarmService
       tags:
         - Swarm methods
@@ -6152,7 +6154,9 @@ components:
       additionalProperties: false
       description: >
         A health check run in the container. `test` empty takes the check off: the image's own,
-        if it has one, applies again (the other fields must then be 0 or absent).
+        if it has one, applies again (the other fields must then be 0 or absent). `NONE` turns
+        every check off, the image's included. In the list, a check a stack wrote in exec form
+        reads back as its arguments, each quoted for a shell.
       properties:
         test:
           type: string

@@ -171,9 +171,18 @@ func healthOf(h *dockercontainer.HealthConfig) *swarmHealth {
 	if h == nil || len(h.Test) == 0 {
 		return nil
 	}
-	test := strings.Join(h.Test[1:], " ")
-	if h.Test[0] == "NONE" {
+	test := ""
+	switch h.Test[0] {
+	case "NONE":
 		test = "NONE"
+	case "CMD-SHELL":
+		test = strings.Join(h.Test[1:], " ")
+	default: // CMD: each argument quoted, so the text sent back runs the same words
+		quoted := []string{}
+		for _, arg := range h.Test[1:] {
+			quoted = append(quoted, shellQuote(arg))
+		}
+		test = strings.Join(quoted, " ")
 	}
 
 	return &swarmHealth{
@@ -182,7 +191,17 @@ func healthOf(h *dockercontainer.HealthConfig) *swarmHealth {
 	}
 }
 
-// healthConfig is the check a form asks for; nil (test empty) is the image's own.
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+func shellQuote(arg string) string {
+	if shellSafe.MatchString(arg) {
+		return arg
+	}
+
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
+// healthConfig is the check a form asks for; nil (test empty) is the image's own, NONE none at all.
 func healthConfig(h *swarmHealth) (*dockercontainer.HealthConfig, error) {
 	if h == nil || strings.TrimSpace(h.Test) == "" {
 		if h != nil && (h.Interval != 0 || h.Timeout != 0 || h.StartPeriod != 0 || h.Retries != 0) {
@@ -192,6 +211,9 @@ func healthConfig(h *swarmHealth) (*dockercontainer.HealthConfig, error) {
 	}
 	if h.Interval > 86400 || h.Timeout > 86400 || h.StartPeriod > 86400 || h.Retries > 100 {
 		return nil, fmt.Errorf("health: up to 86400 seconds and 100 retries")
+	}
+	if strings.TrimSpace(h.Test) == "NONE" {
+		return &dockercontainer.HealthConfig{Test: []string{"NONE"}}, nil
 	}
 	second := func(n uint32) time.Duration { return time.Duration(n) * time.Second }
 

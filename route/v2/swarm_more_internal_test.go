@@ -154,6 +154,17 @@ func TestSwarmServicesListAnswersTheNewSettings(t *testing.T) {
 	assert.Equal(t, agent.Health.Test, "NONE")
 }
 
+func TestHealthChecksReadBackAsTheySend(t *testing.T) {
+	// a stack's exec form reads back quoted: sent back, it runs the same words
+	read := healthOf(&dockercontainer.HealthConfig{Test: []string{"CMD", "sh", "-c", "a b", "it's"}})
+	assert.Equal(t, read.Test, `sh -c 'a b' 'it'\''s'`)
+	assert.Equal(t, healthOf(&dockercontainer.HealthConfig{Test: []string{"CMD-SHELL", "curl -f x || exit 1"}}).Test, "curl -f x || exit 1")
+	// NONE turns the checks off; it is never a command
+	sent, err := healthConfig(&swarmHealth{Test: "NONE"})
+	assert.NilError(t, err)
+	assert.DeepEqual(t, sent.Test, []string{"NONE"})
+}
+
 // frame is one message as the engine writes it to a multiplexed stream.
 func frame(stream byte, text string) []byte {
 	header := make([]byte, 8)
@@ -197,9 +208,10 @@ func TestSwarmServiceLogsAreASnapshotOfAllItsTasks(t *testing.T) {
 	assert.Equal(t, code, http.StatusOK, answer)
 	assert.DeepEqual(t, f.called("GET /services/s1/logs"), []string{"GET /services/s1/logs?details=1&stderr=1&stdout=1&tail=200&timestamps=1"})
 	logs := logsOf(t, answer)
-	assert.Assert(t, logs.Complete && !logs.Truncated)
+	// the engine's own line has no time: it says a task could not be read
+	assert.Assert(t, !logs.Complete && !logs.Truncated)
 	assert.DeepEqual(t, logs.Lines, []swarmLogLine{
-		{Stream: "stdout", Text: "Error grabbing logs: a line of the engine"},
+		{Stream: "error", Text: "Error grabbing logs: a line of the engine"},
 		{Time: "2026-12-25T10:00:01Z", NodeID: "n3", TaskID: "t2", Stream: "stderr", Text: "first, on stderr"},
 		{Time: "2026-12-25T10:00:02Z", NodeID: "n1", BoxID: "box-a", BoxName: "Attic", TaskID: "t1", Stream: "stdout", Text: "second"},
 		{Time: "2026-12-25T10:00:03Z", NodeID: "n2", BoxID: "box-b", BoxName: "Basement", TaskID: "t3", Stream: "stdout", Text: "third"},
@@ -252,6 +264,61 @@ func TestSwarmServiceLogsAreCutToTheirSize(t *testing.T) {
 	logs := logsOf(t, answer)
 	assert.Assert(t, logs.Truncated)
 	assert.Equal(t, len(logs.Lines), 2, "the frame cut in its middle is left out")
+}
+
+func TestSwarmServiceLogsThatEndJustAtTheirSize(t *testing.T) {
+	f := newFakeSwarm(t)
+	old := swarmLogBytes
+	t.Cleanup(func() { swarmLogBytes = old })
+	one := frame(1, logLine("2026-12-25T10:00:02Z", "n1", "t1", "a line"))
+	f.logs = append(append([]byte{}, one...), one...)
+	swarmLogBytes = int64(len(f.logs))
+	_, answer := callLogs(t, nil)
+	logs := logsOf(t, answer)
+	assert.Assert(t, !logs.Truncated && logs.Complete)
+	assert.Equal(t, len(logs.Lines), 2)
+}
+
+func TestSwarmServiceLogsOfAServiceWithATerminal(t *testing.T) {
+	f := newFakeSwarm(t)
+	f.services[0].Spec.TaskTemplate.ContainerSpec.TTY = true
+	old := swarmLogBytes
+	t.Cleanup(func() { swarmLogBytes = old })
+	one := logLine("2026-12-25T10:00:02Z", "n1", "t1", "one")
+	two := logLine("2026-12-25T10:00:03Z", "n1", "t1", "two")
+	f.logs = []byte(one + two + "Error grabbing logs: rpc error\n" + logLine("2026-12-25T10:00:04Z", "n1", "t1", "four"))
+
+	// cut just after a line: that line stays
+	swarmLogBytes = int64(len(one + two))
+	_, answer := callLogs(t, nil)
+	logs := logsOf(t, answer)
+	assert.Assert(t, logs.Truncated)
+	assert.Equal(t, len(logs.Lines), 2)
+	assert.Equal(t, logs.Lines[1].Text, "two")
+
+	// cut in the middle of a line: that line is left out
+	swarmLogBytes = int64(len(one) + 5)
+	_, answer = callLogs(t, nil)
+	assert.Equal(t, len(logsOf(t, answer).Lines), 1)
+
+	// the engine's line in a raw stream: kept, and the read is said incomplete
+	swarmLogBytes = old
+	_, answer = callLogs(t, nil)
+	logs = logsOf(t, answer)
+	assert.Assert(t, !logs.Complete && !logs.Truncated)
+	assert.Equal(t, logs.Lines[0].Stream, "error")
+	assert.Equal(t, len(logs.Lines), 4)
+}
+
+func TestSwarmServiceLogsSortByTimeNotByText(t *testing.T) {
+	f := newFakeSwarm(t)
+	f.logs = append(frame(1, logLine("2026-12-25T10:00:00.110000000Z", "n1", "t1", "newer")),
+		frame(1, logLine("2026-12-25T10:00:00.100000000Z", "n1", "t2", "older"))...)
+	one := 1
+	_, answer := callLogs(t, &one)
+	logs := logsOf(t, answer)
+	assert.Equal(t, len(logs.Lines), 1)
+	assert.Equal(t, logs.Lines[0].Text, "newer")
 }
 
 func TestSwarmServiceLogsWithAnErrorOfTheEngineInTheStream(t *testing.T) {
