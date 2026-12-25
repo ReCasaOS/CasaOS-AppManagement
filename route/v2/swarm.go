@@ -454,10 +454,17 @@ func (a *AppManagement) CreateSwarmService(ctx echo.Context) error {
 	} else if !cerrdefs.IsNotFound(err) {
 		return swarmError(ctx, err)
 	}
+	// several boxes label their nodes first: a failure after that takes the labels off again
+	undo := func() {
+		if len(form.Boxes) > 1 {
+			unlabelNodes(c, cli, form.Name)
+		}
+	}
 	place, err := placement(c, cli, form.Name, form.Boxes)
 	if errors.As(err, new(errUnknownBox)) {
 		return badSwarmRequest(ctx, "%s", err)
 	} else if err != nil {
+		undo()
 		return swarmError(ctx, err)
 	}
 	spec := swarm.ServiceSpec{
@@ -472,6 +479,7 @@ func (a *AppManagement) CreateSwarmService(ctx echo.Context) error {
 	// the registry is asked for the digest: each node then pulls the image of its own architecture
 	created, err := cli.ServiceCreate(c, mobyclient.ServiceCreateOptions{Spec: spec, QueryRegistry: true})
 	if err != nil {
+		undo()
 		return swarmError(ctx, err)
 	}
 

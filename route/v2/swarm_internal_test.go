@@ -31,6 +31,7 @@ type fakeSwarm struct {
 	networks  []map[string]any
 	ingress   map[string]string // the options of the ingress network
 	updateErr int               // the status an update answers, 0 = ok
+	createErr int               // the status a service creation answers, 0 = ok
 	busy      int               // how many times a network removal answers "in use"
 	calls     []string
 	bodies    map[string][]byte
@@ -98,6 +99,10 @@ func (f *fakeSwarm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusOK)
 	case path == "/services/create":
+		if f.createErr != 0 {
+			refuse(f.createErr, "rpc error: code = InvalidArgument desc = port 8080 is already in use")
+			return
+		}
 		answer(http.StatusCreated, map[string]any{"ID": "new-service"})
 	case strings.HasPrefix(path, "/distribution/"):
 		refuse(http.StatusNotFound, "no such image in this test")
@@ -390,6 +395,20 @@ func TestCreateSwarmServiceOnSeveralBoxesLabelsTheirNodes(t *testing.T) {
 	assert.Equal(t, f.nodes[0].Spec.Labels[nodeAllow+"agent2"], "true")
 	assert.Equal(t, f.nodes[1].Spec.Labels[nodeAllow+"agent2"], "true")
 	assert.Equal(t, f.nodes[2].Spec.Labels[nodeAllow+"agent2"], "")
+	// the box labels stay
+	assert.Equal(t, f.nodes[0].Spec.Labels[nodeBoxID], "box-a")
+}
+
+func TestCreateSwarmServiceThatFailsTakesItsNodeLabelsOff(t *testing.T) {
+	f := newFakeSwarm(t)
+	f.createErr = http.StatusBadRequest
+	code, _ := callSwarm(t, true, swarmRoutes["create"], `{"name":"agent3","image":"exporter","mode":"global","boxes":["box-a","box-b"]}`)
+	assert.Equal(t, code, http.StatusBadRequest)
+	assert.Equal(t, len(f.called("POST /services/create")), 1)
+	for _, node := range f.nodes {
+		_, set := node.Spec.Labels[nodeAllow+"agent3"]
+		assert.Assert(t, !set, node.ID)
+	}
 	// the box labels stay
 	assert.Equal(t, f.nodes[0].Spec.Labels[nodeBoxID], "box-a")
 }
