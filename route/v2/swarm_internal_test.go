@@ -438,6 +438,7 @@ func TestDeploySwarmStackRefusesWhatSwarmWouldDropOrWhatReadsTheBox(t *testing.T
 	for file, want := range map[string]string{
 		"services:\n  a:\n    image: x\n    container_name: a\n":                                             "container_name",
 		"services:\n  a:\n    image: x\n    privileged: true\n":                                              "privileged",
+		"services:\n  a:\n    image: x\n    restart: \"no\"\n":                                               "restart",
 		"services:\n  a:\n    image: x\n    devices: [\"/dev/dri\"]\n":                                       "devices",
 		"services:\n  a:\n    image: x\n    network_mode: host\n":                                            "network_mode",
 		"services:\n  a:\n    build: .\n":                                                                    "build",
@@ -475,11 +476,13 @@ func TestDeploySwarmStackAnswersTheLoadersRefusal(t *testing.T) {
 
 func TestDeploySwarmStackCreatesItsNetworkAndServices(t *testing.T) {
 	f := newFakeSwarm(t)
-	file := "services:\n  app:\n    image: nginx:${TAG:-1}\n    depends_on: [db]\n    ports: [\"8088:80\"]\n  db:\n    image: postgres\n"
+	file := "services:\n  app:\n    image: nginx:${TAG:-1}\n    restart: unless-stopped\n    depends_on: [db]\n    ports: [\"8088:80\"]\n  db:\n    image: postgres\n"
 	code, answer := callSwarm(t, true, swarmRoutes["deploy"], deployBody(t, "blog", file))
 	assert.Equal(t, code, http.StatusOK, answer)
 	data, _ := json.Marshal(answer["data"])
-	assert.Equal(t, string(data), `{"ignored":[{"key":"depends_on","service":"app","why":"Swarm starts every service at once and restarts the ones that fail"}],"name":"blog","services":["blog_app","blog_db"],"variables":["TAG"]}`)
+	assert.Equal(t, string(data), `{"ignored":[{"key":"depends_on","service":"app","why":"Swarm starts every service at once and restarts the ones that fail"},`+
+		`{"key":"restart","service":"app","why":"Swarm restarts a stopped task by itself: deploy.restart_policy sets how"}],`+
+		`"name":"blog","services":["blog_app","blog_db"],"variables":["TAG"]}`)
 	var network struct {
 		Name    string
 		Driver  string

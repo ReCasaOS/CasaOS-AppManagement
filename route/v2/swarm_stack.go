@@ -64,7 +64,12 @@ func scanStack(dict map[string]any) (refused []stackRefusal, ignored []stackRefu
 	services, _ := dict["services"].(map[string]any)
 	for name, raw := range services {
 		service, _ := raw.(map[string]any)
-		for key := range service {
+		for key, value := range service {
+			// Swarm restarts a task that stops in any case: only a restart that is not wanted changes what runs
+			if key == "restart" && (value == "always" || value == "unless-stopped") {
+				ignored = append(ignored, stackRefusal{Key: key, Service: name, Why: "Swarm restarts a stopped task by itself: deploy.restart_policy sets how"})
+				continue
+			}
 			if why, ok := refusedKeys[key]; ok {
 				refused = append(refused, stackRefusal{Key: key, Service: name, Why: why})
 			}
@@ -190,7 +195,10 @@ func (a *AppManagement) DeploySwarmStack(ctx echo.Context) error {
 
 	c := ctx.Request().Context()
 	names, err := deployStack(c, cli, convert.NewNamespace(body.Name), config)
-	if err != nil {
+	// what the file names and the cluster lacks (an external network, secret or config)
+	if errdefs.IsNotFound(err) {
+		return badSwarmRequest(ctx, "%s", err)
+	} else if err != nil {
 		return swarmError(ctx, err)
 	}
 	if ignored == nil {
