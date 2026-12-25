@@ -142,7 +142,7 @@ func (a *AppManagement) GetSwarmServiceLogs(ctx echo.Context, id codegen.SwarmSe
 		complete = false // the time ran out: what came is answered
 	} else if err != nil && !errors.Is(err, io.EOF) {
 		// an error frame of the engine (a task it could not read)
-		lines = append(lines, swarmLogLine{Text: err.Error()})
+		lines = append(lines, swarmLogLine{Stream: "error", Text: err.Error()})
 	}
 
 	byNode := map[string][2]string{}
@@ -156,11 +156,21 @@ func (a *AppManagement) GetSwarmServiceLogs(ctx echo.Context, id codegen.SwarmSe
 		box := byNode[lines[i].NodeID]
 		lines[i].BoxID, lines[i].BoxName = box[0], box[1]
 	}
-	// a line of the engine has no time: it comes first, where it is seen
-	sort.SliceStable(lines, func(i, j int) bool { return lines[i].at.Before(lines[j].at) })
-	if len(lines) > tail {
-		lines = lines[len(lines)-tail:]
+	// the engine's own lines say why the answer is not complete: they come first and are never
+	// cut; the lines of the tasks are, to tail
+	engine, tasks := []swarmLogLine{}, []swarmLogLine{}
+	for _, line := range lines {
+		if line.Stream == "error" {
+			engine = append(engine, line)
+		} else {
+			tasks = append(tasks, line)
+		}
 	}
+	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].at.Before(tasks[j].at) })
+	if len(tasks) > tail {
+		tasks = tasks[len(tasks)-tail:]
+	}
+	lines = append(engine, tasks...)
 
 	return ctx.JSON(http.StatusOK, map[string]any{"data": map[string]any{"lines": lines, "complete": complete, "truncated": truncated}})
 }

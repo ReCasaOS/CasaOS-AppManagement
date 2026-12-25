@@ -312,6 +312,26 @@ func TestSwarmServiceLogsOfAServiceWithATerminal(t *testing.T) {
 	assert.Equal(t, len(logs.Lines), 4)
 }
 
+func TestSwarmServiceLogsKeepTheEngineLinesPastTheTail(t *testing.T) {
+	f := newFakeSwarm(t)
+	f.logs = append(append(append(
+		frame(1, logLine("2026-12-25T10:00:01Z", "n1", "t1", "one")),
+		frame(1, "Error grabbing logs: rpc error\n")...),
+		frame(2, logLine("2026-12-25T10:00:02Z", "n1", "t1", "two"))...),
+		frame(3, "node n2 is not available")...)
+	two := 2
+	_, answer := callLogs(t, &two)
+	logs := logsOf(t, answer)
+	assert.Assert(t, !logs.Complete)
+	// tail lines of the tasks, and both lines of the engine before them
+	assert.Equal(t, len(logs.Lines), 4)
+	assert.Equal(t, logs.Lines[0].Text, "Error grabbing logs: rpc error")
+	assert.Equal(t, logs.Lines[1].Text, "error from daemon in stream: node n2 is not available")
+	assert.Equal(t, logs.Lines[1].Stream, "error")
+	assert.Equal(t, logs.Lines[2].Text, "one")
+	assert.Equal(t, logs.Lines[3].Text, "two")
+}
+
 func TestSwarmServiceLogsSortByTimeNotByText(t *testing.T) {
 	f := newFakeSwarm(t)
 	f.logs = append(frame(1, logLine("2026-12-25T10:00:00.110000000Z", "n1", "t1", "newer")),

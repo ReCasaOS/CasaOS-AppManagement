@@ -3871,7 +3871,9 @@ paths:
         Owner only. A snapshot, read through the manager, of stdout and stderr: `data.lines`
         in time order, each with its box, task, time and stream. The read stops after a few
         seconds or a few MiB: `data.complete` is false when the time ran out (a node that does
-        not answer), `data.truncated` true when the size did.
+        not answer) or the engine wrote a line of its own, `data.truncated` true when the size
+        did. The engine's own lines (`stream` `error`, no time) come first and are not counted
+        in `tail`: the answer holds up to `tail` lines of the tasks, plus the engine's.
       operationId: getSwarmServiceLogs
       tags:
         - Swarm methods
@@ -3879,7 +3881,7 @@ paths:
         - $ref: "#/components/parameters/SwarmServiceID"
         - name: tail
           in: query
-          description: How many lines, at most, in all.
+          description: How many lines of the tasks, at most, in all (the engine's own lines come on top).
           schema:
             type: integer
             minimum: 1
