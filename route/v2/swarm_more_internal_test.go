@@ -210,12 +210,14 @@ func TestSwarmServiceLogsAreASnapshotOfAllItsTasks(t *testing.T) {
 	logs := logsOf(t, answer)
 	// the engine's own line has no time: it says a task could not be read
 	assert.Assert(t, !logs.Complete && !logs.Truncated)
-	assert.DeepEqual(t, logs.Lines, []swarmLogLine{
+	got, _ := json.Marshal(logs.Lines)
+	want, _ := json.Marshal([]swarmLogLine{
 		{Stream: "error", Text: "Error grabbing logs: a line of the engine"},
 		{Time: "2026-12-25T10:00:01Z", NodeID: "n3", TaskID: "t2", Stream: "stderr", Text: "first, on stderr"},
 		{Time: "2026-12-25T10:00:02Z", NodeID: "n1", BoxID: "box-a", BoxName: "Attic", TaskID: "t1", Stream: "stdout", Text: "second"},
 		{Time: "2026-12-25T10:00:03Z", NodeID: "n2", BoxID: "box-b", BoxName: "Basement", TaskID: "t3", Stream: "stdout", Text: "third"},
 	})
+	assert.Equal(t, string(got), string(want))
 
 	// tail is per task on the engine's side: the answer keeps the last ones of all
 	two := 2
