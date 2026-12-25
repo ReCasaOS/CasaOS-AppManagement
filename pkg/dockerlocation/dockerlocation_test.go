@@ -66,6 +66,22 @@ func TestCheckTarget(t *testing.T) {
 	}
 }
 
+func TestNoSystemdStopsNothing(t *testing.T) {
+	m := host(t)
+	m.NoSystemd = true
+	m.Run = func(_ context.Context, name string, args ...string) (string, error) {
+		if name != "docker" || args[0] != "ps" {
+			t.Errorf("ran %s %v", name, args)
+		}
+		return "", nil
+	}
+
+	state, err := m.Start("/DATA/big")
+	if err == nil || !strings.Contains(err.Error(), "systemd") || state.Busy() {
+		t.Fatalf("a move without systemd: %+v %v", state, err)
+	}
+}
+
 func TestUnits(t *testing.T) {
 	u := MountUnit("/media/big/docker", "/var/lib/docker", "/media/big", "docker.service")
 	for _, want := range []string{"What=/media/big/docker", "Where=/var/lib/docker", "Options=bind", "RequiresMountsFor=/media/big", "Before=docker.service", "WantedBy=local-fs.target"} {
