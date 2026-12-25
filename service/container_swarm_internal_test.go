@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 )
 
 // A task of a Swarm service runs as a container of the box it was placed on: the app grid
@@ -24,6 +26,10 @@ func TestTheAppListLeavesSwarmTasksOut(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("DOCKER_HOST", "tcp://"+server.Listener.Addr().String())
+	// the list adds Podman's containers when its socket is there: not this fixture's
+	if engine.PodmanHere() {
+		t.Skip("a Podman socket on this machine would add its own containers")
+	}
 
 	_, local := (&dockerService{}).GetContainerAppList(nil, nil, nil)
 	if len(*local) != 1 || (*local)[0].ID != "plain" {

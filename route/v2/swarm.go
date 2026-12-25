@@ -24,7 +24,9 @@ const (
 	nodeBoxName = "recasaos.box.name"
 	// serviceBoxes keeps the boxes a form asked for: several boxes are written as `!=` of
 	// every other node, which cannot be read back as the list it was.
-	serviceBoxes   = "recasaos.swarm.boxes"
+	serviceBoxes = "recasaos.swarm.boxes"
+	// nodeAllow+<service> = true is on the nodes a service of several boxes may run on
+	nodeAllow      = "recasaos.service."
 	stackNamespace = "com.docker.stack.namespace"
 )
 
@@ -328,9 +330,10 @@ func envList(env map[string]string) ([]string, error) {
 
 // placement writes the boxes a service may run on. An entry is a box id, or the node id of a
 // node that has none (a master that is no box of its own fleet). Constraints are all true at
-// once, and can only say == or !=: one entry is `==`; several are `!=` every other node.
-// shortcut: with several, a box that joins the cluster later is allowed until the service is created again.
-func placement(ctx context.Context, cli *mobyclient.Client, boxes []string) (*swarm.Placement, error) {
+// once and say only == or !=: one entry is `==` on it; several are a label of the service's
+// own, set on the nodes chosen and taken off the others, so that a box that joins later is not
+// one of them. The core keeps every `recasaos.` label of a node when the owner edits its own.
+func placement(ctx context.Context, cli *mobyclient.Client, service string, boxes []string) (*swarm.Placement, error) {
 	if len(boxes) == 0 {
 		return nil, nil
 	}
@@ -355,14 +358,48 @@ func placement(ctx context.Context, cli *mobyclient.Client, boxes []string) (*sw
 	if len(boxes) == 1 {
 		return &swarm.Placement{Constraints: []string{byEntry[boxes[0]]}}, nil
 	}
-	constraints := []string{}
+	key := nodeAllow + service
 	for _, node := range nodes.Items {
-		if !slices.Contains(boxes, node.Spec.Labels[nodeBoxID]) && !slices.Contains(boxes, node.ID) {
-			constraints = append(constraints, "node.id!="+node.ID)
+		chosen := slices.Contains(boxes, node.Spec.Labels[nodeBoxID]) || slices.Contains(boxes, node.ID)
+		if err := setNodeLabel(ctx, cli, node, key, chosen); err != nil {
+			return nil, err
 		}
 	}
 
-	return &swarm.Placement{Constraints: constraints}, nil
+	return &swarm.Placement{Constraints: []string{"node.labels." + key + "==true"}}, nil
+}
+
+// setNodeLabel puts key=true on a node, or takes it off, when it is not so already.
+func setNodeLabel(ctx context.Context, cli *mobyclient.Client, node swarm.Node, key string, on bool) error {
+	if (node.Spec.Labels[key] == "true") == on {
+		return nil
+	}
+	spec := node.Spec
+	spec.Labels = cloneLabels(spec.Labels)
+	if on {
+		spec.Labels[key] = "true"
+	} else {
+		delete(spec.Labels, key)
+	}
+	_, err := cli.NodeUpdate(ctx, node.ID, mobyclient.NodeUpdateOptions{Version: node.Version, Spec: spec})
+
+	return err
+}
+
+// unlabelNodes takes a removed service's own label off every node, and says which it could not.
+func unlabelNodes(ctx context.Context, cli *mobyclient.Client, service string) []string {
+	left := []string{}
+	nodes, err := cli.NodeList(ctx, mobyclient.NodeListOptions{})
+	if err != nil {
+		return append(left, "nodes: "+err.Error())
+	}
+	for _, node := range nodes.Items {
+		if err := setNodeLabel(ctx, cli, node, nodeAllow+service, false); err != nil {
+			left = append(left, "node "+node.ID+": "+err.Error())
+		}
+	}
+
+	return left
 }
 
 type errUnknownBox struct{ box string }
@@ -411,7 +448,13 @@ func (a *AppManagement) CreateSwarmService(ctx echo.Context) error {
 		return badSwarmRequest(ctx, "%s", err)
 	}
 	c := ctx.Request().Context()
-	place, err := placement(c, cli, form.Boxes)
+	// before any node label is touched: a service of that name may own the label already
+	if _, err := cli.ServiceInspect(c, form.Name, mobyclient.ServiceInspectOptions{}); err == nil {
+		return swarmAnswer(ctx, http.StatusConflict, "a service of the cluster has that name", map[string]any{"reason": "conflict"})
+	} else if !cerrdefs.IsNotFound(err) {
+		return swarmError(ctx, err)
+	}
+	place, err := placement(c, cli, form.Name, form.Boxes)
 	if errors.As(err, new(errUnknownBox)) {
 		return badSwarmRequest(ctx, "%s", err)
 	} else if err != nil {
@@ -561,9 +604,19 @@ func (a *AppManagement) RemoveSwarmService(ctx echo.Context, id string) error {
 		return err
 	}
 	defer cli.Close()
-	if _, err := cli.ServiceRemove(ctx.Request().Context(), id, mobyclient.ServiceRemoveOptions{}); err != nil {
+	c := ctx.Request().Context()
+	inspected, err := cli.ServiceInspect(c, id, mobyclient.ServiceInspectOptions{})
+	if err != nil {
 		return swarmError(ctx, err)
 	}
+	s := inspected.Service
+	if _, err := cli.ServiceRemove(c, s.ID, mobyclient.ServiceRemoveOptions{}); err != nil {
+		return swarmError(ctx, err)
+	}
+	left := []string{}
+	if s.Spec.Labels[serviceBoxes] != "" {
+		left = unlabelNodes(c, cli, s.Spec.Name)
+	}
 
-	return ctx.JSON(http.StatusOK, map[string]any{"data": map[string]any{"id": id}})
+	return ctx.JSON(http.StatusOK, map[string]any{"data": map[string]any{"id": s.ID, "left": left}})
 }

@@ -88,6 +88,15 @@ func (f *fakeSwarm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusOK, f.tasks)
 	case path == "/nodes":
 		answer(http.StatusOK, f.nodes)
+	case strings.HasPrefix(path, "/nodes/") && strings.HasSuffix(path, "/update"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/nodes/"), "/update")
+		for i := range f.nodes {
+			if f.nodes[i].ID == id {
+				f.nodes[i].Spec = swarm.NodeSpec{} // a node's spec is replaced whole, as the engine does
+				_ = json.Unmarshal(body, &f.nodes[i].Spec)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
 	case path == "/services/create":
 		answer(http.StatusCreated, map[string]any{"ID": "new-service"})
 	case strings.HasPrefix(path, "/distribution/"):
@@ -322,15 +331,15 @@ func TestCreateSwarmServiceRefusesABadForm(t *testing.T) {
 	f := newFakeSwarm(t)
 	for _, body := range []string{
 		`{"name":"-bad","image":"nginx"}`,
-		`{"name":"web"}`,
-		`{"name":"web","image":"nginx","mode":"global","replicas":2}`,
-		`{"name":"web","image":"nginx","mode":"job"}`,
-		`{"name":"web","image":"nginx","ports":[{"target":0}]}`,
-		`{"name":"web","image":"nginx","ports":[{"target":80,"protocol":"sctp"}]}`,
-		`{"name":"web","image":"nginx","ports":[{"target":80,"published":80},{"target":81,"published":80}]}`,
-		`{"name":"web","image":"nginx","env":{"1A":"x"}}`,
-		`{"name":"web","image":"nginx","boxes":["box-z"]}`,
-		`{"name":"web","image":"nginx","boxes":["n1"]}`, // a node id only names a node that is no box
+		`{"name":"new"}`,
+		`{"name":"new","image":"nginx","mode":"global","replicas":2}`,
+		`{"name":"new","image":"nginx","mode":"job"}`,
+		`{"name":"new","image":"nginx","ports":[{"target":0}]}`,
+		`{"name":"new","image":"nginx","ports":[{"target":80,"protocol":"sctp"}]}`,
+		`{"name":"new","image":"nginx","ports":[{"target":80,"published":80},{"target":81,"published":80}]}`,
+		`{"name":"new","image":"nginx","env":{"1A":"x"}}`,
+		`{"name":"new","image":"nginx","boxes":["box-z"]}`,
+		`{"name":"new","image":"nginx","boxes":["n1"]}`, // a node id only names a node that is no box
 		`not json`,
 	} {
 		code, _ := callSwarm(t, true, swarmRoutes["create"], body)
@@ -357,15 +366,32 @@ func TestCreateSwarmServiceOnOneBox(t *testing.T) {
 	assert.Equal(t, data["id"], "new-service")
 }
 
-func TestCreateSwarmServiceOnSeveralBoxesLeavesTheOthersOut(t *testing.T) {
+func TestCreateSwarmServiceRefusesANameTaken(t *testing.T) {
 	f := newFakeSwarm(t)
+	code, answer := callSwarm(t, true, swarmRoutes["create"], `{"name":"web","image":"nginx","boxes":["box-a","box-b"]}`)
+	assert.Equal(t, code, http.StatusConflict)
+	assert.Equal(t, reasonOf(answer), "conflict")
+	// the label of the service that has the name is left alone
+	assert.Check(t, is.Len(f.called("POST /nodes/"), 0))
+}
+
+func TestCreateSwarmServiceOnSeveralBoxesLabelsTheirNodes(t *testing.T) {
+	f := newFakeSwarm(t)
+	f.nodes[2].Spec.Labels[nodeAllow+"agent2"] = "true" // left by an earlier service of that name
 	code, _ := callSwarm(t, true, swarmRoutes["create"], `{"name":"agent2","image":"exporter","mode":"global","boxes":["box-a","box-b"]}`)
 	assert.Equal(t, code, http.StatusOK)
 	var spec swarm.ServiceSpec
 	f.body(t, "POST /services/create", &spec)
 	assert.Assert(t, spec.Mode.Global != nil)
-	assert.DeepEqual(t, spec.TaskTemplate.Placement.Constraints, []string{"node.id!=n3"})
+	// a box that joins later has no such label: it is none of them
+	assert.DeepEqual(t, spec.TaskTemplate.Placement.Constraints, []string{"node.labels.recasaos.service.agent2==true"})
 	assert.Equal(t, spec.Labels[serviceBoxes], "box-a,box-b")
+	assert.DeepEqual(t, f.called("POST /nodes/"), []string{"POST /nodes/n1/update?version=0", "POST /nodes/n2/update?version=0", "POST /nodes/n3/update?version=0"})
+	assert.Equal(t, f.nodes[0].Spec.Labels[nodeAllow+"agent2"], "true")
+	assert.Equal(t, f.nodes[1].Spec.Labels[nodeAllow+"agent2"], "true")
+	assert.Equal(t, f.nodes[2].Spec.Labels[nodeAllow+"agent2"], "")
+	// the box labels stay
+	assert.Equal(t, f.nodes[0].Spec.Labels[nodeBoxID], "box-a")
 }
 
 func TestCreateSwarmServiceOnANodeThatIsNoBox(t *testing.T) {
@@ -379,8 +405,9 @@ func TestCreateSwarmServiceOnANodeThatIsNoBox(t *testing.T) {
 
 	code, _ = callSwarm(t, true, swarmRoutes["create"], `{"name":"web4","image":"nginx","boxes":["n3","box-b"]}`)
 	assert.Equal(t, code, http.StatusOK)
-	f.body(t, "POST /services/create", &spec)
-	assert.DeepEqual(t, spec.TaskTemplate.Placement.Constraints, []string{"node.id!=n1"})
+	assert.Equal(t, f.nodes[0].Spec.Labels[nodeAllow+"web4"], "")
+	assert.Equal(t, f.nodes[1].Spec.Labels[nodeAllow+"web4"], "true")
+	assert.Equal(t, f.nodes[2].Spec.Labels[nodeAllow+"web4"], "true")
 }
 
 func TestUpdateSwarmServiceRollsTheSpecOver(t *testing.T) {
@@ -439,8 +466,21 @@ func TestRemoveSwarmService(t *testing.T) {
 	code, _ := callSwarm(t, true, swarmRoutes["remove"], "")
 	assert.Equal(t, code, http.StatusOK)
 	assert.DeepEqual(t, f.called("DELETE"), []string{"DELETE /services/s1"})
+	assert.Check(t, is.Len(f.called("POST /nodes/"), 0))
 	code, _ = callSwarm(t, true, swarmRoutes["remove"], "")
 	assert.Equal(t, code, http.StatusNotFound)
+}
+
+func TestRemoveSwarmServiceOfSeveralBoxesTakesItsLabelOff(t *testing.T) {
+	f := newFakeSwarm(t)
+	f.services[1].Spec.Labels = map[string]string{serviceBoxes: "box-a,box-b"}
+	f.nodes[0].Spec.Labels[nodeAllow+"agent"] = "true"
+	f.nodes[1].Spec.Labels[nodeAllow+"agent"] = "true"
+	code, answer := callSwarm(t, true, func(a *AppManagement, c echo.Context) error { return a.RemoveSwarmService(c, "agent") }, "")
+	assert.Equal(t, code, http.StatusOK)
+	assert.DeepEqual(t, answer["data"], map[string]any{"id": "s2", "left": []any{}})
+	assert.DeepEqual(t, f.called("POST /nodes/"), []string{"POST /nodes/n1/update?version=0", "POST /nodes/n2/update?version=0"})
+	assert.Equal(t, f.nodes[0].Spec.Labels[nodeAllow+"agent"], "")
 }
 
 func deployBody(t *testing.T, name, file string) string {
@@ -458,6 +498,8 @@ func TestDeploySwarmStackRefusesWhatSwarmWouldDropOrWhatReadsTheBox(t *testing.T
 		"services:\n  a:\n    image: x\n    devices: [\"/dev/dri\"]\n":                                                 "devices",
 		"services:\n  a:\n    image: x\n    network_mode: host\n":                                                      "network_mode",
 		"services:\n  a:\n    image: x\n    tmpfs: /run\n":                                                             "tmpfs",
+		"services:\n  a:\n    image: x\n    ports: [\"127.0.0.1:8080:80\"]\n":                                          "ports",
+		"services:\n  a:\n    image: x\n    ports: [\"[::1]:8080:80\"]\n":                                              "ports",
 		"services:\n  a:\n    image: x\n    networks:\n      n:\n        ipv4_address: 10.0.0.9\nnetworks:\n  n: {}\n": "networks.n.ipv4_address",
 		"services:\n  a:\n    build: .\n":                                                                              "build",
 		"services:\n  a:\n    image: x\n    env_file: /etc/shadow\n":                                                   "env_file",
@@ -490,6 +532,23 @@ func TestDeploySwarmStackAnswersTheLoadersRefusal(t *testing.T) {
 		code, _ := callSwarm(t, true, swarmRoutes["deploy"], body)
 		assert.Equal(t, code, http.StatusBadRequest, body)
 	}
+}
+
+func TestDeploySwarmStackTakesPortsOnEveryAddress(t *testing.T) {
+	for _, ports := range []string{`["8080:80"]`, `["0.0.0.0:8080:80"]`, `["80"]`, `[{target: 80, published: 8080}]`} {
+		newFakeSwarm(t)
+		code, answer := callSwarm(t, true, swarmRoutes["deploy"], deployBody(t, "site", "services:\n  a:\n    image: x\n    ports: "+ports+"\n"))
+		assert.Equal(t, code, http.StatusOK, "%s: %v", ports, answer)
+	}
+}
+
+func TestDeploySwarmStackMakesNothingWhenAnExternalNetworkIsMissing(t *testing.T) {
+	f := newFakeSwarm(t)
+	file := "services:\n  a:\n    image: x\n    networks: [proxy, own]\nnetworks:\n  proxy:\n    external: true\n  own: {}\n"
+	code, answer := callSwarm(t, true, swarmRoutes["deploy"], deployBody(t, "site", file))
+	assert.Equal(t, code, http.StatusBadRequest, answer)
+	assert.Check(t, strings.Contains(answer["message"].(string), "proxy"), answer)
+	assert.Equal(t, len(f.called("POST")), 0)
 }
 
 func TestDeploySwarmStackCreatesItsNetworkAndServices(t *testing.T) {

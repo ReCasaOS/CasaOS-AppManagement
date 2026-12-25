@@ -14,6 +14,7 @@ import (
 	interp "github.com/docker/cli/cli/compose/interpolation"
 	"github.com/docker/cli/cli/compose/loader"
 	composetypes "github.com/docker/cli/cli/compose/types"
+	"github.com/docker/go-connections/nat"
 	"github.com/labstack/echo/v4"
 	"github.com/moby/moby/api/types/swarm"
 	mobyclient "github.com/moby/moby/client"
@@ -78,6 +79,9 @@ func scanStack(dict map[string]any) (refused []stackRefusal, ignored []stackRefu
 				ignored = append(ignored, stackRefusal{Key: key, Service: name, Why: why})
 			}
 		}
+		if key := restrictedPort(service["ports"]); key != "" {
+			refused = append(refused, stackRefusal{Key: "ports", Service: name, Why: key + ": Swarm publishes a port on every address of every box"})
+		}
 		labels := []any{service["labels"]}
 		if deploy, ok := service["deploy"].(map[string]any); ok {
 			labels = append(labels, deploy["labels"])
@@ -98,6 +102,32 @@ func scanStack(dict map[string]any) (refused []stackRefusal, ignored []stackRefu
 	}
 
 	return refused, ignored
+}
+
+// restrictedPort is the first port of a service bound to one address (127.0.0.1:8080:80, or a
+// long form's host_ip), which the stack loader drops without a word, or "".
+func restrictedPort(ports any) string {
+	list, _ := ports.([]any)
+	for _, port := range list {
+		ip := ""
+		switch p := port.(type) {
+		case string:
+			mappings, err := nat.ParsePortSpec(p)
+			if err == nil && len(mappings) > 0 {
+				ip = mappings[0].Binding.HostIP
+			}
+		case map[string]any:
+			ip = fmt.Sprint(p["host_ip"])
+			if p["host_ip"] == nil {
+				ip = ""
+			}
+		}
+		if ip != "" && ip != "0.0.0.0" && ip != "::" && ip != "[::]" {
+			return fmt.Sprint(port)
+		}
+	}
+
+	return ""
 }
 
 // composeLabel is a com.docker.compose.* key among labels in either form, or "": the box's
@@ -247,7 +277,13 @@ func deployStack(ctx context.Context, cli *mobyclient.Client, namespace convert.
 			declared[network] = struct{}{}
 		}
 	}
-	networks, _ := convert.Networks(namespace, config.Networks, declared)
+	networks, externals := convert.Networks(namespace, config.Networks, declared)
+	// what the file needs of the cluster is checked before anything is made
+	for _, name := range externals {
+		if _, err := cli.NetworkInspect(ctx, name, mobyclient.NetworkInspectOptions{}); err != nil {
+			return nil, fmt.Errorf("external network %s: %w", name, err)
+		}
+	}
 	filter := mobyclient.Filters{}.Add("label", convert.LabelNamespace+"="+namespace.Name())
 	existing, err := cli.NetworkList(ctx, mobyclient.NetworkListOptions{Filters: filter})
 	if err != nil {
