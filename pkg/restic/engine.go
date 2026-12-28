@@ -634,15 +634,25 @@ func (e *Engine) Fetch(ctx context.Context, destinationName, remotePath string) 
 
 // Runs lists the apps a repository holds backups of, or an app's runs by stamp.
 func (e *Engine) Runs(destinationName, appPath string) ([]string, error) {
-	// the interface this answers has no context to pass
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
-	all, err := e.snapshots(ctx, destinationName)
+	all, err := e.listed(destinationName)
 	if err != nil {
 		return nil, err
 	}
 
+	return runNames(all, appPath), nil
+}
+
+// listed is every snapshot of a destination, for the listings.
+func (e *Engine) listed(destinationName string) ([]snapshot, error) {
+	// the interface this answers has no context to pass
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	return e.snapshots(ctx, destinationName)
+}
+
+// runNames are the apps among the snapshots, or an app's stamps.
+func runNames(all []snapshot, appPath string) []string {
 	seen := map[string]bool{}
 	for _, snap := range all {
 		app, stamp := snap.tag("app"), snap.tag("stamp")
@@ -663,7 +673,7 @@ func (e *Engine) Runs(destinationName, appPath string) ([]string, error) {
 	}
 	sort.Strings(names)
 
-	return names, nil
+	return names
 }
 
 // Purge forgets one run -- every snapshot that shares its app and stamp -- and

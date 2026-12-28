@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -179,15 +180,31 @@ func (r *Router) Fetch(ctx context.Context, destinationName, remotePath string) 
 // Runs lists the apps a destination holds backups of, or an app's runs by stamp:
 // those of the repository and the stamped copies together.
 func (r *Router) Runs(destinationName, appPath string) ([]string, error) {
+	return r.Listing(destinationName)(appPath)
+}
+
+// Listing is Runs for one destination that reads the repository's snapshots once, on
+// the first question: restic reads the whole repository each time (CasaOS#421). It
+// does not see what changes afterwards, so it is for one pass over a destination.
+func (r *Router) Listing(destinationName string) func(appPath string) ([]string, error) {
 	if !r.Restic.Held(destinationName) {
-		return r.legacy.Runs(destinationName, appPath)
+		return func(appPath string) ([]string, error) { return r.legacy.Runs(destinationName, appPath) }
 	}
 
-	inRepository, err := r.Restic.Runs(destinationName, appPath)
-	if err != nil {
-		return nil, err
-	}
+	all := sync.OnceValues(func() ([]snapshot, error) { return r.Restic.listed(destinationName) })
 
+	return func(appPath string) ([]string, error) {
+		snapshots, err := all()
+		if err != nil {
+			return nil, err
+		}
+
+		return r.withStamped(destinationName, appPath, runNames(snapshots, appPath))
+	}
+}
+
+// withStamped adds the stamped copies to what the repository lists.
+func (r *Router) withStamped(destinationName, appPath string, inRepository []string) ([]string, error) {
 	stamped, err := r.legacy.Runs(destinationName, appPath)
 	if err != nil && !isNotFound(err) {
 		return nil, err

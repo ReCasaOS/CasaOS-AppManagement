@@ -21,6 +21,11 @@ type backupLister interface {
 	Runs(destinationName, appPath string) ([]string, error)
 }
 
+// onceLister is a backupLister that can answer a whole pass from one listing.
+type onceLister interface {
+	Listing(destinationName string) func(appPath string) ([]string, error)
+}
+
 // BackupHeldApp is one app a destination holds backups of.
 type BackupHeldApp struct {
 	App string `json:"app"`
@@ -35,7 +40,12 @@ type BackupHeldApp struct {
 // DestinationContents lists the apps a destination holds backups of, and their
 // runs, newest first. installed is what this box runs now.
 func DestinationContents(_ context.Context, lister backupLister, destination string, installed map[string]bool) ([]BackupHeldApp, error) {
-	apps, err := lister.Runs(destination, "")
+	runs := func(appPath string) ([]string, error) { return lister.Runs(destination, appPath) }
+	if once, ok := lister.(onceLister); ok {
+		runs = once.Listing(destination)
+	}
+
+	apps, err := runs("")
 	if err != nil {
 		return nil, fmt.Errorf("listing what `%s` holds: %w", destination, err)
 	}
@@ -43,7 +53,7 @@ func DestinationContents(_ context.Context, lister backupLister, destination str
 
 	held := make([]BackupHeldApp, 0, len(apps))
 	for _, app := range apps {
-		stamps, err := lister.Runs(destination, app)
+		stamps, err := runs(app)
 		if err != nil {
 			return nil, fmt.Errorf("listing the runs of `%s` at `%s`: %w", app, destination, err)
 		}
