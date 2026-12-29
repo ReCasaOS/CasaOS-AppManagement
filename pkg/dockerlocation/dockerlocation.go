@@ -400,6 +400,11 @@ func (m *Mover) CheckTarget(ctx context.Context, path string) Check {
 		return fail(err.Error())
 	}
 
+	// again on what a link names: a space would break the line in fstab
+	if !safePath.MatchString(c.Path) {
+		return fail("give a folder path of letters, digits and . _ - + @ only")
+	}
+
 	under := false
 	for _, root := range Roots {
 		if c.Path == root || strings.HasPrefix(c.Path, root+"/") {
@@ -422,6 +427,12 @@ func (m *Mover) CheckTarget(ctx context.Context, path string) Check {
 	c.FSType, c.FreeBytes = fsType, free
 	if !slices.Contains([]string{"ext4", "xfs", "btrfs"}, fsType) {
 		return fail("the drive's file system cannot hold Docker's data: it takes ext4, xfs or btrfs")
+	}
+
+	// a drive fstab names and that is not there: its folder is on the system
+	// disk, and the drive would hide the copy once mounted
+	if mp := m.missingMount(c.Path); mp != "" {
+		return fail(fmt.Sprintf("the drive of %s (in /etc/fstab) is not mounted", mp))
 	}
 
 	// a drive mounted by hand, or by the dashboard without fstab, may not be
@@ -538,18 +549,37 @@ func (m *Mover) mountPoint(path string) string {
 
 // inFstab reports whether /etc/fstab mounts something at mp.
 func (m *Mover) inFstab(mp string) bool {
+	return slices.Contains(m.fstabPoints(), mp)
+}
+
+// missingMount is a mount point fstab names at or above path where nothing is
+// mounted now; empty: none.
+func (m *Mover) missingMount(path string) string {
+	mounts := m.mounts()
+	for _, p := range m.fstabPoints() {
+		if p != "/" && (path == p || strings.HasPrefix(path, p+"/")) &&
+			!slices.ContainsFunc(mounts, func(e mountEntry) bool { return e.point == p }) {
+			return p
+		}
+	}
+	return ""
+}
+
+// fstabPoints lists where /etc/fstab mounts something.
+func (m *Mover) fstabPoints() []string {
 	b, err := os.ReadFile(m.path("/etc/fstab"))
 	if err != nil {
-		return false
+		return nil
 	}
+	var out []string
 	sc := bufio.NewScanner(strings.NewReader(string(b)))
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())
-		if len(f) >= 2 && !strings.HasPrefix(f[0], "#") && filepath.Clean(strings.ReplaceAll(f[1], `\040`, " ")) == mp {
-			return true
+		if len(f) >= 2 && !strings.HasPrefix(f[0], "#") && strings.HasPrefix(f[1], "/") {
+			out = append(out, filepath.Clean(strings.ReplaceAll(f[1], `\040`, " ")))
 		}
 	}
-	return false
+	return out
 }
 
 func emptyOrMissing(dir string) bool {
@@ -1037,12 +1067,11 @@ func (m *Mover) switchMounts(ctx context.Context, from, target string) (func() e
 		if err != nil {
 			return undo, err
 		}
-		remove, err := m.addFstabEntry(line)
-		if err != nil {
+		if err := m.addFstabEntry(line); err != nil {
 			return undo, err
 		}
 		undos = append(undos, func() error {
-			err := remove()
+			err := m.dropFstabEntries()
 			if _, rerr := m.Run(ctx, "systemctl", "daemon-reload"); rerr != nil {
 				err = errors.Join(err, rerr)
 			}

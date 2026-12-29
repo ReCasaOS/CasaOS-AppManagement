@@ -14,7 +14,7 @@ import (
 
 const (
 	fstabPath = "/etc/fstab"
-	fstabMark = "# Written by CasaOS: Docker's data is on this drive."
+	fstabMark = "# Written by CasaOS, Docker's data is on "
 )
 
 // fstabEntry is the line that mounts at boot what is mounted at mp now.
@@ -35,7 +35,7 @@ func (m *Mover) fstabEntry(ctx context.Context, mp string) (string, error) {
 	if fsRoot != "/" {
 		// a part of a file system is a btrfs subvolume, or a bind mount that
 		// a line by UUID would not reproduce
-		if fsType != "btrfs" || strings.ContainsAny(fsRoot, ",\\") {
+		if fsType != "btrfs" || strings.ContainsAny(fsRoot, ",\\") || !m.isSubvolume(ctx, mp) {
 			return "", errors.New(mp + " shows only a part of its drive")
 		}
 		options += ",subvol=" + fsRoot
@@ -43,24 +43,36 @@ func (m *Mover) fstabEntry(ctx context.Context, mp string) (string, error) {
 	return fmt.Sprintf("UUID=%s %s %s %s 0 0", uuid, mp, fsType, options), nil
 }
 
-// addFstabEntry appends line under the mark, and returns how to take it back.
-func (m *Mover) addFstabEntry(line string) (func() error, error) {
+// isSubvolume says whether mp is the root of a btrfs subvolume, which always
+// has inode 256: a plain folder bound there cannot be mounted by subvol=.
+func (m *Mover) isSubvolume(ctx context.Context, mp string) bool {
+	out, err := m.Run(ctx, "stat", "-c", "%i", mp)
+	return err == nil && strings.TrimSpace(out) == "256"
+}
+
+// addFstabEntry appends line under a comment naming its drive.
+func (m *Mover) addFstabEntry(line string) error {
 	old, err := os.ReadFile(m.path(fstabPath))
-	if err != nil {
-		return nil, err
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	content := string(old)
 	if content != "" && !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	if err := m.writeFstab(content + fstabMark + "\n" + line + "\n"); err != nil {
-		return nil, err
-	}
-	return func() error { return m.writeFstab(string(old)) }, nil
+	source, _, _ := strings.Cut(line, " ")
+	return m.writeFstab(content + fstabMark + source + "\n" + line + "\n")
 }
 
-// dropFstabEntries takes our lines out, and nothing else.
+// dropFstabEntries takes our lines out, and nothing else. They stay while a
+// mount unit does: without the drive's line, Docker would start at boot on an
+// empty folder made on the system disk.
 func (m *Mover) dropFstabEntries() error {
+	for _, a := range areas {
+		if exists(m.path(unitPath(a.unit))) {
+			return nil
+		}
+	}
 	b, err := os.ReadFile(m.path(fstabPath))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -69,17 +81,18 @@ func (m *Mover) dropFstabEntries() error {
 		return err
 	}
 	var kept []string
-	ours := false
+	source := "" // the drive the comment just read names
 	found := false
 	for _, l := range strings.Split(string(b), "\n") {
-		switch {
-		case l == fstabMark:
-			ours, found = true, true
-		case ours:
-			ours = false
-		default:
+		if s, ok := strings.CutPrefix(l, fstabMark); ok {
+			source, found = s, true
+			continue
+		}
+		// only the line we wrote: ours may have been removed by hand
+		if source == "" || !strings.HasPrefix(l, source+" ") {
 			kept = append(kept, l)
 		}
+		source = ""
 	}
 	if !found {
 		return nil
