@@ -46,9 +46,9 @@ const (
 	PhaseFailed    = "failed" // nothing changed, or everything was put back
 )
 
-// Roots may hold Docker's data: the data folder and the drives mounted under
-// /media.
-var Roots = []string{"/DATA", "/media"}
+// Roots may hold Docker's data: the data folder, and the drives mounted under
+// /media (by the dashboard) or /mnt (by hand).
+var Roots = []string{"/DATA", "/media", "/mnt"}
 
 // what is moved: the folder the service uses, and the name of its copy in
 // the target folder
@@ -425,9 +425,12 @@ func (m *Mover) CheckTarget(ctx context.Context, path string) Check {
 	}
 
 	// a drive mounted by hand, or by the dashboard without fstab, may not be
-	// there yet when Docker starts at boot
+	// there yet when Docker starts at boot: the move adds its line, and refuses
+	// a mount no line can describe
 	if mp := m.mountPoint(c.Path); mp != "/" && !m.inFstab(mp) {
-		return fail(fmt.Sprintf("the drive at %s is not mounted at boot (it is not in /etc/fstab), so Docker could start without it", mp))
+		if _, err := m.fstabEntry(ctx, mp); err != nil {
+			return fail(fmt.Sprintf("the drive at %s is not mounted at boot (it is not in /etc/fstab), and cannot be added: %v", mp, err))
+		}
 	}
 
 	for _, a := range areas {
@@ -822,6 +825,10 @@ func (m *Mover) move(target string) {
 
 // finish records a move that ended well.
 func (m *Mover) finish(from, target string) {
+	if target == Default {
+		// a line left behind is nofail and only mounts the drive: no failure
+		_ = m.dropFstabEntries()
+	}
 	old := m.oldCopy(from)
 	m.set(func(s *State) {
 		s.Phase, s.Message, s.FinishedAt = PhaseDone, "", now()
@@ -1022,6 +1029,26 @@ func (m *Mover) switchMounts(ctx context.Context, from, target string) (func() e
 	}
 
 	stuckOf := map[string]*bool{}
+
+	// first, so that it is undone last: the units wait for the drive's mount,
+	// which systemd reads from fstab
+	if mp := m.mountPoint(target); mp != "/" && !m.inFstab(mp) {
+		line, err := m.fstabEntry(ctx, mp)
+		if err != nil {
+			return undo, err
+		}
+		remove, err := m.addFstabEntry(line)
+		if err != nil {
+			return undo, err
+		}
+		undos = append(undos, func() error {
+			err := remove()
+			if _, rerr := m.Run(ctx, "systemctl", "daemon-reload"); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+			return err
+		})
+	}
 
 	for _, a := range areas {
 		if !exists(m.path(filepath.Join(target, a.name))) {
@@ -1728,6 +1755,10 @@ func (m *Mover) backToDefault(ctx context.Context, target string) error {
 		if err := renameSynced(m.path(a.live+oldSuffix), m.path(a.live)); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	errs = append(errs, m.dropFstabEntries())
+	if _, err := m.Run(ctx, "systemctl", "daemon-reload"); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
