@@ -156,3 +156,18 @@ func TestCheckRefusesUnsafeAndMissingDrives(t *testing.T) {
 		t.Errorf("an unmounted drive: %+v", c)
 	}
 }
+
+func TestWriteFstabKeepsTheMode(t *testing.T) {
+	m := host(t)
+	for _, mode := range []os.FileMode{0o600, 0o664} {
+		if err := os.Chmod(m.path("/etc/fstab"), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.addFstabEntry("UUID=abc /mnt/ssd ext4 defaults,nofail 0 0"); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := os.Stat(m.path("/etc/fstab")); err != nil || st.Mode().Perm() != mode {
+			t.Errorf("mode %v, want %v (%v)", st.Mode().Perm(), mode, err)
+		}
+	}
+}

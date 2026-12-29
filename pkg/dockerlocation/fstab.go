@@ -104,8 +104,20 @@ func (m *Mover) dropFstabEntries() error {
 // writeFstab replaces the file in one step: a power cut leaves the old one or
 // the new one, never half a file the machine would not boot from.
 func (m *Mover) writeFstab(content string) error {
+	// with the mode the file has: it may hold credentials
+	mode := os.FileMode(0o644)
+	if st, err := os.Stat(m.path(fstabPath)); err == nil {
+		mode = st.Mode().Perm()
+	}
 	tmp := m.path(fstabPath + newSuffix)
-	if err := writeSynced(tmp, []byte(content), 0o644); err != nil {
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := writeSynced(tmp, []byte(content), mode); err != nil {
+		return err
+	}
+	// the umask may have taken bits away
+	if err := os.Chmod(tmp, mode); err != nil {
 		return err
 	}
 	return renameSynced(tmp, m.path(fstabPath))
