@@ -32,10 +32,11 @@ func (m *Mover) fstabEntry(ctx context.Context, mp string) (string, error) {
 	uuid, fsType, fsRoot := f[0], f[1], f[2]
 
 	options := "defaults,nofail"
-	if fsRoot != "/" {
+	// always said on btrfs: the drive's default subvolume may not be its top
+	if fsRoot != "/" || fsType == "btrfs" {
 		// a part of a file system is a btrfs subvolume, or a bind mount that
 		// a line by UUID would not reproduce
-		if fsType != "btrfs" || strings.ContainsAny(fsRoot, ",\\") || !m.isSubvolume(ctx, mp) {
+		if fsType != "btrfs" || strings.ContainsAny(fsRoot, ",\\") || (fsRoot != "/" && !m.isSubvolume(ctx, mp)) {
 			return "", errors.New(mp + " shows only a part of its drive")
 		}
 		options += ",subvol=" + fsRoot
@@ -60,8 +61,8 @@ func (m *Mover) addFstabEntry(line string) error {
 	if content != "" && !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	source, _, _ := strings.Cut(line, " ")
-	return m.writeFstab(content + fstabMark + source + "\n" + line + "\n")
+	f := strings.Fields(line)
+	return m.writeFstab(content + fstabMark + f[0] + " " + f[1] + "\n" + line + "\n")
 }
 
 // dropFstabEntries takes our lines out, and nothing else. They stay while a

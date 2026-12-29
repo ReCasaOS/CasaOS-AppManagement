@@ -41,6 +41,7 @@ func TestFstabEntry(t *testing.T) {
 	for out, want := range map[string]string{
 		"abc ext4 /\n":      "UUID=abc /mnt/ssd ext4 defaults,nofail 0 0",
 		"abc btrfs /@data":  "UUID=abc /mnt/ssd btrfs defaults,nofail,subvol=/@data 0 0",
+		"abc btrfs /":       "UUID=abc /mnt/ssd btrfs defaults,nofail,subvol=/ 0 0",
 		"abc btrfs /folder": "", // a bind mount on btrfs
 		"abc ext4 /folder":  "", // a bind mount
 		"ext4 /":            "", // no UUID
@@ -69,7 +70,7 @@ func TestSwitchWritesFstabAndUndoTakesItBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fstab(m); got != before+fstabMark+"UUID=abc\nUUID=abc /mnt/ssd ext4 defaults,nofail 0 0\n" {
+	if got := fstab(m); got != before+fstabMark+"UUID=abc /mnt/ssd\nUUID=abc /mnt/ssd ext4 defaults,nofail 0 0\n" {
 		t.Fatalf("fstab:\n%s", got)
 	}
 	if err := undo(); err != nil {
@@ -130,7 +131,7 @@ func TestDropFstabEntriesAfterAHandEdit(t *testing.T) {
 	m := host(t)
 	before := fstab(m)
 	other := "UUID=2 /srv ext4 defaults 0 2\n"
-	os.WriteFile(m.path("/etc/fstab"), []byte(before+fstabMark+"UUID=abc\n"+other), 0o644)
+	os.WriteFile(m.path("/etc/fstab"), []byte(before+fstabMark+"UUID=abc /mnt/ssd\n"+other), 0o644)
 	if err := m.dropFstabEntries(); err != nil {
 		t.Fatal(err)
 	}
