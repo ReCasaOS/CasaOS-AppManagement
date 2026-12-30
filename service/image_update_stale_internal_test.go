@@ -19,12 +19,18 @@ import (
 // for each, which is all a check of every app needs before it asks the registries.
 func appsInDocker(t *testing.T, services map[string]string) {
 	t.Helper()
+	appsInDockerFrom(t, services, nil)
+}
+
+// appsInDockerFrom is appsInDocker with, by app, the image its container was created from.
+func appsInDockerFrom(t *testing.T, services, images map[string]string) {
+	t.Helper()
 
 	containers := []container.Summary{}
 	for name, service := range services {
 		file := filepath.Join(t.TempDir(), common.ComposeYAMLFileName)
 		assert.NilError(t, os.WriteFile(file, []byte("name: "+name+"\nservices:\n  app:\n    "+service+"\n"), 0o600))
-		containers = append(containers, container.Summary{ID: name, State: "running", Labels: map[string]string{
+		containers = append(containers, container.Summary{ID: name, Image: images[name], State: "running", Labels: map[string]string{
 			api.ProjectLabel: name, api.ServiceLabel: "app", api.ConfigFilesLabel: file,
 		}})
 	}
