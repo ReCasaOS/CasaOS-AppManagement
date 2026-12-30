@@ -7,6 +7,7 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/client"
 )
 
@@ -74,6 +75,11 @@ func (e *Every) ContainerStatsOneShot(ctx context.Context, id string) (container
 	return ask(e, id, func(cli *client.Client) (container.StatsResponseReader, error) {
 		return cli.ContainerStatsOneShot(ctx, id)
 	})
+}
+
+// ContainerEvents is Docker's stream of events alone: Podman comes and goes, and has its own.
+func (e *Every) ContainerEvents(ctx context.Context, o events.ListOptions) (<-chan events.Message, <-chan error) {
+	return e.docker.Events(ctx, o)
 }
 
 // ask puts the question to Docker, then to Podman when Docker does not know the container; to

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/events"
 	"gotest.tools/v3/assert"
 )
 
@@ -20,6 +21,9 @@ type fakeAPI struct {
 	listOpts   container.ListOptions
 	listCtx    context.Context
 	inspectCtx context.Context
+	lists      atomic.Int32
+	listErr    error
+	streams    chan *fakeStream // every event stream opened
 	closed     atomic.Int32
 	inFlight   atomic.Int32
 	peak       atomic.Int32
@@ -30,7 +34,11 @@ type fakeAPI struct {
 type ctxKey struct{}
 
 func (f *fakeAPI) ContainerList(ctx context.Context, o container.ListOptions) ([]container.Summary, error) {
+	f.lists.Add(1)
 	f.listOpts, f.listCtx = o, ctx
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	return []container.Summary{{ID: "a"}}, nil
 }
 
@@ -53,6 +61,21 @@ func (f *fakeAPI) ContainerStatsOneShot(ctx context.Context, id string) (contain
 	}
 	time.Sleep(5 * time.Millisecond)
 	return body(`{"id":"` + id + `"}`), nil
+}
+
+type fakeStream struct {
+	options  events.ListOptions
+	messages chan events.Message
+	errs     chan error
+}
+
+func (f *fakeAPI) ContainerEvents(ctx context.Context, o events.ListOptions) (<-chan events.Message, <-chan error) {
+	s := &fakeStream{options: o, messages: make(chan events.Message), errs: make(chan error, 1)}
+	select {
+	case f.streams <- s:
+	case <-ctx.Done():
+	}
+	return s.messages, s.errs
 }
 
 func (f *fakeAPI) Close() error { f.closed.Add(1); return nil }

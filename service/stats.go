@@ -73,7 +73,10 @@ func StartStats(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var follower sync.WaitGroup
+		follower.Go(func() { source.Follow(ctx) })
 		sampler.Run(ctx)
+		follower.Wait()
 	}()
 	statsCancel, statsDone, statsSource, statsBus = cancel, done, source, bus
 	statsSampler.Store(sampler)

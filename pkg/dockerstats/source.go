@@ -10,9 +10,10 @@ import (
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/events"
 )
 
-// Sampling cost: NOT MEASURED YET (docs/stats-sampling-cost.md). Strategy A, bounded
+// Sampling cost: measured on one box only (docs/stats-sampling-cost.md). Strategy A, bounded
 // one-shot polling, is the default; per-container streams replace it only if polling
 // measures over 0.5 % of one core with 30 containers.
 
@@ -43,14 +44,16 @@ type dockerAPI interface {
 	ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error)
 	ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error)
 	ContainerStatsOneShot(ctx context.Context, id string) (container.StatsResponseReader, error)
+	ContainerEvents(ctx context.Context, options events.ListOptions) (<-chan events.Message, <-chan error)
 	Close() error
 }
 
 // DockerSource reads the containers of every engine through one client shared for the life of the process.
 type DockerSource struct {
-	api  dockerAPI
-	once sync.Once
-	err  error
+	api   dockerAPI
+	cache listCache
+	once  sync.Once
+	err   error
 }
 
 func NewDockerSource() (*DockerSource, error) {
@@ -67,8 +70,20 @@ func (d *DockerSource) Close() error {
 	return d.err
 }
 
+// List answers from the last list while Follow has seen nothing change since. Not on a box with
+// Podman, whose events are not followed.
 func (d *DockerSource) List(ctx context.Context) ([]container.Summary, error) {
-	return d.api.ContainerList(ctx, container.ListOptions{All: true})
+	keep, now := !podmanHere(), time.Now()
+	if keep {
+		if list, ok := d.cache.get(now); ok {
+			return list, nil
+		}
+	}
+	list, err := d.api.ContainerList(ctx, container.ListOptions{All: true})
+	if err == nil && keep {
+		d.cache.put(list, now)
+	}
+	return list, err
 }
 
 func (d *DockerSource) Inspect(ctx context.Context, id string) (container.InspectResponse, error) {
