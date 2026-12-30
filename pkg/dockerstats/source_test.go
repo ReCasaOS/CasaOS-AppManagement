@@ -282,8 +282,10 @@ func TestDockerIsListedOnlyWhenSomethingMayHaveChanged(t *testing.T) {
 		}
 
 		podman = true
+		event("start")
 		assert.Equal(t, asks(3), 3, "with Podman")
 		podman = false
+		assert.Equal(t, asks(2), 1, "Podman is gone, and its containers with it")
 
 		f.errs <- errors.New("Docker restarts")
 		synctest.Wait()

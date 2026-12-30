@@ -88,12 +88,12 @@ func (d *DockerSource) Close() error {
 // a list costs Docker far more than the stats. Podman's events are not followed, so a box with it is
 // always asked. Not for concurrent use.
 func (d *DockerSource) List(ctx context.Context) ([]container.Summary, error) {
-	now, changed := time.Now(), d.changedAt.Load()
-	if changed != nil && d.listedAt.Sub(*changed) >= listSettle && now.Sub(d.listedAt) < listEvery && !podmanHere() {
+	now, changed, podman := time.Now(), d.changedAt.Load(), podmanHere()
+	if !podman && changed != nil && d.listedAt.Sub(*changed) >= listSettle && now.Sub(d.listedAt) < listEvery {
 		return d.list, nil
 	}
 	list, err := d.api.ContainerList(ctx, container.ListOptions{All: true})
-	if err == nil {
+	if err == nil && !podman { // Podman's containers must go when it does
 		d.list, d.listedAt = list, now
 	}
 	return list, err
