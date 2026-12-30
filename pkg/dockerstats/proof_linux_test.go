@@ -113,7 +113,7 @@ func TestProof(t *testing.T) {
 		assert.NilError(t, err)
 		ctx, cancel := context.WithCancel(context.Background())
 		runDone := make(chan struct{})
-		go src.Follow(ctx) // as the service does
+		go src.Follow(ctx)
 		go func() { s.Run(ctx); close(runDone) }()
 		stopped := false
 		stop := func() {

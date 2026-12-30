@@ -26,18 +26,18 @@ var t0 = time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 
 const alertItem = "container:x"
 
-type emittedEvents struct {
+type events struct {
 	mu  sync.Mutex
 	all []stats.Event
 }
 
-func (e *emittedEvents) emit(ev stats.Event) {
+func (e *events) emit(ev stats.Event) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.all = append(e.all, ev)
 }
 
-func (e *emittedEvents) states() []string {
+func (e *events) states() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var s []string
@@ -47,20 +47,20 @@ func (e *emittedEvents) states() []string {
 	return s
 }
 
-func (e *emittedEvents) first() stats.Event {
+func (e *events) first() stats.Event {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.all[0]
 }
 
 // wired opens a store and an evaluator in one directory, hooked the only way services do it.
-func wired(t *testing.T, clock stats.Clock, rules ...stats.Rule) (*stats.Store, *stats.Evaluator, *emittedEvents, string) {
+func wired(t *testing.T, clock stats.Clock, rules ...stats.Rule) (*stats.Store, *stats.Evaluator, *events, string) {
 	t.Helper()
 	dir := t.TempDir()
 	store, err := stats.Open(dir, clock)
 	assert.NilError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
-	ev := &emittedEvents{}
+	ev := &events{}
 	eval, err := stats.NewEvaluator(store, dir, ev.emit)
 	assert.NilError(t, err)
 	store.SetOnMinute(eval.OnMinute)
