@@ -731,6 +731,10 @@ func backwardsReason(localImage, storeImage string) string {
 // A catalogue level with the file was one too: what its tag publishes is not what runs.
 // A pair of tags nothing can order says nothing here: backwardsReason has its own answer.
 func behindRunningReason(composeApp, storeComposeApp *ComposeApp) string {
+	// the update of a git app writes its own file back, whatever the store names (composeYAMLForUpdate)
+	if isGitApp(composeApp.Name) {
+		storeComposeApp = nil
+	}
 	targets := targetImages(composeApp, nil, storeComposeApp)
 	for _, name := range sortedServiceNames(composeApp.Services) {
 		for _, running := range runningReferences(composeApp.Name, name) {
@@ -744,19 +748,29 @@ func behindRunningReason(composeApp, storeComposeApp *ComposeApp) string {
 }
 
 // behind says that both images are of one repository and that a's tag is a version before b's.
-// `6.4` is not behind `6.4.2`: it is the whole series, and may be on a later one by now.
 func behind(a, b string) bool {
 	if !sameRepository(a, b) {
 		return false
 	}
 	aTag, _ := tagOf(a)
 	bTag, _ := tagOf(b)
-	if aTag == "" || bTag == "" || strings.HasPrefix(bTag, aTag+".") {
+	if aTag == "" || bTag == "" || inSeries(bTag, aTag) {
 		return false
 	}
 	order, ordered := compareTags(aTag, bTag)
 
 	return ordered && order < 0
+}
+
+// inSeries says that series is a whole series of versions and tag one of them: `6.4` is not
+// behind `6.4.2`, it may be on a later one by now. Nor is `v6.4`, or `15-alpine3` behind
+// `15.4-alpine3.20`.
+func inSeries(tag, series string) bool {
+	within := func(part, of string) bool { return part == of || strings.HasPrefix(part, of+".") }
+	number, variant, _ := strings.Cut(strings.TrimPrefix(tag, "v"), "-")
+	seriesNumber, seriesVariant, _ := strings.Cut(strings.TrimPrefix(series, "v"), "-")
+
+	return within(number, seriesNumber) && (seriesVariant == "" || within(variant, seriesVariant))
 }
 
 // tagOf is a reference's tag, read before the digest that pins it, and whether a digest

@@ -76,6 +76,15 @@ func TestAnUpdateNeverGoesBehindTheRunningVersion(t *testing.T) {
 		{"another repository", file, file, []string{"syncthing/syncthing:2.1.7"}, true},
 		{"a word for a tag", "linuxserver/syncthing:latest", "linuxserver/syncthing:1.29.0", []string{"linuxserver/syncthing:2.1.7"}, true},
 		{"the file names a whole series", "linuxserver/syncthing:2.1", "linuxserver/syncthing:2.1", []string{"linuxserver/syncthing:2.1.7"}, true},
+		{"a whole series, written with a v", "linuxserver/syncthing:v2.1", "linuxserver/syncthing:v2.1", []string{"linuxserver/syncthing:2.1.7"}, true},
+		{"a whole series of a variant", "linuxserver/syncthing:2-alpine", "linuxserver/syncthing:2-alpine", []string{"linuxserver/syncthing:2.1.7-alpine"}, true},
+		{"a whole series, a variant of it runs", "linuxserver/syncthing:2.1", "linuxserver/syncthing:2.1", []string{"linuxserver/syncthing:2.1.7-alpine"}, true},
+		{"a variant with a series of its own", "linuxserver/syncthing:2-alpine3", "linuxserver/syncthing:2-alpine3", []string{"linuxserver/syncthing:2-alpine3.20"}, true},
+		{"a series of versions and of a variant", "linuxserver/syncthing:2-alpine3", "linuxserver/syncthing:2-alpine3", []string{"linuxserver/syncthing:2.1.7-alpine3.20"}, true},
+		{"a variant with a series of its own, written with a v", "linuxserver/syncthing:v2-alpine3", "linuxserver/syncthing:v2-alpine3", []string{"linuxserver/syncthing:2-alpine3.20"}, true},
+		{"the version before, in a series of a variant", "linuxserver/syncthing:2.1.6-alpine3", "linuxserver/syncthing:2.1.6-alpine3", []string{"linuxserver/syncthing:2.1.7-alpine3.20"}, false},
+		{"a version of a variant", "linuxserver/syncthing:2.0-alpine", "linuxserver/syncthing:2.0-alpine", []string{"linuxserver/syncthing:2.1.7-alpine"}, false},
+		{"an older series of a variant", "linuxserver/syncthing:1-alpine", "linuxserver/syncthing:1-alpine", []string{"linuxserver/syncthing:2.1.7-alpine"}, false},
 	}
 
 	for _, c := range cases {
@@ -94,6 +103,25 @@ func TestAnUpdateNeverGoesBehindTheRunningVersion(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The update of a git app writes its repository's file back, whatever the store names: a store
+// ahead of the container says nothing about what gets installed.
+func TestAGitAppIsComparedOnItsOwnFile(t *testing.T) {
+	gitAppsIn(t)
+	app := syncthingOn(t, "linuxserver/syncthing:1.29.0")
+	store := syncthingOn(t, "linuxserver/syncthing:2.2.0")
+	runs(t, app, "linuxserver/syncthing:2.1.7")
+
+	offered, reason, err := NewAppStoreManagement().IsUpdateAvailableWith(app, store)
+	assert.NilError(t, err)
+	assert.Assert(t, offered, reason)
+
+	assert.NilError(t, saveGitApp(&gitApp{App: app.Name, Origin: gitOriginCreated, Dir: t.TempDir()}))
+	offered, reason, err = NewAppStoreManagement().IsUpdateAvailableWith(app, store)
+	assert.NilError(t, err)
+	assert.Assert(t, !offered)
+	assert.Equal(t, reason, "service syncthing: the update would install linuxserver/syncthing:1.29.0, behind the linuxserver/syncthing:2.1.7 its container runs")
 }
 
 // Both checks read what runs, also when the registry does not answer: the one of every app,
@@ -127,11 +155,25 @@ func TestTheChecksSeeAContainerAheadOfItsComposeFile(t *testing.T) {
 	assert.Equal(t, len(runningReferences("ahead", "app")), 0)
 	apps, err := MyService.Compose().List(context.Background())
 	assert.NilError(t, err)
-	assert.ErrorContains(t, CheckImageUpdatesForApp(context.Background(), apps["ahead"]), "registry")
+	// an answer from before the check, which is kept for an hour, does not outlive it
 	MyService.AppStoreManagement().ForgetUpgradable("ahead")
+	_, reason := MyService.AppStoreManagement().UpdateAvailability(apps["ahead"])
+	assert.Equal(t, reason, "")
+	assert.ErrorContains(t, CheckImageUpdatesForApp(context.Background(), apps["ahead"]), "registry")
 	offered, reason := MyService.AppStoreManagement().UpdateAvailability(apps["ahead"])
 	assert.Assert(t, !offered)
 	assert.Equal(t, reason, "service app: the update would install localhost:1/acme/app:1.0, behind the localhost:1/acme/app:2.0 its container runs")
+
+	// a badge set before the container moved goes with the button's own check, registry or not,
+	// also for the next start; an app nobody has checked gets no answer from a failed check
+	assert.Assert(t, ImageUpdateAvailable("ahead") == nil)
+	rememberOffered(map[string]bool{"ahead": true})
+	assert.ErrorContains(t, CheckImageUpdatesForApp(context.Background(), apps["ahead"]), "registry")
+	assert.Assert(t, !*ImageUpdateAvailable("ahead"), "the badge still offers what the button refuses")
+	LoadImageUpdates()
+	assert.Assert(t, !*ImageUpdateAvailable("ahead"))
+	assert.ErrorContains(t, CheckImageUpdatesForApp(context.Background(), apps["level"]), "registry")
+	assert.Assert(t, *ImageUpdateAvailable("level"), "an unreachable registry alone changes nothing")
 
 	// a save of the settings recreates the container from the file: nothing is ahead any more
 	settleImageUpdates(apps["ahead"])

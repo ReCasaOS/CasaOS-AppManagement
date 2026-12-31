@@ -314,23 +314,29 @@ func CheckImageUpdatesForApp(ctx context.Context, composeApp *ComposeApp) error 
 	rememberRunning(composeApp.Name, startedFrom(composeApp, containers[composeApp.Name]))
 	only := map[string]*ComposeApp{composeApp.Name: composeApp}
 	moved, reason := movedServices(ctx, cli, composeApp, containers[composeApp.Name], checkRegistries(ctx, distinctImages(only)))
+	if reason == "" {
+		// scoped, because asking what the button would do reads this same lock
+		func() {
+			imageUpdates.Lock()
+			defer imageUpdates.Unlock()
+			imageUpdates.registry[composeApp.Name] = len(moved) > 0
+			imageUpdates.moved[composeApp.Name] = moved
+		}()
+	}
+
+	MyService.AppStoreManagement().ForgetUpgradable(composeApp.Name)
+	// Without an answer from the registry too: what runs may have changed under the badge, as
+	// in the check of every app.
+	if reason == "" || ImageUpdateAvailable(composeApp.Name) != nil {
+		rememberOffered(map[string]bool{
+			composeApp.Name: MyService.AppStoreManagement().IsUpdateAvailable(composeApp),
+		})
+	}
+	saveImageUpdates()
+
 	if reason != "" {
 		return fmt.Errorf("%s: %s", composeApp.Name, reason)
 	}
-
-	// scoped, because asking what the button would do reads this same lock
-	func() {
-		imageUpdates.Lock()
-		defer imageUpdates.Unlock()
-		imageUpdates.registry[composeApp.Name] = len(moved) > 0
-		imageUpdates.moved[composeApp.Name] = moved
-	}()
-
-	MyService.AppStoreManagement().ForgetUpgradable(composeApp.Name)
-	rememberOffered(map[string]bool{
-		composeApp.Name: MyService.AppStoreManagement().IsUpdateAvailable(composeApp),
-	})
-	saveImageUpdates()
 
 	return nil
 }
