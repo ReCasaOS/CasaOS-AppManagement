@@ -264,31 +264,30 @@ func (a *AppStoreManagement) UnregisterAppStore(appStoreID uint) error {
 	return nil
 }
 
-func (a *AppStoreManagement) AppStoreMap() (map[string]AppStore, error) {
-	appStoreMap := lo.SliceToMap(config.ServerInfo.AppStoreList, func(appStoreURL string) (string, AppStore) {
+// registeredAppStores is the stores in the order of the configuration file, the order they
+// were added in. An app several stores publish is the first one's, for every reader: a map
+// here gave a random store at each lookup, so an update could be checked against one store
+// and written from another (CasaOS#427, CasaOS#430).
+func (a *AppStoreManagement) registeredAppStores() []AppStore {
+	appStores := []AppStore{}
+	for _, appStoreURL := range config.ServerInfo.AppStoreList {
 		appStore, err := AppStoreByURL(appStoreURL)
 		if err != nil {
-			return "", nil
+			logger.Error("failed to construct appstore", zap.Error(err), zap.String("appstoreURL", appStoreURL))
+			continue
 		}
-		return appStoreURL, appStore
-	})
+		appStores = append(appStores, appStore)
+	}
 
-	delete(appStoreMap, "")
-
-	return appStoreMap, nil
+	return appStores
 }
 
 // AppStore interface
 func (a *AppStoreManagement) CategoryMap() (map[string]codegen.CategoryInfo, error) {
-	appStoreMap, err := a.AppStoreMap()
-	if err != nil {
-		return nil, err
-	}
-
 	allFailed := true
 
 	categoryMap := map[string]codegen.CategoryInfo{}
-	for _, appStore := range appStoreMap {
+	for _, appStore := range a.registeredAppStores() {
 		c, err := appStore.CategoryMap()
 		if err != nil {
 			logger.Error("error while loading category map", zap.Error(err))
@@ -298,13 +297,16 @@ func (a *AppStoreManagement) CategoryMap() (map[string]codegen.CategoryInfo, err
 		allFailed = false
 
 		for name, category := range c {
-			categoryMap[name] = category
+			if _, ok := categoryMap[name]; !ok {
+				categoryMap[name] = category
+			}
 		}
 	}
 
 	if allFailed {
 		logger.Info("all appstores failed to load category map, using default")
 
+		var err error
 		categoryMap, err = a.defaultAppStore.CategoryMap()
 		if err != nil {
 			return nil, err
@@ -346,16 +348,10 @@ func (a *AppStoreManagement) CategoryMap() (map[string]codegen.CategoryInfo, err
 }
 
 func (a *AppStoreManagement) Recommend() ([]string, error) {
-	appStoreMap, err := a.AppStoreMap()
-	if err != nil {
-		logger.Error("error while loading appstore map", zap.Error(err))
-		return nil, err
-	}
-
 	allFailed := true
 
 	recommend := []string{}
-	for _, appStore := range appStoreMap {
+	for _, appStore := range a.registeredAppStores() {
 		r, err := appStore.Recommend()
 		if err != nil {
 			logger.Error("error while getting appstore recommend", zap.Error(err))
@@ -377,7 +373,7 @@ func (a *AppStoreManagement) Recommend() ([]string, error) {
 	}
 
 	logger.Info("Using default appstore")
-	recommend, err = a.defaultAppStore.Recommend()
+	recommend, err := a.defaultAppStore.Recommend()
 	if err != nil {
 		logger.Error("error while getting default appstore recommend list", zap.Error(err))
 		return nil, err
@@ -389,14 +385,9 @@ func (a *AppStoreManagement) Recommend() ([]string, error) {
 func (a *AppStoreManagement) Catalog() (map[string]*ComposeApp, error) {
 	catalog := map[string]*ComposeApp{}
 
-	appStoreMap, err := a.AppStoreMap()
-	if err != nil {
-		return nil, err
-	}
-
 	allFailed := true
 
-	for _, appStore := range appStoreMap {
+	for _, appStore := range a.registeredAppStores() {
 
 		c, err := appStore.Catalog()
 		if err != nil {
@@ -406,7 +397,9 @@ func (a *AppStoreManagement) Catalog() (map[string]*ComposeApp, error) {
 
 		allFailed = false
 		for storeAppID, composeApp := range c {
-			catalog[storeAppID] = composeApp
+			if _, ok := catalog[storeAppID]; !ok {
+				catalog[storeAppID] = composeApp
+			}
 		}
 	}
 
@@ -421,7 +414,7 @@ func (a *AppStoreManagement) Catalog() (map[string]*ComposeApp, error) {
 	}
 
 	logger.Info("Using default appstore")
-	catalog, err = a.defaultAppStore.Catalog()
+	catalog, err := a.defaultAppStore.Catalog()
 	if err != nil {
 		return map[string]*ComposeApp{}, err
 	}
@@ -434,13 +427,12 @@ func (a *AppStoreManagement) UpdateCatalog() error {
 	// the appstore may be change in runtime.
 	config.ReloadConfig()
 
-	appStoreMap, err := a.AppStoreMap()
-	if err != nil {
-		return err
-	}
-
-	for url, appStore := range appStoreMap {
-		if err := appStore.UpdateCatalog(); err != nil {
+	for _, url := range config.ServerInfo.AppStoreList {
+		appStore, err := AppStoreByURL(url)
+		if err == nil {
+			err = appStore.UpdateCatalog()
+		}
+		if err != nil {
 			logger.Error("error while updating catalog for app store", zap.Error(err), zap.String("url", url))
 		}
 	}
@@ -452,12 +444,7 @@ func (a *AppStoreManagement) UpdateCatalog() error {
 }
 
 func (a *AppStoreManagement) ComposeApp(id string) (*ComposeApp, error) {
-	appStoreMap, err := a.AppStoreMap()
-	if err != nil {
-		return nil, err
-	}
-
-	for _, appStore := range appStoreMap {
+	for _, appStore := range a.registeredAppStores() {
 		composeApp, appErr := appStore.ComposeApp(id)
 		if appErr != nil {
 			logger.Error("error while getting appstore compose app", zap.Error(appErr))
@@ -688,16 +675,16 @@ func (a *AppStoreManagement) IsUpdateAvailableWith(composeApp *ComposeApp, store
 	return false, kept, nil
 }
 
-// backwardsReason says why writing storeImage over localImage must not be offered as
-// an update, or "" when it is safe to offer.
+// backwardsReason says why storeImage must not be written over localImage by an update,
+// or "" when it may be. The offer asks it, and the write again (updatedComposeYAML).
 //
 // An update overwrites the installed image with the catalogue's, in whichever
 // direction that moves the version, so a catalogue that has fallen behind what is
 // installed must not be offered -- that is what downgraded apps. A pair that nothing
 // can order is refused for the same reason: guessing "not backwards" there is what
 // wrote linuxserver.io's `...-ls100` over a running `...-ls123`. Refusing is
-// recoverable (the tag can be edited, or the update forced); a rollback that starts
-// and migrates in place is not.
+// recoverable (the tag can be edited); a rollback that starts and migrates in place is
+// not.
 func backwardsReason(localImage, storeImage string) string {
 	localTag, localPinned := tagOf(localImage)
 	storeTag, storePinned := tagOf(storeImage)

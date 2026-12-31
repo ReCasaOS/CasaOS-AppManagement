@@ -520,11 +520,23 @@ func (a *ComposeApp) updatedComposeYAML(storeComposeApp *ComposeApp) ([]byte, er
 			ErrComposeAppNotMatch, a.Name, strings.Join(storeAbsentOfLocal, ", "))
 	}
 
-	for name, service := range storeComposeApp.Services {
+	for _, name := range sortedServiceNames(storeComposeApp.Services) {
+		storeImage := storeComposeApp.Services[name].Image
 		localComposeAppService := local.Services[name] // present: storeAbsentOfLocal is empty
 
-		if updateWritesStoreImage(localComposeAppService.Image, service.Image) {
-			localComposeAppService.Image = service.Image
+		// the image with the `.env` applied, the one the offer compared
+		running := localComposeAppService.Image
+		if service, ok := a.Services[name]; ok {
+			running = service.Image
+		}
+
+		if updateWritesStoreImage(localComposeAppService.Image, storeImage) && !referenceFloats(running) {
+			// asked again of the very entry being written: the offer may have read another
+			// one, or not have been asked at all
+			if why := backwardsReason(running, storeImage); why != "" {
+				return nil, fmt.Errorf("service %s: %s", name, why)
+			}
+			localComposeAppService.Image = storeImage
 		}
 
 		local.Services[name] = localComposeAppService
