@@ -528,6 +528,8 @@ func (a *ComposeApp) updatedComposeYAML(storeComposeApp *ComposeApp) ([]byte, er
 		running := localComposeAppService.Image
 		if service, ok := a.Services[name]; ok {
 			running = service.Image
+		} else if service, ok := a.DisabledServices[name]; ok { // behind an inactive profile
+			running = service.Image
 		}
 
 		if updateWritesStoreImage(localComposeAppService.Image, storeImage) && !referenceFloats(running) {

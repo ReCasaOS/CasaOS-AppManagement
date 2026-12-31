@@ -160,3 +160,28 @@ func TestTheWriteReadsATagFromTheDotEnvAsTheCheckDoes(t *testing.T) {
 		})
 	}
 }
+
+// A service behind an inactive profile does not run, but the write reads it: its tag is the
+// one of the .env too.
+func TestTheWriteReadsTheTagOfAnInactiveServiceFromTheDotEnv(t *testing.T) {
+	logger.LogInitConsoleOnly()
+	dir := t.TempDir()
+	composeFile := filepath.Join(dir, common.ComposeYAMLFileName)
+	assert.NilError(t, os.WriteFile(composeFile, []byte("name: web\nservices:\n  app:\n    image: acme/app:1\n"+
+		"  cache:\n    image: acme/cache:${TAG}\n    profiles: [extra]\n"), 0o600))
+	assert.NilError(t, os.WriteFile(filepath.Join(dir, ".env"), []byte("TAG=6\n"), 0o600))
+	app, err := LoadComposeAppFromConfigFile("web", composeFile)
+	assert.NilError(t, err)
+
+	update := func(cache string) ([]byte, error) {
+		store, err := NewComposeAppFromYAML([]byte("name: web\nservices:\n  app:\n    image: acme/app:2\n  cache:\n    image: "+cache+"\n"), true, true)
+		assert.NilError(t, err)
+		return app.updatedComposeYAML(store)
+	}
+
+	out, err := update("acme/cache:7")
+	assert.NilError(t, err)
+	assert.Assert(t, strings.Contains(string(out), "image: acme/cache:7"), string(out))
+	_, err = update("acme/cache:5")
+	assert.ErrorContains(t, err, "behind the acme/cache:6")
+}
