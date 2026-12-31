@@ -9,9 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/docker/docker/api/types/container"
+	dockerevents "github.com/docker/docker/api/types/events"
 	"gotest.tools/v3/assert"
 )
 
@@ -20,6 +23,9 @@ type fakeAPI struct {
 	listOpts   container.ListOptions
 	listCtx    context.Context
 	inspectCtx context.Context
+	lists      int
+	messages   chan dockerevents.Message
+	errs       chan error
 	closed     atomic.Int32
 	inFlight   atomic.Int32
 	peak       atomic.Int32
@@ -30,6 +36,7 @@ type fakeAPI struct {
 type ctxKey struct{}
 
 func (f *fakeAPI) ContainerList(ctx context.Context, o container.ListOptions) ([]container.Summary, error) {
+	f.lists++
 	f.listOpts, f.listCtx = o, ctx
 	return []container.Summary{{ID: "a"}}, nil
 }
@@ -53,6 +60,10 @@ func (f *fakeAPI) ContainerStatsOneShot(ctx context.Context, id string) (contain
 	}
 	time.Sleep(5 * time.Millisecond)
 	return body(`{"id":"` + id + `"}`), nil
+}
+
+func (f *fakeAPI) ContainerEvents(context.Context) (<-chan dockerevents.Message, <-chan error) {
+	return f.messages, f.errs
 }
 
 func (f *fakeAPI) Close() error { f.closed.Add(1); return nil }
@@ -229,4 +240,61 @@ func TestACancelledContextStartsNoCall(t *testing.T) {
 	got := (&DockerSource{api: f}).Stats(ctx, ids(100)) // every slot is free and the context is done
 	assert.Equal(t, len(got), 0)
 	assert.Equal(t, started.Load(), int32(0))
+}
+
+func TestDockerIsListedOnlyWhenSomethingMayHaveChanged(t *testing.T) {
+	podman := false
+	podmanHere = func() bool { return podman }
+	defer func() { podmanHere = engine.PodmanHere }()
+
+	synctest.Test(t, func(t *testing.T) { // the clock is a fake one
+		f := &fakeAPI{messages: make(chan dockerevents.Message), errs: make(chan error)}
+		s := &DockerSource{api: f}
+		// asks is how many of n lists, 5 s apart like the sampler's, reach Docker
+		asks := func(n int) int {
+			before := f.lists
+			for range n {
+				_, err := s.List(t.Context())
+				assert.NilError(t, err)
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+			}
+			return f.lists - before
+		}
+		event := func(a dockerevents.Action) {
+			f.messages <- dockerevents.Message{Action: a}
+			synctest.Wait()
+		}
+
+		assert.Equal(t, asks(3), 3, "nobody follows the events")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		go s.Follow(ctx)
+		synctest.Wait()
+		assert.Equal(t, asks(3), 2, "the first list is too close to the start to be kept")
+		assert.Equal(t, asks(24), 2, "once a minute")
+
+		event("exec_start: /bin/sh -c curl")
+		assert.Equal(t, asks(1), 0, "a health check")
+		for _, a := range []dockerevents.Action{"start", "die", "destroy", "rename", "health_status: unhealthy", "unknown"} {
+			event(a)
+			assert.Equal(t, asks(3), 2, "%s: at once, and again when it has settled", a)
+		}
+
+		podman = true
+		event("start")
+		assert.Equal(t, asks(3), 3, "with Podman")
+		podman = false
+		assert.Equal(t, asks(2), 1, "Podman is gone, and its containers with it")
+
+		f.errs <- errors.New("Docker restarts")
+		synctest.Wait()
+		assert.Equal(t, asks(1), 1, "the stream is broken")
+		assert.Equal(t, asks(3), 2, "followed again")
+
+		cancel()
+		f.errs <- ctx.Err()
+		synctest.Wait()
+		assert.Equal(t, asks(2), 2, "Follow has ended")
+	})
 }

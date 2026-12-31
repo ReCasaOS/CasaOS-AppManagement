@@ -227,6 +227,9 @@ func costSampler(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go src.Follow(ctx)
 	s.Tick(context.Background()) // the first pass inspects every container; at rest it is once a minute
 	got := measure(t, "Sampler", func(ctx context.Context) {
 		tick := time.NewTicker(5 * time.Second)

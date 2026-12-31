@@ -351,7 +351,8 @@ var updateTargetImages = func(ctx context.Context, app string) (map[string]strin
 
 // targetImages is what updatedComposeYAML writes, service by service: the catalogue's image
 // where the update writes it, the app's own (as it runs) everywhere else. Whether it writes is
-// decided on the image as written in the file (`app:${TAG}`), when written has the service.
+// decided on the image as written in the file (`app:${TAG}`), when written has the service; one
+// that floats once the `.env` is applied is kept.
 // A nil store keeps every image.
 // shortcut: an override file beside the main one that sets an image is not read; the ref
 // then differs from the one blocked, and the night tries rather than wrongly skips.
@@ -368,7 +369,7 @@ func targetImages(running, written, store *ComposeApp) map[string]string {
 				asWritten = w.Image
 			}
 		}
-		if fromStore, ok := store.Services[name]; ok && updateWritesStoreImage(asWritten, fromStore.Image) {
+		if fromStore, ok := store.Services[name]; ok && updateWritesStoreImage(asWritten, fromStore.Image) && !referenceFloats(service.Image) {
 			images[name] = fromStore.Image
 		}
 	}

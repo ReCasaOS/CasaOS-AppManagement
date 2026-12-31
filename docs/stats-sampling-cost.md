@@ -4,6 +4,17 @@
 
 To fill in at the measurement: host (CPU model, cores), kernel, Docker version, cgroup version, the A, B and Sampler figures with their per-process breakdown, and the date.
 
+## Measured on one box
+
+Not the method below: 12 containers of a home server, over 20 s each, `dockerd` and `containerd` only. Celeron N3450 (4 cores), Ubuntu 26.04, kernel 7.0, Docker 29.10.2 with the containerd image store, 2026-12-30.
+
+| | Share of one core |
+|---|---|
+| Sampler listing the containers every tick | 12.9 % |
+| Sampler listing them when something changed | 0.9 % |
+
+One `ContainerList` took about 530 ms of CPU there, one `ContainerStatsOneShot` about 4 ms. The minute's own list, which the 20 s left out, adds about 0.9 %. That is still over the budget on this processor.
+
 ## How to measure
 
 On Linux, as root (or a member of the docker group), with a reachable Docker, `docker compose`, Go, and network access for the `busybox` image, from the repository root:
@@ -37,5 +48,7 @@ Leftover containers of a killed run are removed before the start; the containers
 - Both over: stop; the 5 s interval or the per-minute design must change.
 
 ## Current implementation
+
+`DockerSource.List` answers from the last list while Docker's event stream (`Follow`) reports no change, for a minute at most. It asks Docker every time while the stream is broken, for 2 s after a change, and on a box with Podman.
 
 Strategy A, the default: `Source.Stats` polls with at most 8 calls in flight; each call also has a 2 s deadline; a container whose call fails, hangs or answers garbage is absent from the result.

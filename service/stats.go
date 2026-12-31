@@ -70,6 +70,7 @@ func StartStats(ctx context.Context) error {
 		return err
 	}
 
+	go source.Follow(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

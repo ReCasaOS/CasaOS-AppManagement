@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ReCasaOS/CasaOS-AppManagement/pkg/engine"
 	"github.com/docker/docker/api/types/container"
+	dockerevents "github.com/docker/docker/api/types/events"
 )
 
-// Sampling cost: NOT MEASURED YET (docs/stats-sampling-cost.md). Strategy A, bounded
+// Sampling cost: measured on one box only (docs/stats-sampling-cost.md). Strategy A, bounded
 // one-shot polling, is the default; per-container streams replace it only if polling
 // measures over 0.5 % of one core with 30 containers.
 
@@ -22,11 +25,20 @@ const (
 	maxInFlight = 8
 	// maxStatsBody bounds what is read of one stats answer; a real one is a few KB.
 	maxStatsBody = 1 << 20
+	// listEvery is how old a kept list gets at most, in case an event was missed.
+	listEvery = time.Minute
+	// listSettle: a list asked for this soon after an event may not show the change yet.
+	listSettle = 2 * time.Second
+	// followPause is the wait before a broken event stream is followed again.
+	followPause = 5 * time.Second
 )
 
 // statsCallTimeout bounds one container's call, so hung containers cannot hold the
 // 8 slots until the caller's own deadline. A variable only so tests can shorten it.
 var statsCallTimeout = 2 * time.Second
+
+// podmanHere is replaced by tests.
+var podmanHere = engine.PodmanHere
 
 // Source is where the sampler reads the containers from.
 type Source interface {
@@ -43,6 +55,7 @@ type dockerAPI interface {
 	ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error)
 	ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error)
 	ContainerStatsOneShot(ctx context.Context, id string) (container.StatsResponseReader, error)
+	ContainerEvents(ctx context.Context) (<-chan dockerevents.Message, <-chan error)
 	Close() error
 }
 
@@ -51,6 +64,10 @@ type DockerSource struct {
 	api  dockerAPI
 	once sync.Once
 	err  error
+
+	changedAt atomic.Pointer[time.Time] // the last event; nil while nobody follows them
+	list      []container.Summary       // List only
+	listedAt  time.Time                 // List only
 }
 
 func NewDockerSource() (*DockerSource, error) {
@@ -67,8 +84,47 @@ func (d *DockerSource) Close() error {
 	return d.err
 }
 
+// List answers from the last list while Follow sees nothing change: with the containerd image store
+// a list costs Docker far more than the stats. Podman's events are not followed, so a box with it is
+// always asked. Not for concurrent use.
 func (d *DockerSource) List(ctx context.Context) ([]container.Summary, error) {
-	return d.api.ContainerList(ctx, container.ListOptions{All: true})
+	now, changed, podman := time.Now(), d.changedAt.Load(), podmanHere()
+	if !podman && changed != nil && d.listedAt.Sub(*changed) >= listSettle && now.Sub(d.listedAt) < listEvery {
+		return d.list, nil
+	}
+	list, err := d.api.ContainerList(ctx, container.ListOptions{All: true})
+	if err == nil && !podman { // Podman's containers must go when it does
+		d.list, d.listedAt = list, now
+	}
+	return list, err
+}
+
+// Follow notes when Docker's containers change, until ctx ends.
+func (d *DockerSource) Follow(ctx context.Context) {
+	for ctx.Err() == nil {
+		d.follow(ctx)
+		d.changedAt.Store(nil)
+		select {
+		case <-ctx.Done():
+		case <-time.After(followPause):
+		}
+	}
+}
+
+func (d *DockerSource) follow(ctx context.Context) {
+	messages, errs := d.api.ContainerEvents(ctx)
+	for {
+		now := time.Now()
+		d.changedAt.Store(&now)
+		for exec := true; exec; { // a health check is an exec, and changes nothing by itself
+			select {
+			case m := <-messages:
+				exec = strings.HasPrefix(string(m.Action), "exec_")
+			case <-errs: // ctx ending is one too
+				return
+			}
+		}
+	}
 }
 
 func (d *DockerSource) Inspect(ctx context.Context, id string) (container.InspectResponse, error) {
