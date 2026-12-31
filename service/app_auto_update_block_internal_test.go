@@ -246,10 +246,13 @@ func TestTargetImages(t *testing.T) {
 		"app": "app:1.1", "db": "db@sha256:aa", "cache": "cache:latest", "vpn": "vpn:3",
 	})
 
-	// `cache:${TAG}` with TAG=latest runs as cache:latest, but the file's tag is not a floating
-	// one: the update writes the catalogue's
+	// `cache:${TAG}` with TAG=latest follows a stream as `cache:latest` does: a re-pull, and the
+	// file keeps it
 	written := gateApp(map[string]string{"cache": "cache:${TAG}"})
-	assert.Equal(t, targetImages(running, written, store)["cache"], "cache:7")
+	assert.Equal(t, targetImages(running, written, store)["cache"], "cache:latest")
+	// with a fixed version in the .env, the update writes the catalogue's
+	fixed := gateApp(map[string]string{"cache": "cache:6"})
+	assert.Equal(t, targetImages(fixed, written, store)["cache"], "cache:7")
 }
 
 // A registry that does not answer cannot say the image is the same: the night tries, and a
