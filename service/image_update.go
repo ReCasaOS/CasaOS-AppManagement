@@ -19,6 +19,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/samber/lo"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 )
@@ -44,12 +45,16 @@ const imageUpdateConcurrency = 8
 //
 // `moved` names, for an app the registries said moved, the services whose image did: what
 // the plan of an update lists. It follows `registry`, set and dropped with it.
+//
+// `running` is, by app and service, what its containers were created from where that is not
+// the compose file's image (startedFrom): what an update must not go behind.
 var imageUpdates = struct {
 	sync.RWMutex
 	registry map[string]bool
 	offered  map[string]bool
 	moved    map[string][]string
-}{registry: map[string]bool{}, offered: map[string]bool{}, moved: map[string][]string{}}
+	running  map[string]map[string][]string
+}{registry: map[string]bool{}, offered: map[string]bool{}, moved: map[string][]string{}, running: map[string]map[string][]string{}}
 
 // MovedServices is the services of an app whose published image moved at the last check,
 // or nil when that is not known: nobody checked, or the answer came from an older version.
@@ -84,6 +89,44 @@ func imageUpdatable(appName string) bool {
 	defer imageUpdates.RUnlock()
 
 	return imageUpdates.registry[appName]
+}
+
+// startedFrom is, by service, the references its containers were created from where they are
+// not the one the compose file names: another tool replaced the container and left the file
+// alone.
+// shortcut: the daemon lists an image that lost its tag by its ID, which names no version;
+// inspect the container for its reference if a report shows one.
+func startedFrom(composeApp *ComposeApp, containers map[string][]types.Container) map[string][]string {
+	started := map[string][]string{}
+	for name, service := range composeApp.Services {
+		for _, c := range containers[name] {
+			if c.Image != "" && c.Image != service.Image && !lo.Contains(started[name], c.Image) {
+				started[name] = append(started[name], c.Image)
+			}
+		}
+	}
+
+	return started
+}
+
+// rememberRunning keeps what startedFrom found. Known before any registry is asked, so an
+// app whose registry does not answer has it too.
+func rememberRunning(appName string, started map[string][]string) {
+	imageUpdates.Lock()
+	defer imageUpdates.Unlock()
+
+	if len(started) == 0 {
+		delete(imageUpdates.running, appName)
+		return
+	}
+	imageUpdates.running[appName] = started
+}
+
+func runningReferences(appName, service string) []string {
+	imageUpdates.RLock()
+	defer imageUpdates.RUnlock()
+
+	return imageUpdates.running[appName][service]
 }
 
 // rememberOffered records what the update button would do for the apps it was asked
@@ -168,6 +211,7 @@ func CheckImageUpdates(ctx context.Context) (*codegen.ImageUpdateCheckResult, er
 			result.Unchecked[name] = ErrPodmanMissing.Error()
 			continue
 		}
+		rememberRunning(name, startedFrom(composeApp, running[on][name]))
 		moved, reason := movedServices(ctx, daemons[on], composeApp, running[on][name], digests)
 		if reason != "" {
 			result.Unchecked[name] = reason
@@ -267,25 +311,32 @@ func CheckImageUpdatesForApp(ctx context.Context, composeApp *ComposeApp) error 
 		return err
 	}
 
+	rememberRunning(composeApp.Name, startedFrom(composeApp, containers[composeApp.Name]))
 	only := map[string]*ComposeApp{composeApp.Name: composeApp}
 	moved, reason := movedServices(ctx, cli, composeApp, containers[composeApp.Name], checkRegistries(ctx, distinctImages(only)))
+	if reason == "" {
+		// scoped, because asking what the button would do reads this same lock
+		func() {
+			imageUpdates.Lock()
+			defer imageUpdates.Unlock()
+			imageUpdates.registry[composeApp.Name] = len(moved) > 0
+			imageUpdates.moved[composeApp.Name] = moved
+		}()
+	}
+
+	MyService.AppStoreManagement().ForgetUpgradable(composeApp.Name)
+	// Without an answer from the registry too: what runs may have changed under the badge, as
+	// in the check of every app.
+	if reason == "" || ImageUpdateAvailable(composeApp.Name) != nil {
+		rememberOffered(map[string]bool{
+			composeApp.Name: MyService.AppStoreManagement().IsUpdateAvailable(composeApp),
+		})
+	}
+	saveImageUpdates()
+
 	if reason != "" {
 		return fmt.Errorf("%s: %s", composeApp.Name, reason)
 	}
-
-	// scoped, because asking what the button would do reads this same lock
-	func() {
-		imageUpdates.Lock()
-		defer imageUpdates.Unlock()
-		imageUpdates.registry[composeApp.Name] = len(moved) > 0
-		imageUpdates.moved[composeApp.Name] = moved
-	}()
-
-	MyService.AppStoreManagement().ForgetUpgradable(composeApp.Name)
-	rememberOffered(map[string]bool{
-		composeApp.Name: MyService.AppStoreManagement().IsUpdateAvailable(composeApp),
-	})
-	saveImageUpdates()
 
 	return nil
 }
@@ -324,6 +375,11 @@ func remember(fresh map[string]bool, moved map[string][]string, installed map[st
 
 	imageUpdates.registry, imageUpdates.moved = next, nextMoved
 
+	for name := range imageUpdates.running {
+		if !answerable(name) {
+			delete(imageUpdates.running, name)
+		}
+	}
 	for name := range imageUpdates.offered {
 		if !answerable(name) {
 			delete(imageUpdates.offered, name)
@@ -340,6 +396,7 @@ func settleImageUpdates(composeApp *ComposeApp) {
 		defer imageUpdates.Unlock()
 		imageUpdates.registry[composeApp.Name] = false
 		delete(imageUpdates.moved, composeApp.Name)
+		delete(imageUpdates.running, composeApp.Name)
 	}()
 
 	MyService.AppStoreManagement().ForgetUpgradable(composeApp.Name)
@@ -360,6 +417,7 @@ func forgetImageUpdates(appName string) {
 	delete(imageUpdates.registry, appName)
 	delete(imageUpdates.offered, appName)
 	delete(imageUpdates.moved, appName)
+	delete(imageUpdates.running, appName)
 	imageUpdates.Unlock()
 
 	saveImageUpdates()
@@ -696,6 +754,8 @@ type persistedImageUpdates struct {
 	Registry map[string]bool     `json:"registry"`
 	Offered  map[string]bool     `json:"offered"`
 	Moved    map[string][]string `json:"moved,omitempty"`
+
+	Running map[string]map[string][]string `json:"running,omitempty"`
 }
 
 // LoadImageUpdates restores what the last run found, so the dashboard's first paint
@@ -727,6 +787,9 @@ func LoadImageUpdates() {
 	if state.Moved != nil {
 		imageUpdates.moved = state.Moved
 	}
+	if state.Running != nil {
+		imageUpdates.running = state.Running
+	}
 }
 
 // saveImageUpdates writes the answers where the next run will find them.
@@ -748,6 +811,7 @@ func saveImageUpdates() {
 		Registry: imageUpdates.registry,
 		Offered:  imageUpdates.offered,
 		Moved:    imageUpdates.moved,
+		Running:  imageUpdates.running,
 	})
 	imageUpdates.RUnlock()
 

@@ -625,6 +625,10 @@ func (a *AppManagement) UpdateComposeApp(ctx echo.Context, id codegen.ComposeApp
 			// nobody managed to reach.
 			if checkErr != nil {
 				message := fmt.Sprintf("could not check compose app `%s`: %s", id, checkErr.Error())
+				// what holds it back is known without the registry
+				if reason != "" {
+					message = fmt.Sprintf("compose app `%s` is not updated: %s (its images could not be checked: %s)", id, reason, checkErr.Error())
+				}
 				return ctx.JSON(http.StatusOK, codegen.ComposeAppUpdateOK{Message: &message})
 			}
 
