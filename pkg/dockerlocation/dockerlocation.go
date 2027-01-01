@@ -134,6 +134,8 @@ type Mover struct {
 	// Wait is how long Docker and the containers get to come back after a
 	// switch, Poll how often they are asked; zero: 2 minutes, 2 seconds.
 	Wait, Poll time.Duration
+	// NoSystemd: the box was not booted by systemd (Artix with dinit), and has no mount units.
+	NoSystemd bool
 
 	// moving is held from a Start (its check included) to the end of the
 	// move, by a delete of the old copy and by Recover: one at a time
@@ -161,6 +163,8 @@ const usageFresh = 10 * time.Minute
 
 func New(statePath string) *Mover {
 	m := &Mover{StatePath: statePath, Run: run, StatFS: statFS}
+	_, err := os.Lstat("/run/systemd/system") // sd_booted(3)
+	m.NoSystemd = errors.Is(err, os.ErrNotExist)
 	m.Copy = m.copyTree
 	m.SameDir = m.sameDir
 	m.load()
@@ -352,6 +356,11 @@ func (m *Mover) CheckTarget(ctx context.Context, path string) Check {
 	}
 
 	fail := func(reason string) Check { c.Reason = reason; return c }
+
+	// refused before Docker is stopped: without mount units the switch cannot be made, nor undone
+	if m.NoSystemd {
+		return fail("moving Docker's data needs systemd, which this box does not run")
+	}
 
 	if reason := m.dockerRootProblem(ctx); reason != "" {
 		return fail(reason)
