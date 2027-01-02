@@ -248,6 +248,11 @@ type SystemBackupOptions struct {
 
 // RunSystemBackup copies the box's own state to a destination.
 func RunSystemBackup(ctx context.Context, copier BackupCopier, units unitControl, opts SystemBackupOptions) (BackupManifest, error) {
+	// A second backup must not start a service that a restore still holds
+	// stopped, nor copy a partially restored box.
+	systemCopyMu.Lock()
+	defer systemCopyMu.Unlock()
+
 	if opts.Destination == "" {
 		return BackupManifest{}, errors.New("a backup needs a destination")
 	}
@@ -374,8 +379,8 @@ type SystemRestoreOptions struct {
 	Rebuild bool
 }
 
-// systemRestoreMu makes restores of the box run one after the other.
-var systemRestoreMu sync.Mutex
+// systemCopyMu makes backups and restores of the box run one after the other.
+var systemCopyMu sync.Mutex
 
 // RestoreSystemBackup puts the box's own state back the way the backup had it.
 //
@@ -394,8 +399,8 @@ var systemRestoreMu sync.Mutex
 func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units unitControl, opts SystemRestoreOptions) (RestoreReport, error) {
 	// one at a time, whoever asks (the route, a rebuild): the folders that hold this box's own
 	// files aside while a restore runs (fleet-kept, modules-kept) are shared
-	systemRestoreMu.Lock()
-	defer systemRestoreMu.Unlock()
+	systemCopyMu.Lock()
+	defer systemCopyMu.Unlock()
 	report := RestoreReport{Restored: []BackupOperation{}, Missing: []BackupOperation{}, Skipped: []BackupEntry{}}
 	// the VMs this machine had before its copy of the definitions was set aside
 	var vmsHere []heldVM
@@ -439,6 +444,12 @@ func RestoreSystemBackup(ctx context.Context, restorer BackupRestorer, units uni
 		}()
 		if err != nil {
 			return err
+		}
+
+		// The core is stopped. Even an identical restore must invalidate its
+		// local API history before any of the backed-up files change.
+		if err := invalidateWidgetHistory(); err != nil {
+			return fmt.Errorf("could not invalidate widget history before the restore: %w", err)
 		}
 
 		// before the units of the box are released, a failed copy later on included: the
